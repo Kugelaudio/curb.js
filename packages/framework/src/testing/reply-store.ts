@@ -574,12 +574,19 @@ export const remotePutRetries: { waitsMs: readonly number[] } = { waitsMs: [1000
 /** Largest reply the remote protocol takes, in bytes of gzip JSON. */
 const REMOTE_LIMIT = 1024 * 1024;
 
+/** `url` without the slashes it ends in; linear in its length, as a regex is not on many slashes. */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
+
 /**
  * Stored replies on a server that speaks the reply store protocol (`reply-store.md`). Default:
  * `CURB_REPLY_STORE_URL` and `CURB_REPLY_STORE_TOKEN`.
  */
 export function remoteReplyStore(options: { url?: string; token?: string } = {}): ReplyStore {
-  const base = (options.url ?? process.env.CURB_REPLY_STORE_URL ?? "").replace(/\/+$/, "");
+  const base = withoutTrailingSlashes(options.url ?? process.env.CURB_REPLY_STORE_URL ?? "");
   if (!base) throw new Error("remoteReplyStore: no url. Fix: pass { url } or set CURB_REPLY_STORE_URL.");
   const token = options.token ?? process.env.CURB_REPLY_STORE_TOKEN;
   const headers = (extra: Record<string, string> = {}) => ({ ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra });

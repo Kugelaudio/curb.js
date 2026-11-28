@@ -599,6 +599,15 @@ describe("remoteReplyStore", () => {
     vi.restoreAllMocks();
   });
 
+  it("takes the url without its trailing slashes, and a url of many slashes at once", async () => {
+    const store = remoteReplyStore({ url: `${base}///` });
+    await store.get(key);
+    expect(requests[0]!.url).toBe(`/base/replies/${key}`);
+    const started = Date.now();
+    expect(() => remoteReplyStore({ url: `http://127.0.0.1/${"/".repeat(100_000)}x` })).not.toThrow();
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it("reads CURB_REPLY_STORE_URL and CURB_REPLY_STORE_TOKEN, and needs a url", async () => {
     vi.stubEnv("CURB_REPLY_STORE_URL", base);
     vi.stubEnv("CURB_REPLY_STORE_TOKEN", "from-env");
