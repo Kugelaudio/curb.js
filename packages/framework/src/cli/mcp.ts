@@ -61,25 +61,31 @@ export function mcpServersSettled(manager: McpManager, timeoutMs = MCP_SNAPSHOT_
   });
 }
 
+/** The servers a snapshot reads, and whether finding them finished: when it did not, servers may
+ * be missing from `manager`, so nothing may be written. */
+export type ConnectedMcpServers = { manager: McpManager; discovered: boolean };
+
 /**
  * Run `connect` and wait for the servers of `manager()` to answer, all within `timeoutMs` from
  * the start: a server that stalls while `connect` runs (the host connecting the declared ones)
- * is still "connecting" at the deadline, and is reported as not having answered.
+ * is still "connecting" at the deadline, and is reported as not having answered. `discovered` is
+ * false when `connect` itself did not finish by then.
  */
-export async function connectWithin(connect: () => Promise<unknown>, manager: () => McpManager, timeoutMs = MCP_SNAPSHOT_TIMEOUT_MS): Promise<McpManager> {
+export async function connectWithin(connect: () => Promise<unknown>, manager: () => McpManager, timeoutMs = MCP_SNAPSHOT_TIMEOUT_MS): Promise<ConnectedMcpServers> {
   const deadline = Date.now() + timeoutMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
     timer.unref?.();
   });
+  let discovered = false;
   try {
-    await Promise.race([connect(), expired]);
+    await Promise.race([connect().then(() => void (discovered = true)), expired]);
   } finally {
     clearTimeout(timer);
   }
   await mcpServersSettled(manager(), Math.max(0, deadline - Date.now()));
-  return manager();
+  return { manager: manager(), discovered };
 }
 
 /**
@@ -88,7 +94,7 @@ export async function connectWithin(connect: () => Promise<unknown>, manager: ()
  * rendering every skill of every agent once. Returns the manager once no server is connecting,
  * or at the deadline.
  */
-async function connectProjectServers(timeoutMs: number): Promise<McpManager> {
+async function connectProjectServers(timeoutMs: number): Promise<ConnectedMcpServers> {
   const { createAgentRuntime, listAgentIds } = await import("../server/bootstrap.js");
   const renderEverySkill = async () => {
     for (const id of await listAgentIds()) (await createAgentRuntime(id)).runtime.skillCatalog();
@@ -103,7 +109,7 @@ async function connectProjectServers(timeoutMs: number): Promise<McpManager> {
 export async function mcpCommand(
   args: readonly string[],
   projectRoot: string,
-  options: { connect?: () => Promise<McpManager>; out?: (text: string) => void; timeoutMs?: number } = {},
+  options: { connect?: () => Promise<ConnectedMcpServers>; out?: (text: string) => void; timeoutMs?: number } = {},
 ): Promise<number> {
   const out = options.out ?? ((text: string) => void process.stdout.write(text));
   const [subcommand, ...rest] = args;
@@ -113,10 +119,17 @@ export async function mcpCommand(
   if (rest.length > 0) throw new Error(`curb mcp snapshot: unknown argument ${rest[0]}.\n\n${MCP_USAGE}`);
 
   const timeoutMs = options.timeoutMs ?? MCP_SNAPSHOT_TIMEOUT_MS;
-  const manager = await (options.connect ?? (() => connectProjectServers(timeoutMs)))();
+  const { manager, discovered } = await (options.connect ?? (() => connectProjectServers(timeoutMs)))();
   const { servers, problems, skipped } = snapshotMcpServers(manager, timeoutMs);
+  if (!discovered) {
+    // Servers an agent or skill registers after this point would be left out of the file.
+    problems.unshift(
+      `Loading the agent and rendering its skills did not finish within ${timeoutMs / 1000} s, so its MCP servers may not all be known. ` +
+        "Fix: check that no agent or skill module waits on something that does not come (a request, a lock, a server) while it loads or renders, then run `npx curb mcp snapshot` again.",
+    );
+  }
   if (problems.length > 0) {
-    console.error(`Nothing written: ${problems.length === 1 ? "an MCP server did not list its tools" : `${problems.length} MCP servers did not list their tools`}.`);
+    console.error(`Nothing written: ${problems.length === 1 ? "1 problem" : `${problems.length} problems`} with the agent's MCP servers.`);
     for (const problem of problems) console.error(`  ${problem}`);
     return 1;
   }

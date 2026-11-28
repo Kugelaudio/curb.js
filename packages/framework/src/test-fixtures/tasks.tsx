@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { McpToolsSnapshot } from "../mcp/snapshot.js";
 import type { AgentLlmClient } from "../agent-session.js";
 import { AgentSession } from "../agent-session.js";
 import { Agent, AgentSiteRuntime, GlobalTools, Text, Tool, createAgentStore, z } from "../index.js";
@@ -46,11 +47,16 @@ function TaskList({ send }: { send: (input: { to: string }) => Promise<ToolResul
 }
 
 /** A fresh task agent on `llm`, and the handler behind its `send_summary`. */
-export function tasksBundle(llm: AgentLlmClient, send = vi.fn(async (): Promise<ToolResult> => ({ ok: true, message: "Sent." }))) {
+export function tasksBundle(
+  llm: AgentLlmClient,
+  send = vi.fn(async (): Promise<ToolResult> => ({ ok: true, message: "Sent." })),
+  options: { mcpTools?: McpToolsSnapshot } = {},
+) {
   const runtime = new AgentSiteRuntime(
     <Agent>
       <TaskList send={send} />
     </Agent>,
+    options.mcpTools ? { mcpTools: options.mcpTools } : {},
   );
   return { runtime, session: new AgentSession(runtime, llm), send };
 }

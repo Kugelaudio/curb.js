@@ -404,8 +404,9 @@ export default scenario({ name: "sends the list", turns: ["Send my list to sam@e
     // The task agent's send_summary sends for real; \`send\` is its onSubmit.
     const send = vi.fn(async () => ({ ok: true, message: "Sent." }));
     const host = (): TestHost => ({
-      async createBundle() {
-        return tasksBundle(steps([calls(sendSummary("sam@example.com")), tasksSay("Sent it."), tasksSay("Bye.")]), send);
+      mcpSnapshots: true,
+      async createBundle(options) {
+        return tasksBundle(steps([calls(sendSummary("sam@example.com")), tasksSay("Sent it."), tasksSay("Bye.")]), send, options);
       },
       simulator: () => unused,
     });
@@ -454,6 +455,7 @@ export default scenario({
     // The call reads mcp.tools.json from the project it runs in.
     vi.stubEnv("AGENT_PROJECT_DIR", root);
     const host: TestHost = {
+      mcpSnapshots: true,
       async createBundle(options) {
         const app = createElement(Agent, null, createElement(GlobalTools, null, createElement(Mcp, { id: "orders" })));
         const runtime = new AgentSiteRuntime(app, { mcpTools: options?.mcpTools });
