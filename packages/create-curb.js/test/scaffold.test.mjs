@@ -373,6 +373,12 @@ test("every project ships a workflow that runs curb check and curb test on pull 
       workflow,
       /if: env\.KUGELAUDIO_API_KEY == '' && \(github\.event_name == 'workflow_dispatch' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\n {8}run: \|\n {10}echo "::error::KUGELAUDIO_API_KEY is not set[^"]*"\n {10}exit 1\n/,
     );
+    // Any run in the repository, a fork's too, can read what the default branch cached, so the
+    // reply store is cached only once the repository opts in.
+    const cacheSteps = [...workflow.matchAll(/- name: (?:Restore|Save) the reply store\n {8}if: ([^\n]*)\n/g)].map((match) => match[1]);
+    assert.equal(cacheSteps.length, 2);
+    for (const condition of cacheSteps) assert.match(condition, /vars\.CURB_REPLY_CACHE == 'true'/);
+    assert.match(workflow, /CURB_REPLY_STORE_TOKEN: \$\{\{ secrets\.CURB_REPLY_STORE_TOKEN \}\}/);
     assert.match(workflow, /# run: npx curb test --hermetic --caller-model openai:gpt-5\.4-mini --judge-model openai:gpt-5\.4-mini\n/);
     // Third-party actions are pinned to a commit, and no checkout leaves its token behind.
     const uses = [...workflow.matchAll(/uses: (\S+)/g)].map((match) => match[1]);

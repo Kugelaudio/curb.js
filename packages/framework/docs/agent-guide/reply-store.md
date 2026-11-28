@@ -59,10 +59,22 @@ request itself (prompt, messages, tool results) is not kept.
 ## In CI
 
 A CI job starts with an empty folder, so it calls the model for every request unless it brings the
-store back. A new project's `.github/workflows/curb-test.yml` does that with the Actions cache:
+store back. The store holds every request and reply: the prompt, what the callers said and each
+tool's input and result. Keep it where only the runs that should see it can read it:
+
+- **The Actions cache**, for a suite whose data is all made up. Any run in the repository can read
+  what the default branch cached, including a pull request from a fork that edits the workflow,
+  so a new project's `.github/workflows/curb-test.yml` caches the store only once the repository
+  variable `CURB_REPLY_CACHE` is `true`.
+- **A [remote store](#sharing-a-store) that asks for a token**, for anything private: the workflow
+  passes the variable `CURB_REPLY_STORE_URL` and the secret `CURB_REPLY_STORE_TOKEN`, and a fork's
+  pull request gets no secrets.
+
+With the cache turned on, the workflow's steps are:
 
 ```yaml
       - name: Restore the reply store
+        if: vars.CURB_REPLY_CACHE == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/curb/replies
@@ -70,7 +82,7 @@ store back. A new project's `.github/workflows/curb-test.yml` does that with the
           restore-keys: curb-replies-
       - run: npx curb test --hermetic
       - name: Save the reply store
-        if: always()
+        if: always() && vars.CURB_REPLY_CACHE == 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/curb/replies

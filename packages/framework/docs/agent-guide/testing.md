@@ -1082,10 +1082,12 @@ A new project ships `.github/workflows/curb-test.yml`: it runs `curb check` and
 `curb test --hermetic` on every pull request, so no scenario runs a tool it did not
 fake, and fails with an error that says so while the
 repository lacks the agent's LLM key as a secret (`KUGELAUDIO_API_KEY` by default);
-a pull request from a fork gets no secrets and runs only `curb check`. The workflow
-restores the [reply store](./reply-store.md#in-ci) from the Actions cache before
-`curb test` and saves it after, so a rerun of a pull request whose agent did not
-change calls no model. Each scenario says how often it
+a pull request from a fork gets no secrets and runs only `curb check`. Once the
+repository variable `CURB_REPLY_CACHE` is `true`, the workflow restores the
+[reply store](./reply-store.md#in-ci) from the Actions cache before `curb test` and
+saves it after, so a rerun of a pull request whose agent did not change calls no
+model. Any run in the repository can read that cache, a fork's too, so keep a suite
+with private data in a remote store with a token instead. Each scenario says how often it
 runs and how many runs must pass (`runs`, `minPassRate`). On GitHub Actions the
 report is also written to the job summary (`GITHUB_STEP_SUMMARY`), and
 `--report <file>` writes the same Markdown to a file anywhere.

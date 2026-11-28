@@ -10,9 +10,19 @@ name: curb test
 # the scenarios are skipped there and only `curb check` runs.
 #
 # The reply store keeps every model reply the scenarios got, by the exact request, in
-# ~/.cache/curb/replies. The cache step brings back the store of the newest earlier run, so a
-# scenario whose requests did not change gets its replies from there and calls no model: a rerun
-# with no change makes no model call at all, and a change pays only from the turn it touched.
+# ~/.cache/curb/replies, so a scenario whose requests did not change gets its replies from there
+# and calls no model: a rerun with no change makes no model call at all, and a change pays only
+# from the turn it touched. A CI job starts with an empty store; keep it between runs one of
+# two ways:
+#
+# - The Actions cache, off until the repository variable CURB_REPLY_CACHE is "true" (Settings >
+#   Secrets and variables > Actions > Variables). Any run in this repository can read what the
+#   default branch cached, a pull request from a fork that edits this workflow too, and the
+#   stored requests and replies hold the prompt, what the callers said and every tool's input and
+#   result. Turn it on only when all of that is made-up test data you would publish.
+# - A remote reply store that asks for a token (docs: reply-store.md, "Sharing a store"): set
+#   the variable CURB_REPLY_STORE_URL and the secret CURB_REPLY_STORE_TOKEN. A fork gets no
+#   secrets, so it cannot read it. Use this when the replies hold anything private.
 
 on:
   pull_request:
@@ -31,6 +41,8 @@ jobs:
     timeout-minutes: 30
     env:
       KUGELAUDIO_API_KEY: ${{ secrets.KUGELAUDIO_API_KEY }}
+      CURB_REPLY_STORE_URL: ${{ vars.CURB_REPLY_STORE_URL }}
+      CURB_REPLY_STORE_TOKEN: ${{ secrets.CURB_REPLY_STORE_TOKEN }}
       # CPU binaries ship in npm; this skips a download the tests do not need.
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
@@ -47,10 +59,9 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npx curb check
-      # restore-keys brings back the newest store this branch or the base branch saved. A fork's
-      # run never reads or writes it.
+      # restore-keys brings back the newest store this branch or the base branch saved.
       - name: Restore the reply store
-        if: env.KUGELAUDIO_API_KEY != ''
+        if: vars.CURB_REPLY_CACHE == 'true' && env.KUGELAUDIO_API_KEY != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb/replies
@@ -71,7 +82,7 @@ jobs:
       # A new key on every run, so each run saves the replies it added, also when a scenario
       # failed: a stored reply is kept whether or not the test passed.
       - name: Save the reply store
-        if: always() && env.KUGELAUDIO_API_KEY != ''
+        if: always() && vars.CURB_REPLY_CACHE == 'true' && env.KUGELAUDIO_API_KEY != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb/replies
