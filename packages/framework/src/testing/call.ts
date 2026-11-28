@@ -23,6 +23,7 @@ import {
   type ScenarioConfirmation,
   type ScenarioFake,
   type ScenarioFakes,
+  type ScenarioSkill,
   type ScenarioToolCall,
   type ScenarioTurn,
   type ScenarioTurnError,
@@ -172,7 +173,8 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   if (Object.keys(callInfo).length > 0) session.updateInfo(callInfo);
 
   // Every skill the call has open at some point: the started ones, then each the agent opens.
-  const startedSkills = openStartSkills(runtime, options.start?.skills ?? []);
+  // A plain array is refused by its type alone; at run time it is a list like any other.
+  const startedSkills = openStartSkills(runtime, (options.start?.skills ?? []) as readonly ScenarioSkill[]);
   const opened = [...startedSkills];
   const noteSkill = () => {
     for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
