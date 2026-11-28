@@ -143,7 +143,7 @@ test("the default agent runs on KugelAudio's LLM, Kugel Ear and Kugel TTS, all o
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(
     agent,
-    /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+    /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
   );
   assert.match(agent, /import \{ kugelaudio \} from "curb\/providers";/);
   const manifest = readJson(join(project, "package.json"));
@@ -177,7 +177,7 @@ for (const stdin of ["closed", "tty-less pipe"]) {
     const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
     assert.match(
       agent,
-      /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
     );
   });
 }
@@ -200,7 +200,13 @@ test("a target that cannot be created is refused with a message, not a stack tra
 
 test("--yes is accepted and changes nothing", (t) => {
   const project = scaffold(t, ["--yes"]);
-  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\)\}/);
+  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
+});
+
+test("a new project names its KugelAudio model, the framework's default one too", (t) => {
+  const project = scaffold(t, ["--model", "qwen3.8-27b"]);
+  const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
+  assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
 });
 
 test("--model picks the other KugelAudio model, and one KugelAudio does not serve is refused", (t) => {
@@ -212,7 +218,7 @@ test("--model picks the other KugelAudio model, and one KugelAudio does not serv
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const refused = run(root, [join(root, "app"), "--model", "claude-haiku-4-5"]);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /Invalid --model "claude-haiku-4-5"\. Choose one of: qwen3\.8-27b, mistral-medium-3\.5-128b\./);
+  assert.match(refused.stderr, /Invalid --model "claude-haiku-4-5"\. Choose one of: auto, qwen3\.8-27b, mistral-medium-3\.5-128b\./);
 });
 
 test("--llm anthropic still writes Claude and asks for its key", (t) => {
@@ -511,7 +517,7 @@ for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
     assert.match(agent, new RegExp(`You are ${agentName},`));
     assert.match(
       agent,
-      /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
     );
     assert.deepEqual(readJson(join(project, "package.json")).curb.requiredRuntimeSecrets, ["KUGELAUDIO_API_KEY"]);
     assert.deepEqual([...symlinks(project)], []);

@@ -40,7 +40,7 @@ Options:
   --stt <provider>     kugelaudio | azure | deepgram | elevenlabs | openai   (default kugelaudio)
   --llm <provider>     kugelaudio | anthropic | openai | openai-compatible   (default kugelaudio)
   --tts <provider>     kugelaudio | cartesia | elevenlabs | openai (default kugelaudio)
-  --model <id>         LLM model id (default qwen3.8-27b on KugelAudio)
+  --model <id>         LLM model id (default auto on KugelAudio: the model KugelAudio picks for the account)
   --stt-model <id>     STT model id (deepgram, elevenlabs, or openai only)
   --tts-model <id>     TTS model id (provider default otherwise)
   --llm-base-url <url> Endpoint for --llm openai-compatible
@@ -183,8 +183,10 @@ const DEFAULT_TTS_MODEL = {
 };
 const defaultSttModel = (provider) => DEFAULT_STT_MODEL[provider] ?? null;
 const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
-// KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = default).
-const KUGELAUDIO_LLM_MODELS = ["qwen3.8-27b", "mistral-medium-3.5-128b"];
+// KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = the one a
+// new project starts on). A new project starts on "auto", the model KugelAudio picks for the
+// account. It is written out, because `kugelaudio.llm()` without a model runs qwen3.8-27b.
+const KUGELAUDIO_LLM_MODELS = ["auto", "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";
 
@@ -259,7 +261,7 @@ function providerSource(a) {
     llm = `openaiCompatible({ baseURL: ${q(a.llmBaseUrl || DEFAULT_LLM_BASE_URL)}, model: ${q(a.agentModel)} })`;
   } else if (a.llm === "kugelaudio") {
     factories.add("kugelaudio");
-    llm = `kugelaudio.llm(${options({ model: changed(a.agentModel, KUGELAUDIO_LLM_MODEL) })})`;
+    llm = `kugelaudio.llm(${options({ model: a.agentModel })})`;
   } else {
     factories.add(a.llm);
     llm = `${a.llm}(${q(a.agentModel)})`;
@@ -373,7 +375,7 @@ writeFileSync(readmePath, readFileSync(readmePath, "utf8").replaceAll("{{APP_NAM
 // is replaced whole, so a provider other than the defaults imports its own factory.
 const TEMPLATE_PROVIDER_IMPORT = 'import { kugelaudio } from "curb/providers";';
 const TEMPLATE_AGENT_TAG =
-  '<Agent llm={kugelaudio.llm()} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>';
+  '<Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>';
 const agentPath = join(targetDir, "src/agent/agent.tsx");
 const templateAgent = readFileSync(agentPath, "utf8");
 if (!templateAgent.includes(TEMPLATE_PROVIDER_IMPORT) || !templateAgent.includes(TEMPLATE_AGENT_TAG)) {

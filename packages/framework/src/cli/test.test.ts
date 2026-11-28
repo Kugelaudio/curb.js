@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../agent-session.js";
 import { openingLineOf, type AgentFirstTurn } from "../config.js";
 import type { AgentRunRequest, AgentRunResponse, AgentToolCall } from "../llm/types.js";
-import { anthropic, openai, openaiCompatible } from "../providers.js";
+import { anthropic, kugelaudio, openai, openaiCompatible } from "../providers.js";
 import { createAgentRuntime, createAgentSession } from "../server/bootstrap.js";
 import { AGENT_FIRST_TURN_PROMPT } from "../server/voice/livekit-host/call-opening.js";
 import { LISA, bookingRuntime, booked, callsBook, readBackOf, says as booking, scripted, type Booking } from "../test-fixtures/booking.js";
@@ -12,7 +12,7 @@ import { END_CALL_VOICE_STYLE } from "../voice-style.js";
 import { isJudgeRequest, judgeAnswer } from "../test-fixtures/conversations.js";
 import type { ScenarioResult } from "./scenarios/run.js";
 import { createTestProject } from "./test-project.js";
-import { simulationLlm } from "../testing/host.js";
+import { modelFor, modelLabel, simulationLlm } from "../testing/host.js";
 import { parseTestArgs, testCommand, type ScenarioReport, type TestHost } from "./test.js";
 import { typeCheckProject } from "./typecheck.js";
 
@@ -487,6 +487,14 @@ export const opening = scenario({ turns: ["Hello"] });
     expect(simulationLlm(openai("gpt-5.2"))).toEqual(openai("gpt-5.4-mini"));
     const local = openaiCompatible({ baseURL: "http://127.0.0.1:11434/v1", model: "llama3.3" });
     expect(simulationLlm(local)).toBe(local);
+  });
+
+  it('judges an agent on model "auto" with the model KugelAudio picks for the account, as named', () => {
+    const auto = kugelaudio.llm({ model: "auto" });
+    expect(simulationLlm(auto)).toBe(auto);
+    expect(modelLabel(modelFor(undefined, auto))).toBe("kugelaudio:auto");
+    expect(modelFor("kugelaudio:auto", anthropic("claude-sonnet-4-5"))).toEqual(auto);
+    expect(modelFor("kugelaudio:qwen3.8-27b", auto)).toEqual(kugelaudio.llm({ model: "qwen3.8-27b" }));
   });
 });
 
