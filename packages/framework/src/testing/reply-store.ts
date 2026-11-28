@@ -412,8 +412,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
 
   const wrapped: TestHost = {
     ...host,
-    async createBundle(): Promise<CallBundle> {
-      const bundle = await host.createBundle();
+    // The options (a hermetic call's `mcpTools`) reach the host: `...host` keeps its `mcpSnapshots`.
+    async createBundle(options): Promise<CallBundle> {
+      const bundle = await host.createBundle(options);
       bundle.session.useClock(() => testNow());
       const own = newScope(0);
       const keyOf = (request: AgentRunRequest): Keyed => {

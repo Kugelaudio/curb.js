@@ -1,7 +1,10 @@
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRunRequest, AgentRunResponse } from "../llm/types.js";
+import { localReplyStore } from "../testing/index.js";
 import { hermeticHost, lastCallerLine } from "../test-fixtures/hermetic-host.js";
 import { startOrdersMcpServer } from "../test-fixtures/orders-mcp-process.js";
 import { createTestProject } from "./test-project.js";
@@ -51,9 +54,14 @@ describe("curb test with hermetic and live scenarios in one run", () => {
     const root = createTestProject(SCENARIOS);
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const host = hermeticHost({ agent });
+    // The reply store a plain `curb test` plays on: its wrapper and --dry's or --max-tokens' token
+    // limit sit between startCall and the host, and must hand the host the mcp.tools.json snapshot.
+    const storeDir = mkdtempSync(join(tmpdir(), "curb-mixed-mcp-store-"));
+    cleanups.push(() => rmSync(storeDir, { recursive: true, force: true }));
+    const stores = [localReplyStore({ dir: storeDir })];
     const run = async (args: string[]) => {
       const out: string[] = [];
-      const code = await testCommand(args, root, { host, out: (text) => void out.push(text), env: {} });
+      const code = await testCommand(args, root, { host, stores, out: (text) => void out.push(text), env: {} });
       return { code, printed: out.join("") };
     };
 
@@ -63,6 +71,19 @@ describe("curb test with hermetic and live scenarios in one run", () => {
     expect(hermetic.printed).toContain("PASS hermetic order");
     expect(hermetic.printed).toContain("[tool orders__find_order faked]");
     expect(hermetic.code).toBe(0);
+    expect(server.requests).toEqual([]);
+
+    // The same with --hermetic through the token limit: --dry finds every reply in the store,
+    // --max-tokens plays the scenario again.
+    for (const [flags, shown] of [
+      [["--dry"], "hermetic order (src/agent/hermetic-order.scenario.ts): stored"],
+      [["--max-tokens", "100000"], "PASS hermetic order"],
+    ] as const) {
+      const limited = await run(["hermetic", "--hermetic", ...flags]);
+      expect(limited.printed).not.toContain("CURB_TEST_HOST_NOT_HERMETIC");
+      expect(limited.printed).toContain(shown);
+      expect(limited.code).toBe(0);
+    }
     expect(server.requests).toEqual([]);
 
     // Both groups in one run: the live scenario connects and calls the server, the hermetic one
