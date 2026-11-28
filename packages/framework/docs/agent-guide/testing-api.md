@@ -628,7 +628,9 @@ implements them.
 
 - `scenario` and `startCall` take `start: { skills, info }` (skills opened and call info set
   before turn 1), `spoken: false` (turns as typed text), `hermetic: true` (a tool call without a
-  fake is an error) and `now` (the date and time the agent sees).
+  fake is an error) and `now` (the date and time the agent sees). `info` must carry the keys the
+  started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
+  ([Agents and skills](./agents-and-skills.md)).
 - `fake(tool, result)` makes one entry of a list of `fakes`. `called`, `notCalled` and
   `calledInOrder` take a tool's value as well as its name, and `expect` gets `opened(skill)` and
   `notOpened(skill?)`.
