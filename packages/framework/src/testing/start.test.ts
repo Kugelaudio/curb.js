@@ -229,7 +229,7 @@ describe("scenario()", () => {
 
 // Last in the file: it registers a fixture component at a second path, as another agent would.
 describe("a component another agent re-exports at a different path", () => {
-  it("still names the selected agent's own skill, in start.skills and in the checks", async () => {
+  it("still names the selected agent's own skill in start.skills; a check asks for the route path", async () => {
     createSkillRoutes({ "./refund/skill.tsx": { default: ClaimProcedure.default, meta: { title: "Refund" } } });
     const { host, requests } = recordingHost();
 
@@ -238,9 +238,14 @@ describe("a component another agent re-exports at a different path", () => {
 
     expect(toolNames(requests[0]!)).toContain(STAGE_TOOL);
     expect(call.record().skills).toEqual({ started: ["/claim-procedure"], opened: ["/claim-procedure"] });
+    // The checks read the record alone, which does not say which agent it is: a module two skills
+    // render names neither, whatever the record opened, so a check asks for the route path.
     const checks = checksOf(call.record());
-    expect(checks.opened(ClaimProcedure)).toMatchObject({ name: "opened /claim-procedure", pass: true });
-    expect(checks.notOpened(ClaimProcedure)).toMatchObject({ name: "did not open /claim-procedure", pass: false });
+    const ambiguous = 'the skill module "Claim procedure" renders several skills ("/claim-procedure", "/refund"); give the route path of the one you mean.';
+    expect(() => checks.opened(ClaimProcedure)).toThrow(`opened(): ${ambiguous}`);
+    expect(() => checks.notOpened(ClaimProcedure)).toThrow(`notOpened(): ${ambiguous}`);
+    expect(checks.opened("/claim-procedure")).toMatchObject({ pass: true });
+    expect(checks.opened("/refund")).toMatchObject({ pass: false, detail: "/refund was never opened; skills opened: /claim-procedure" });
     expect(() => scenario({ turns: ["Hi"], start: { skills: [ClaimProcedure] } })).not.toThrow();
   });
 

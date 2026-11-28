@@ -558,7 +558,8 @@ The conversation stops at the first turn that reports an error.
   come between them. An entry is a tool's name, or `[name, input]`.
 - `notCalled(tool)`: the tool never ran.
 - `opened(skill)`: the call had the skill open at some point, by `start.skills`
-  or because the agent read it. A skill is its module or its route path.
+  or because the agent read it. A skill is its module or its route path; a
+  module that several skills render (one component exported twice) needs the path.
 - `notOpened(skill?)`: the agent never opened the skill; without one, it opened
   no skill beyond those of `start.skills`.
 - `said(text)` or `said(/pattern/)`: an agent reply contains the text (ignoring
