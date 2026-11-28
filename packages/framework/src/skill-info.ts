@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { AgentInfo } from "./info-store.js";
 
 /**
@@ -8,13 +8,14 @@ import type { AgentInfo } from "./info-store.js";
  * `experiment.*` and whatever the host set, none of which a skill's schema may reject.
  */
 
-/** The declared keys whose values fit their schema, parsed; a key that is absent or does not fit
- * is left out. */
+/** The declared keys whose values fit their schema, parsed; a key that is absent, does not fit
+ * or has a schema that cannot be checked here is left out. The result has no prototype, so a key
+ * such as `constructor` reads `undefined` when it is absent. */
 export function declaredInfo(schema: z.ZodObject, info: AgentInfo): Record<string, unknown> {
-  const found: Record<string, unknown> = {};
+  const found: Record<string, unknown> = Object.create(null);
   for (const [key, field] of Object.entries(schema.shape)) {
-    const parsed = (field as z.ZodType).safeParse(info[key]);
-    if (parsed.success && parsed.data !== undefined) found[key] = parsed.data;
+    const checked = check(field as z.ZodType, ownValue(info, key));
+    if (checked.kind === "fits" && checked.data !== undefined) found[key] = checked.data;
   }
   return found;
 }
@@ -25,12 +26,41 @@ export type SkillInfoProblem = { key: string; problem: string };
 /** The required keys the call's info lacks, and the declared keys whose value does not fit. */
 export function skillInfoProblems(schema: z.ZodObject, info: AgentInfo): SkillInfoProblem[] {
   return Object.entries(schema.shape).flatMap(([key, field]): SkillInfoProblem[] => {
-    const value = info[key];
-    const parsed = (field as z.ZodType).safeParse(value);
-    if (parsed.success) return [];
+    const value = ownValue(info, key);
+    const checked = check(field as z.ZodType, value);
+    if (checked.kind === "fits") return [];
+    if (checked.kind === "async") return [{ key, problem: ASYNC_PROBLEM }];
+    if (checked.kind === "threw") return [{ key, problem: "has a schema that threw while checking it" }];
     if (value === undefined) return [{ key, problem: "is missing" }];
-    return [{ key, problem: `is ${kindOf(value)}, which does not fit its schema (${reason(parsed.error.issues[0])})` }];
+    return [{ key, problem: `is ${kindOf(value)}, which does not fit its schema (${reason(checked.issue)})` }];
   });
+}
+
+const ASYNC_PROBLEM =
+  "has an async refinement or transform, which meta.info cannot run: a skill's info is checked as it opens, synchronously; " +
+  "check it in a tool instead";
+
+/** The info's own value for a key: never one an object inherits, such as `constructor`. */
+function ownValue(info: AgentInfo, key: string): unknown {
+  return Object.hasOwn(info, key) ? info[key] : undefined;
+}
+
+type Checked =
+  | { kind: "fits"; data: unknown }
+  | { kind: "misfit"; issue: z.core.$ZodIssue | undefined }
+  | { kind: "async" }
+  | { kind: "threw" };
+
+/** One declared key's schema run on its value. A schema can throw (an async refinement or
+ * transform does on a synchronous parse, a refinement can throw by itself): opening a skill
+ * never stops for it, the key is reported instead. */
+function check(field: z.ZodType, value: unknown): Checked {
+  try {
+    const parsed = field.safeParse(value);
+    return parsed.success ? { kind: "fits", data: parsed.data } : { kind: "misfit", issue: parsed.error.issues[0] };
+  } catch (error) {
+    return error instanceof z.core.$ZodAsyncError ? { kind: "async" } : { kind: "threw" };
+  }
 }
 
 /** The line a skill that opened without its info is reported with. */

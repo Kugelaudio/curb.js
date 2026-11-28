@@ -164,6 +164,78 @@ describe("a skill's declared info", () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it("reads only the info's own keys, so a key named like an inherited property is absent until set", () => {
+    const missing: SkillInfoMissing[] = [];
+    const named = {
+      title: "Orders",
+      info: z.object({ constructor: z.string(), toString: z.string().optional() }),
+    } satisfies SkillMeta;
+    let seen: Record<string, unknown> = {};
+    function Orders() {
+      const info = useAgentInfo(named);
+      seen = info;
+      return <Text>{`Constructor: ${String(info.constructor)}. ToString: ${String(info.toString)}.`}</Text>;
+    }
+    const runtime = new AgentSiteRuntime(
+      <Agent>
+        <agent-page path="/orders" title="Orders">
+          <Orders />
+        </agent-page>
+      </Agent>,
+      { skills: [{ path: "/orders", info: named.info }] },
+    );
+    runtime.onSkillInfoMissing((found) => missing.push(found));
+
+    runtime.loadSkill("/orders");
+
+    expect(missing.map(({ problems }) => problems)).toEqual([[{ key: "constructor", problem: "is missing" }]]);
+    expect(text(runtime)).toContain("Constructor: undefined. ToString: undefined.");
+    expect(Object.getPrototypeOf(seen)).toBeNull();
+
+    runtime.updateInfo({ constructor: "orders-desk" });
+    expect(text(runtime)).toContain("Constructor: orders-desk. ToString: undefined.");
+  });
+
+  it("reports a key whose schema cannot be checked synchronously, and still opens the skill on a real call", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checked = {
+      title: "Refunds",
+      info: z.object({
+        "order.id": z.string().refine(async (id) => id.length > 0),
+        "order.total": z.number().refine(() => {
+          throw new Error("refund 98765 lookup failed");
+        }),
+        "order.note": z.string().optional(),
+      }),
+    } satisfies SkillMeta;
+    function Refunds() {
+      const info = useAgentInfo(checked);
+      return <Text>{`Order: ${info["order.id"] ?? "none"}. Total: ${info["order.total"] ?? "none"}. Note: ${info["order.note"] ?? "none"}.`}</Text>;
+    }
+    const runtime = new AgentSiteRuntime(
+      <Agent>
+        <agent-page path="/refunds" title="Refunds">
+          <Refunds />
+        </agent-page>
+      </Agent>,
+      { skills: [{ path: "/refunds", info: checked.info }] },
+    );
+    runtime.updateInfo({ "order.id": "A-1042", "order.total": 12, "order.note": "late" });
+
+    expect(() => runtime.loadSkill("/refunds")).not.toThrow();
+
+    expect(contextOf(runtime).path).toBe("/refunds");
+    expect(text(runtime)).toContain("Order: none. Total: none. Note: late.");
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = String(warn.mock.calls[0]?.join(" "));
+    expect(logged).toContain(AUTHORING_DIAGNOSTIC_CODES.skillInfoMissing);
+    expect(logged).toContain('"order.id" has an async refinement or transform, which meta.info cannot run');
+    expect(logged).toContain('"order.total" has a schema that threw while checking it');
+    expect(logged).not.toContain("98765");
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it("checks nothing for a skill that declares no info", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const runtime = new AgentSiteRuntime(
