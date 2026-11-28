@@ -74,7 +74,9 @@ itself still runs only those.
 `--max-tokens <n>` caps a run's live tokens: once the requests that went to a model used `n`, no
 further request starts, and each run that needed one ends as an error, so it says nothing about the
 agent, even when the request was one a simulated caller could do without. It holds for
-`--rejudge` as well, whose judge requests count. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
+`--rejudge` as well, whose judge requests count. When the checks across a scenario's runs (`expectRuns`) need a
+request the limit refused, they show as `across runs: not made`, and the scenario is an error
+unless its runs failed it. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
 not count.
 
 ## Since the last version

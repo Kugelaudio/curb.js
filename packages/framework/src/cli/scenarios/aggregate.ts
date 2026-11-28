@@ -153,7 +153,13 @@ export function aggregateScenario(params: {
   /** Notes about the scenario as a whole, shown after the run's own. */
   notes?: readonly string[];
   /** The scenario's checks across its runs (`expectRuns`), and the tokens they used. */
-  acrossRuns?: { checks: readonly ScenarioCheck[]; usage: RunUsage | null };
+  acrossRuns?: {
+    checks: readonly ScenarioCheck[];
+    usage: RunUsage | null;
+    /** Why the checks could not be made (a model request they needed was refused): the scenario
+     * is then an error unless its runs failed it. */
+    error?: string;
+  };
 }): ScenarioResult {
   const { settings, maxErrorRate } = params;
   const runs = [...params.conversations].sort((left, right) => left.scenario.run - right.scenario.run).map(scenarioRun);
@@ -180,11 +186,12 @@ export function aggregateScenario(params: {
   };
 
   // Runs that failed are evidence whatever else happened. Without them, a scenario whose runs
-  // mostly could not be assessed is an error, not a pass.
+  // mostly could not be assessed, or whose checks across runs could not be made, is an error,
+  // not a pass.
   const outcome: RunOutcome =
     (passRate !== null && passRate < settings.minPassRate) || styleChecks.some((check) => !check.pass) || acrossRuns.some(failsScenario)
       ? "fail"
-      : passRate === null || stats.errorRate > maxErrorRate
+      : passRate === null || stats.errorRate > maxErrorRate || params.acrossRuns?.error !== undefined
         ? "error"
         : "pass";
   const shown = runs.find((run) => run.outcome === "fail") ?? runs.find((run) => run.outcome === "error") ?? runs[0] ?? NO_RUN;

@@ -656,6 +656,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
       if (left[index]! > 0) return;
 
       const result = await summarizeScenario({
+        ...(session.limit ? { guard: session.limit.track } : {}),
         scenario: entry.scenario,
         host,
         ...(choice.judgeModel === undefined ? {} : { judgeModel: choice.judgeModel }),
@@ -888,6 +889,7 @@ async function rejudge(session: TestSession, which: string, hostOf: () => TestHo
     const { was, scenario, settings, judged } = plans[index]!;
     const gone = was.file ? `${was.file} no longer holds a scenario named "${was.name}"` : `"${was.name}" is no scenario of the project`;
     const result = await summarizeScenario({
+      ...(session.limit ? { guard: session.limit.track } : {}),
       scenario,
       host,
       ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),

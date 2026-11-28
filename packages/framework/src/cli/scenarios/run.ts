@@ -16,7 +16,7 @@ import {
   type TestHost,
 } from "../../testing/index.js";
 import { aggregateScenario, scenarioRun, type ScenarioResult, type ScenarioRun } from "./aggregate.js";
-import { acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
+import { ACROSS_RUNS, acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
 import type { ExperimentDeclaration, SavedConversation, SavedScenarioSettings } from "./types.js";
 import type { TurnEnd } from "./replies.js";
 import { runUsage } from "./usage.js";
@@ -228,14 +228,24 @@ export async function runScenario(
  * `aggregateScenario`.
  */
 export async function summarizeScenario(
-  params: Parameters<typeof aggregateScenario>[0] & { scenario: Scenario | null; host: TestHost; judgeModel?: string },
+  params: Parameters<typeof aggregateScenario>[0] & {
+    scenario: Scenario | null;
+    host: TestHost;
+    judgeModel?: string;
+    /** Plays the checks across runs, with the first model request it refused (`--max-tokens`). */
+    guard?: <T>(play: () => Promise<T>) => Promise<{ value: T; refused: string | null }>;
+  },
 ): Promise<ScenarioResult> {
-  const { scenario, host, judgeModel, ...rest } = params;
-  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null } | undefined;
+  const { scenario, host, judgeModel, guard, ...rest } = params;
+  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null; error?: string } | undefined;
   if (scenario?.expectRuns) {
     const judge = await testModel({ host, role: "judge", ...(judgeModel === undefined ? {} : { model: judgeModel }) });
-    const checks = await acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
-    if (checks) acrossRuns = { checks, usage: runUsage({ agent: null, caller: null, judge: judge.usage() }) };
+    const play = () => acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
+    const { value: checks, refused } = guard ? await guard(play) : { value: await play(), refused: null };
+    const usage = runUsage({ agent: null, caller: null, judge: judge.usage() });
+    // A refused request says nothing about the agent: the checks it was for are not judged.
+    if (refused !== null) acrossRuns = { checks: [{ name: `${ACROSS_RUNS}not made`, pass: false, notJudged: true, detail: refused }], usage, error: refused };
+    else if (checks) acrossRuns = { checks, usage };
   }
   return aggregateScenario({ ...rest, ...(acrossRuns ? { acrossRuns } : {}) });
 }

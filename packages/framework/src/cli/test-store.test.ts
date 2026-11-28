@@ -202,7 +202,27 @@ describe("curb test and the reply store", () => {
     const { code, printed } = await run(["--json", "--rejudge", "latest", "--max-tokens", "1"], root, judge.host, []);
     expect(code).toBe(3);
     expect(judge.judged).toHaveLength(1);
-    expect((JSON.parse(printed) as Json).limit).toMatchObject({ maxTokens: 1, liveTokens: 12, refused: 1 });
+    const report = JSON.parse(printed) as Json;
+    expect(report.limit).toMatchObject({ maxTokens: 1, liveTokens: 12, refused: 1 });
+    // The checks across runs were cut short by the limit, not failed by the agent.
+    expect(report.scenarios[0].outcome).toBe("error");
+  });
+
+  it("--max-tokens reached by the checks across runs makes the scenario an error, not a failure", async () => {
+    const root = project({ "src/agent/runs.scenario.ts": acrossRunsFile("Did every run go well?") });
+    // What the runs alone cost: the budget then covers every run and none of the checks.
+    const measured = modelHost();
+    await run(["--live"], root, measured.host, []);
+    const budget = 12 * measured.requests.length;
+
+    const limited = modelHost();
+    const { code, printed } = await run(["--json", "--live", "--max-tokens", String(budget)], root, limited.host, []);
+    expect(code).toBe(3);
+    expect(limited.judged).toHaveLength(0);
+    const scenario = (JSON.parse(printed) as Json).scenarios[0];
+    expect(scenario.runs.map((entry: Json) => entry.outcome)).toEqual(["pass", "pass"]);
+    expect(scenario.outcome).toBe("error");
+    expect(scenario.checks).toContainEqual(expect.objectContaining({ name: "across runs: not made", pass: false, notJudged: true }));
   });
 
   it("--max-tokens starts no live request past the limit and exits 3", async () => {
