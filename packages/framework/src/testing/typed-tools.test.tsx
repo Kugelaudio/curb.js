@@ -4,7 +4,7 @@ import { Agent, AgentSiteRuntime, Skill, Skills, Text, defineTool, z, type Skill
 import { addTask, calls, says, sendSummary, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import type { AgentRunResponse } from "../llm/types.js";
 import { Throttle } from "./resilience.js";
-import { fakesByName } from "./scenario.js";
+import { fakesByName, isScenario } from "./scenario.js";
 import { fake, scenario, startCall, type ScenarioFakeEntry, type TestHost } from "./index.js";
 
 /** Tools as values, the way a project's `tools.ts` exports them. */
@@ -112,6 +112,19 @@ describe("fakes as a list", () => {
       "fakes: find_order has two fakes; give each tool one.",
     );
     expect(() => scenario({ turns: ["Hi"], fakes: [fake("find_order", { nope: 1 } as never)] })).toThrow("fakes.find_order:");
+  });
+
+  it("returns the scenario's fakes by tool name, as ScenarioDefinition promises", () => {
+    const listed = scenario({ turns: ["Hi"], fakes: [fake("lookup", { ok: true }), fake(findOrder, { ok: false, message: "No such order." })] });
+    expect(listed.fakes?.lookup).toEqual({ ok: true });
+    expect(listed.fakes?.find_order).toEqual({ ok: false, message: "No such order." });
+    expect(Array.isArray(listed.fakes)).toBe(false);
+    expect(isScenario(listed)).toBe(true);
+    expect(Object.isFrozen(listed)).toBe(true);
+
+    const keyed = scenario({ turns: ["Hi"], fakes: { lookup: { ok: true } } });
+    expect(keyed.fakes?.lookup).toEqual({ ok: true });
+    expect("fakes" in scenario({ turns: ["Hi"] })).toBe(false);
   });
 
   it("keeps a tool named __proto__ like any other name", () => {
