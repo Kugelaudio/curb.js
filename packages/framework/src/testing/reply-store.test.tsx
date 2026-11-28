@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -424,66 +424,65 @@ describe("localReplyStore", () => {
     return { get: (at: string) => (looked ? store.get(at) : ((looked = true), Promise.resolve(null))) };
   };
 
-  it("checks and replaces a damaged file under the key's lock, so another writer's repair stays", async () => {
+  /** Damages the file a key's reply is in. */
+  const damage = (file: string) => writeFileSync(file, gzipSync("{"));
+
+  it("never replaces a file: a damaged one stays, and the next reply goes beside it", async () => {
     const store = localReplyStore({ dir });
-    const file = join(dir, "v1", "ab", fileName);
+    const folder = join(dir, "v1", "ab");
     await store.put(key, reply("First."));
-    writeFileSync(file, gzipSync("{"));
-    // Another writer holds the lock while it repairs the file.
-    writeFileSync(`${file}.lock`, "1");
-    const repairing = store.put(key, reply("Mine."));
-    await new Promise((done) => setTimeout(done, 60));
-    expect(textIn(file)).toBe("{");
-    writeFileSync(file, gzipSync(JSON.stringify(reply("Theirs."))));
-    rmSync(`${file}.lock`);
-    await repairing;
-    expect(await store.get(key)).toEqual(reply("Theirs."));
-    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
+    damage(join(folder, fileName));
+    await store.put(key, reply("Mine."));
+    await store.put.call(lateWriter(store), key, reply("Second."));
+    expect(await store.get(key)).toEqual(reply("Mine."));
+    expect(textIn(join(folder, fileName))).toBe("{");
+    expect(readdirSync(folder).sort()).toEqual([`${key}.1.json.gz`, fileName]);
   });
 
-  it("keeps the first writer's file on a file system without hard links, under the same lock", async () => {
+  it("keeps the first reply when writers compete for an empty key or for a damaged one", async () => {
+    const folder = join(dir, "v1", "ab");
+    for (const start of ["empty", "damaged"] as const) {
+      rmSync(dir, { recursive: true, force: true });
+      if (start === "damaged") {
+        mkdirSync(folder, { recursive: true });
+        damage(join(folder, fileName));
+      }
+      const writers = Array.from({ length: 12 }, () => localReplyStore({ dir }));
+      // Each writer looked before any other published, so all of them write.
+      const read = await Promise.all(writers.map((store, index) => store.put.call(lateWriter(store), key, reply(`Sample ${index}.`)).then(() => store.get(key))));
+      expect(new Set(read.map((kept) => (kept?.response as AgentRunResponse | undefined)?.text)).size).toBe(1);
+      expect(read[0]).not.toBeNull();
+      expect(readdirSync(folder).filter((name) => name.endsWith(".partial"))).toEqual([]);
+    }
+  });
+
+  it("does the same with an exclusive copy on a file system without hard links", async () => {
     vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code: "EPERM" }));
     const store = localReplyStore({ dir });
-    const file = join(dir, "v1", "ab", fileName);
+    const folder = join(dir, "v1", "ab");
     await store.put(key, reply("First."));
     await store.put.call(lateWriter(store), key, reply("Second."));
     expect(await store.get(key)).toEqual(reply("First."));
-
-    rmSync(file);
-    writeFileSync(`${file}.lock`, "1");
-    const writing = store.put(key, reply("Mine."));
-    await new Promise((done) => setTimeout(done, 60));
-    expect(readdirSync(join(dir, "v1", "ab")).filter((name) => name.endsWith(".json.gz"))).toEqual([]);
-    writeFileSync(file, gzipSync(JSON.stringify(reply("Theirs."))));
-    rmSync(`${file}.lock`);
-    await writing;
-    expect(await store.get(key)).toEqual(reply("Theirs."));
-    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
+    damage(join(folder, fileName));
+    await store.put(key, reply("Mine."));
+    await store.put.call(lateWriter(store), key, reply("Third."));
+    expect(await store.get(key)).toEqual(reply("Mine."));
+    expect(readdirSync(folder).sort()).toEqual([`${key}.1.json.gz`, fileName]);
     vi.restoreAllMocks();
   });
 
-  it("takes over a lock left by a process that died, and stores nothing while a live one holds it", async () => {
-    vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code: "EPERM" }));
-    vi.spyOn(localPublish, "lockWaitMs", "get").mockReturnValue(50);
+  it("stores nothing more for a key whose every file is damaged, without an error", async () => {
     const store = localReplyStore({ dir });
-    const file = join(dir, "v1", "ab", fileName);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(`${file}.lock`, "1");
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(`${file}.lock`, old, old);
-    await store.put(key, reply("First."));
-    expect(await store.get(key)).toEqual(reply("First."));
-    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
-
-    rmSync(file);
-    writeFileSync(`${file}.lock`, "1");
-    await expect(store.put(key, reply("Second."))).resolves.toBeUndefined();
+    const folder = join(dir, "v1", "ab");
+    mkdirSync(folder, { recursive: true });
+    damage(join(folder, fileName));
+    for (let n = 1; n < 8; n += 1) damage(join(folder, `${key}.${n}.json.gz`));
+    await expect(store.put(key, reply("Lost."))).resolves.toBeUndefined();
     expect(await store.get(key)).toBeNull();
-    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([`${fileName}.lock`]);
-    vi.restoreAllMocks();
+    expect(readdirSync(folder)).toHaveLength(8);
   });
 
-  it("answers nothing for a damaged file and replaces it, and refuses what is not a key", async () => {
+  it("answers nothing for a damaged file and stores the next reply, and refuses what is not a key", async () => {
     const store = localReplyStore({ dir });
     await store.put(key, reply("First."));
     writeFileSync(join(dir, "v1", "ab", `${key}.json.gz`), gzipSync("{"));

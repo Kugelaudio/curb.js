@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -466,64 +467,27 @@ function parsedReply(text: string, key: string): StoredReply | null {
 }
 
 /** How the local store publishes a file. Not exported from `curb/testing`: a test of this
- * module takes the hard links away or shortens the waits. */
+ * module takes the hard links away. */
 export const localPublish = {
   link: (existing: string, path: string): Promise<void> => link(existing, path),
-  /** How long a writer waits for another's lock on the same key before it stores nothing. */
-  lockWaitMs: 2000,
-  /** How old a lock is when the process that took it counts as gone. */
-  staleLockMs: 10_000,
 };
 
-/**
- * Runs `inside` while holding `<file>.lock`, a file only one process can create: true once it
- * ran, false when another writer held the lock past {@link localPublish}`.lockWaitMs`. A lock
- * older than `staleLockMs` is left by a process that died, and is taken over.
- */
-async function withLock(file: string, inside: () => Promise<void>): Promise<boolean> {
-  const lock = `${file}.lock`;
-  const giveUpAt = Date.now() + localPublish.lockWaitMs;
-  for (;;) {
-    try {
-      await writeFile(lock, String(process.pid), { flag: "wx" });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const since = await stat(lock).then((held) => Date.now() - held.mtimeMs, () => 0);
-      if (since > localPublish.staleLockMs) {
-        await rm(lock, { force: true });
-        continue;
-      }
-      if (Date.now() >= giveUpAt) return false;
-      await new Promise((done) => setTimeout(done, 10));
-    }
-  }
-  try {
-    await inside();
-    return true;
-  } finally {
-    await rm(lock, { force: true });
-  }
-}
+/** How many files a key may have: its own, then one beside it for each damaged one before. */
+const SLOTS = 8;
 
 /**
- * Puts the finished file `partial` at `file`, first writer wins. Where `file` is missing, a hard
- * link puts it there whole and fails if another writer was first. Every other case (a file there
- * already, a file system without hard links) checks and replaces it under the key's lock: a
- * valid file stays, and only one that answers nothing (`valid` null: missing, cut short,
- * damaged) is replaced. A writer that cannot get the lock stores nothing.
+ * Puts the finished file `partial` at `slot` only if no file is there: a hard link, which
+ * appears whole, else (a file system without hard links) an exclusive copy. Either fails with
+ * EEXIST where another writer was first, so no file is ever replaced.
  */
-async function publish(partial: string, file: string, valid: () => Promise<StoredReply | null>): Promise<void> {
+async function publishNew(partial: string, slot: string): Promise<void> {
   try {
-    await localPublish.link(partial, file);
-    return;
+    await localPublish.link(partial, slot);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EEXIST" && code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") throw error;
+    if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") throw error;
+    await copyFile(partial, slot, constants.COPYFILE_EXCL);
   }
-  await withLock(file, async () => {
-    if ((await valid()) === null) await rename(partial, file);
-  });
 }
 
 /**
@@ -531,35 +495,61 @@ async function publish(partial: string, file: string, valid: () => Promise<Store
  * (`<dir>/v1/<first two characters of the key>/<key>.json.gz`). Default dir:
  * `CURB_REPLY_STORE_DIR`, else `$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`,
  * outside the checkout so every worktree shares it.
+ *
+ * No file is ever replaced, so two processes storing one key at once keep the first reply. A
+ * file that answers nothing (cut short by a full disk or a killed process) stays, and the next
+ * reply goes beside it as `<key>.1.json.gz`, up to `<key>.7.json.gz`: the first valid one
+ * answers. With every one damaged, nothing more is stored for that key.
  */
 export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
   const dir = options.dir ?? defaultReplyStoreDir();
-  const fileOf = (key: string) => join(dir, `v${FORMAT}`, checkedKey(key).slice(0, 2), `${key}.json.gz`);
+  const slotsOf = (key: string) => {
+    const folder = join(dir, `v${FORMAT}`, checkedKey(key).slice(0, 2));
+    return Array.from({ length: SLOTS }, (_, n) => join(folder, n === 0 ? `${key}.json.gz` : `${key}.${n}.json.gz`));
+  };
+  /** The reply in `slot`: a reply, "damaged", or null where there is no file. */
+  const read = async (slot: string, key: string): Promise<StoredReply | "damaged" | null> => {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(slot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      return parsedReply(gunzipSync(bytes).toString("utf8"), key) ?? "damaged";
+    } catch {
+      return "damaged";
+    }
+  };
   return {
     async get(key) {
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(fileOf(key));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
+      // Slots fill in order, so the first missing one ends the search.
+      for (const slot of slotsOf(key)) {
+        const found = await read(slot, key);
+        if (found === null) return null;
+        if (found !== "damaged") return found;
       }
-      try {
-        return parsedReply(gunzipSync(bytes).toString("utf8"), key);
-      } catch {
-        // A file cut short (a full disk, a killed process) answers nothing; the next put replaces it.
-        return null;
-      }
+      return null;
     },
     async put(key, reply) {
-      const file = fileOf(key);
+      const slots = slotsOf(key);
       if ((await this.get(key)) !== null) return;
-      await mkdir(dirname(file), { recursive: true });
-      // Written beside it, then renamed: a reader sees the whole file or none.
-      const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.partial`;
+      await mkdir(dirname(slots[0]!), { recursive: true });
+      // Written beside it first: a reader sees the whole file or none.
+      const partial = `${slots[0]}.${process.pid}.${Math.random().toString(36).slice(2)}.partial`;
       await writeFile(partial, gzipSync(JSON.stringify(reply)));
       try {
-        await publish(partial, file, () => this.get(key));
+        for (const slot of slots) {
+          try {
+            await publishNew(partial, slot);
+            return;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          }
+          // Another writer was first: its reply stays, unless it is damaged.
+          if ((await read(slot, key)) !== "damaged") return;
+        }
       } finally {
         await rm(partial, { force: true });
       }

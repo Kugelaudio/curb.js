@@ -691,9 +691,10 @@ call.
 
 `localReplyStore({ dir })` keeps each reply as an unchanging gzip file `<dir>/v1/<aa>/<key>.json.gz`
 outside the checkout; `dir` defaults to `CURB_REPLY_STORE_DIR`, else
-`$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`. When two processes store the same key
-at once, the first file stays. A damaged file, or a reply whose tool calls are damaged, counts as a
-miss, and the next reply replaces it.
+`$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`. No file is ever replaced, so when two
+processes store the same key at once, the first reply stays. A damaged file, or a reply whose tool
+calls are damaged, counts as a miss. The file stays, and the next reply goes beside it as
+`<key>.1.json.gz`, up to `<key>.7.json.gz`.
 `remoteReplyStore({ url, token })` reads and writes a server that speaks the
 [reply store protocol](./reply-store.md), from `CURB_REPLY_STORE_URL` and `CURB_REPLY_STORE_TOKEN`
 when not given; `curb test` adds it when `CURB_REPLY_STORE_URL` is set. A store that fails never
