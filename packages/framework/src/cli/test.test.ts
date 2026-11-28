@@ -563,7 +563,7 @@ export const opening = scenario({ turns: ["Hello"] });
   });
 
   it("parses the filter, --json and --hermetic, and refuses an unknown option", () => {
-    expect(parseTestArgs(["books", "a", "--json", "call"])).toEqual({ filter: "books a call", json: true, hermetic: false });
+    expect(parseTestArgs(["books", "a", "--json", "call"])).toEqual({ filter: "books a call", json: true, hermetic: false, live: false, dry: false });
     expect(parseTestArgs(["--hermetic"])).toMatchObject({ filter: "", hermetic: true });
     expect(() => parseTestArgs(["--watch"])).toThrow("curb test: unknown option --watch.");
   });
