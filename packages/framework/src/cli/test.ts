@@ -733,6 +733,9 @@ async function dryRun(session: TestSession, host: TestHost, selected: readonly L
   const acrossRuns = await Promise.all(
     selected.map(async (entry, index) => {
       if ("error" in entry || !entry.scenario.expectRuns) return null;
+      // The checks read every run: with one cut short, what they would ask is not known yet.
+      const conversations = conversationsOf[index]!;
+      if (conversations.some((conversation) => conversation.replies?.from || conversation.assessment.outcome === "error")) return "unknown" as const;
       const settings = scenarioSettings({ scenario: entry.scenario, name: entry.name, file: entry.file, runs: run.runs });
       const { refused } = await session.limit!.track(() =>
         summarizeScenario({
@@ -740,7 +743,7 @@ async function dryRun(session: TestSession, host: TestHost, selected: readonly L
           host,
           ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
           settings,
-          conversations: conversationsOf[index]!,
+          conversations,
           maxErrorRate: DEFAULT_MAX_ERROR_RATE,
           durationMs: 0,
           notes: [],

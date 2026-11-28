@@ -84,8 +84,9 @@ export type DryReport = {
         live: boolean;
         summary: string;
         runs: Array<{ run: number; from: { turn: number | null; role: string; changed: string } | null }>;
-        /** For a scenario with `expectRuns`: whether the store answers every request of those checks. */
-        acrossRuns?: "stored" | "live";
+        /** For a scenario with `expectRuns`: whether the store answers every request of those
+         * checks; "unknown" when a run would go live, since the checks read every run. */
+        acrossRuns?: "stored" | "live" | "unknown";
       }
     | { name: string; file: string; error: string }
   >;

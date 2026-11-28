@@ -41,12 +41,14 @@ export function savedRuns(projectRoot: string): TestRun[] {
 const runKey = (file: string, name: string, run: number) => `${file}\n${name}\n${run}`;
 
 /** The requests each scenario run made the last time a saved run recorded them, by file, name
- * and run (from 1): what this run's requests are compared with. */
+ * and run (from 1): what this run's requests are compared with. A rejudged run is left out: it
+ * keeps the requests of the run it judged again, which may be older than a run after it. */
 export type RepliesBaseline = { requestsOf(file: string, name: string, run: number): readonly ReplyRequest[] | undefined };
 
 export function repliesBaseline(runs: readonly TestRun[]): RepliesBaseline {
   const newest = new Map<string, ReplyRequest[]>();
   for (const run of runs) {
+    if (run.rejudgedFrom !== undefined) continue;
     for (const conversation of run.conversations) {
       const requests = conversation.replies?.requests;
       const key = runKey(conversation.scenario.file, conversation.scenario.name, conversation.scenario.run);

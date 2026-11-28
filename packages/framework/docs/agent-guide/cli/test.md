@@ -64,7 +64,8 @@ Dry run, no model called: 1 of 2 scenario(s) would go live.
 
 A scenario's checks across its runs (`expectRuns`) are played on the store too: when one of their
 `model()` requests is not in it, the scenario says `live in the checks across runs`, and `--json`
-gives it `acrossRuns: "live"`. `--dry` writes nothing to any store either: a reply the remote store
+gives it `acrossRuns: "live"`; when a run would go live itself, those checks are not played and
+are `"unknown"`, since they read every run. `--dry` writes nothing to any store either: a reply the remote store
 answers is not copied into the local one.
 
 The scenarios a change since the last commit can affect (as [`--changed`](#only-what-a-change-affects)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ReplyRequest } from "../../testing/index.js";
-import { changedPart, conversationReplies, scenarioReplies } from "./replies.js";
+import type { ReplyRequest, TestRun } from "../../testing/index.js";
+import { changedPart, conversationReplies, repliesBaseline, scenarioReplies } from "./replies.js";
 import type { SavedConversation } from "./types.js";
 
 const request = (role: ReplyRequest["role"], changes: Partial<ReplyRequest["parts"]> = {}, messages: string[] = [], live = true): ReplyRequest => ({
@@ -37,6 +37,18 @@ describe("what changed in a request the store could not answer", () => {
     // After the last turn: the judge.
     const judged = { stored: 2, live: 1, requests: [stored, { ...stored }, request("judge", { system: "j" })] };
     expect(conversationReplies(judged, ends, [stored, stored, request("judge")]).from).toEqual({ turn: null, role: "judge", changed: "system prompt changed" });
+  });
+});
+
+describe("the requests a run is compared with", () => {
+  it("come from the newest saved run that played it, never from a rejudged one", () => {
+    const saved = (requests: ReplyRequest[], rejudgedFrom?: string) =>
+      ({ ...(rejudgedFrom ? { rejudgedFrom } : {}), conversations: [{ scenario: { file: "a.scenario.ts", name: "a", run: 1 }, replies: { stored: 0, live: 1, requests } }] }) as unknown as TestRun;
+    const older = [request("agent", { system: "old" })];
+    const newer = [request("agent", { system: "new" })];
+    // Newest first: a rejudge of the older run, saved after the newer one.
+    const baseline = repliesBaseline([saved(older, "older-run"), saved(newer), saved(older)]);
+    expect(baseline.requestsOf("a.scenario.ts", "a", 1)).toEqual(newer);
   });
 });
 

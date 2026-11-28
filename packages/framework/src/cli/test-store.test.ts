@@ -193,6 +193,14 @@ describe("curb test and the reply store", () => {
     expect(dry.judged).toHaveLength(0);
     expect(report.scenarios[0]).toMatchObject({ live: true, summary: "live in the checks across runs", acrossRuns: "live" });
     expect(report.scenarios[0].runs.every((entry: Json) => entry.from === null)).toBe(true);
+
+    // A run that would go live leaves the checks across runs unknown: they read every run.
+    const turned = edited(first, "src/agent/runs.scenario.ts", acrossRunsFile("Did every run go well?").replace("Hi, can you help me?", "Hello, one question"));
+    const cut = modelHost();
+    const unknown = JSON.parse((await run(["--dry", "--json"], turned, cut.host, [store])).printed) as Json;
+    expect(cut.judged).toHaveLength(0);
+    expect(unknown.scenarios[0]).toMatchObject({ live: true, acrossRuns: "unknown" });
+    expect(unknown.scenarios[0].summary).toMatch(/^live from turn 1 /);
   });
 
   it("--rejudge stops at --max-tokens too", async () => {
