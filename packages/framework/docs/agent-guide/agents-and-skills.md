@@ -158,6 +158,17 @@ export default function PropertyDamage() {
   `title` (skill heading; derived from the path when omitted) and
   `description` (used by links and the skills index; a `<Skill>` link's own
   `description` prop wins over it).
+- **A skill that needs call info** declares it as `meta.info`, a zod object keyed by info key.
+  Write that `meta` with `satisfies SkillMeta` rather than `: SkillMeta`: the annotation widens
+  `info` to any zod object, so a scenario that starts the skill could leave out a key it requires.
+  `satisfies` checks the same fields and keeps the keys.
+
+  ```tsx
+  export const meta = {
+    title: "Refund",
+    info: z.object({ "order.id": z.string(), "order.note": z.string().optional() }),
+  } satisfies SkillMeta;
+  ```
 - **Plain JSX text is context.** `<Text>` is optional; it is required only
   for file-backed content (`<Text src="policy/coverage-basics.md" />` reads
   from the project's `context/` directory).
