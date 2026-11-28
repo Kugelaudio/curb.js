@@ -630,7 +630,8 @@ implements them.
   before turn 1), `spoken: false` (turns as typed text), `hermetic: true` (a tool call without a
   fake is an error) and `now` (the date and time the agent sees). `info` must carry the keys the
   started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
-  ([Agents and skills](./agents-and-skills.md)).
+  ([Agents and skills](./agents-and-skills.md)). Write `skills` in place or `as const`: a list of
+  skill modules kept in a plain array no longer says which skills it holds, and is refused.
 - `fake(tool, result)` makes one entry of a list of `fakes`. `called`, `notCalled` and
   `calledInOrder` take a tool's value as well as its name, and `expect` gets `opened(skill)` and
   `notOpened(skill?)`.

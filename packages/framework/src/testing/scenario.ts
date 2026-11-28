@@ -119,6 +119,23 @@ type DeclaredInfoOf<Skills extends readonly unknown[]> = Skills extends readonly
   ? DeclaredInfo<First> & DeclaredInfoOf<Rest>
   : unknown;
 
+/** What `start.skills` is told when it is a list whose skills its type no longer names. */
+type ScenarioSkillListNotATuple =
+  "start.skills: write the skills in place or `as const`, so each skill's meta.info can be checked";
+
+/** `Skills` as `start.skills` takes it. A tuple (the list written in place, or `as const`) names
+ * each skill, so its info is checked. A list kept in a variable is an array, whose element type
+ * may have lost a skill's `meta.info` (TypeScript widens `[Billing, Refund]` to `Refund[]` when
+ * Billing has every field Refund has), so a list of skill modules must be a tuple. A list of route
+ * paths, or one typed as any skill (`ScenarioSkill[]`), says nothing of its info and is taken. */
+type StartSkills<Skills extends readonly ScenarioSkill[]> = number extends Skills["length"]
+  ? Skills[number] extends string
+    ? Skills
+    : ScenarioSkill extends Skills[number]
+      ? Skills
+      : ScenarioSkillListNotATuple
+  : Skills;
+
 /** The call info `start.info` takes for `Skills`: every key a skill declares as required, with
  * its type, and any other key. */
 export type ScenarioStartInfo<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> =
@@ -129,7 +146,7 @@ export type ScenarioStartInfo<Skills extends readonly ScenarioSkill[] = readonly
 export type ScenarioStart<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = {
   /** The skills opened before turn 1, in this order. A value that is not one of the agent's
    * skills is an error before turn 1. */
-  skills?: Skills;
+  skills?: StartSkills<Skills>;
 } & ({} extends DeclaredInfoOf<Skills>
   ? {
       /** The call info set before the skills open, as a host's `set_info` sets it. */
@@ -399,7 +416,9 @@ export function scenario<const Skills extends readonly ScenarioSkill[] = readonl
 ): Scenario {
   const problems = scenarioProblems(definition);
   if (problems.length > 0) throw new Error(`scenario(): ${problems.join(" ")}`);
-  return Object.freeze(Object.defineProperty({ ...definition }, SCENARIO, { value: true }));
+  // Skills only typed the definition's checks; what it returns names any skill.
+  const checked = definition as unknown as ScenarioDefinition;
+  return Object.freeze(Object.defineProperty({ ...checked }, SCENARIO, { value: true }));
 }
 
 /**

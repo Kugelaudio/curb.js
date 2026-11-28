@@ -13,6 +13,7 @@ import {
   type Scenario,
   type ScenarioDefinition,
   type ScenarioExpectContext,
+  type ScenarioSkill,
   type StoredReply,
   type TestHost,
 } from "./index.js";
@@ -109,6 +110,34 @@ describe("the scenario contract", () => {
       void startCall({ start: { skills: [Billing], info: { "order.id": "A-1042", "client.page": "orders" } } });
       void startCall({ start: { skills: [Refund, "/billing"] } });
       void startCall();
+    };
+    expectTypeOf(compiles).toBeFunction();
+  });
+
+  it("types start.info for a skill list kept in a variable", () => {
+    const compiles = () => {
+      // An array loses which skills it holds ([Billing, Refund] is typed Refund[]), so a list of
+      // skill modules must be a tuple.
+      const skills = [Billing, Refund];
+      // @ts-expect-error the list must be written in place or as const.
+      void startCall({ start: { skills, info: { "order.id": "A-1042" } } });
+      // @ts-expect-error the list must be written in place or as const.
+      void scenario({ turns: ["Hi"], start: { skills, info: { "order.id": "A-1042" } } });
+      // `as const` keeps each skill, and so its info.
+      const started = [Billing, Refund, "/billing"] as const;
+      // @ts-expect-error Billing requires info.
+      void startCall({ start: { skills: started } });
+      // @ts-expect-error Billing requires order.id.
+      void scenario({ turns: ["Hi"], start: { skills: started, info: { "order.note": "late" } } });
+      // @ts-expect-error order.id is a string.
+      void startCall({ start: { skills: started, info: { "order.id": 1042 } } });
+      void startCall({ start: { skills: started, info: { "order.id": "A-1042" } } });
+      void scenario({ turns: ["Hi"], start: { skills: started, info: { "order.id": "A-1042" } } });
+      // Route paths, or a list typed as any skill, say nothing of their info and are taken.
+      const paths = ["/billing", "/billing/refund"];
+      const anySkills: ScenarioSkill[] = [Billing];
+      void startCall({ start: { skills: paths } });
+      void scenario({ turns: ["Hi"], start: { skills: anySkills } });
     };
     expectTypeOf(compiles).toBeFunction();
   });
