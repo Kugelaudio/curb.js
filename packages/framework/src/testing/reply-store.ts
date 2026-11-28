@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { copyFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -475,18 +474,23 @@ export const localPublish = {
 /** How many files a key may have: its own, then one beside it for each damaged one before. */
 const SLOTS = 8;
 
+/** Hard links refused: the file system has none, or the store spans two of them. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]);
+
 /**
- * Puts the finished file `partial` at `slot` only if no file is there: a hard link, which
- * appears whole, else (a file system without hard links) an exclusive copy. Either fails with
- * EEXIST where another writer was first, so no file is ever replaced.
+ * Puts the finished file `partial` at `slot` only if no file is there, by a hard link, which
+ * appears whole. It fails with EEXIST where another writer was first, so no file is ever
+ * replaced. Answers false on a file system without hard links: no other way to create a file
+ * is both exclusive and whole at once (an exclusive copy shows a reader the file before its
+ * last byte), so the reply is not stored there.
  */
-async function publishNew(partial: string, slot: string): Promise<void> {
+async function publishNew(partial: string, slot: string): Promise<boolean> {
   try {
     await localPublish.link(partial, slot);
+    return true;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") throw error;
-    await copyFile(partial, slot, constants.COPYFILE_EXCL);
+    if (NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
   }
 }
 
@@ -499,7 +503,8 @@ async function publishNew(partial: string, slot: string): Promise<void> {
  * No file is ever replaced, so two processes storing one key at once keep the first reply. A
  * file that answers nothing (cut short by a full disk or a killed process) stays, and the next
  * reply goes beside it as `<key>.1.json.gz`, up to `<key>.7.json.gz`: the first valid one
- * answers. With every one damaged, nothing more is stored for that key.
+ * answers. With every one damaged, nothing more is stored for that key. Files appear by hard
+ * link, so on a file system without them nothing is stored: every request asks the model.
  */
 export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
   const dir = options.dir ?? defaultReplyStoreDir();
@@ -543,7 +548,7 @@ export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
         for (const slot of slots) {
           try {
             await publishNew(partial, slot);
-            return;
+            return; // stored, or not storable on this file system
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
           }

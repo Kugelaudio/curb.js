@@ -456,18 +456,22 @@ describe("localReplyStore", () => {
     }
   });
 
-  it("does the same with an exclusive copy on a file system without hard links", async () => {
-    vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code: "EPERM" }));
-    const store = localReplyStore({ dir });
-    const folder = join(dir, "v1", "ab");
-    await store.put(key, reply("First."));
-    await store.put.call(lateWriter(store), key, reply("Second."));
-    expect(await store.get(key)).toEqual(reply("First."));
-    damage(join(folder, fileName));
-    await store.put(key, reply("Mine."));
-    await store.put.call(lateWriter(store), key, reply("Third."));
-    expect(await store.get(key)).toEqual(reply("Mine."));
-    expect(readdirSync(folder).sort()).toEqual([`${key}.1.json.gz`, fileName]);
+  it("stores nothing, without an error, on a file system without hard links", async () => {
+    for (const code of ["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]) {
+      vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code }));
+      const store = localReplyStore({ dir });
+      await expect(store.put(key, reply("Unstored."))).resolves.toBeUndefined();
+      expect(await store.get(key)).toBeNull();
+      // Not even a partial file stays for a reader to find.
+      expect(readdirSync(join(dir, "v1", "ab"))).toEqual([]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("fails a put whose hard link fails for another reason", async () => {
+    vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("disk full"), { code: "ENOSPC" }));
+    await expect(localReplyStore({ dir }).put(key, reply("Lost."))).rejects.toThrow("disk full");
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([]);
     vi.restoreAllMocks();
   });
 
