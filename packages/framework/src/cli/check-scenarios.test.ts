@@ -1,10 +1,12 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiscoveredAgent } from "../agent.node.js";
 import type { AuthoringDiagnostic } from "../authoring.js";
 import { toolLikeNames } from "../instruction-tool-diagnostics.js";
-import { configureMcp } from "../mcp/manager.js";
+import { configureMcp, McpManager } from "../mcp/manager.js";
 import { checkProject, listReachableMcpTools } from "./check.js";
 import { createTestProject } from "./test-project.js";
 
@@ -161,6 +163,104 @@ describe("curb check reads scenarios and instruction text", () => {
   }, 60_000);
 });
 
+describe("the checks a scenario writes", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("are read from Curb's helpers in the scenario that owns them, its expectRuns included", async () => {
+    const scenarios = [
+      'import { scenario } from "curb/testing";',
+      'import * as Orders from "./skill.js";',
+      "",
+      "// Helpers of the file's own, given names that are no tools.",
+      "const fake = (label: string) => ({ label });",
+      "const called = (label: string) => label;",
+      'fake("not_a_tool");',
+      "",
+      "export const first = scenario({",
+      '  start: { skills: [Orders], info: { "order.id": "A-1" } },',
+      '  turns: ["Hi"],',
+      '  expect: (context) => [context.called("first_typo"), context.check(called("ignored_too"), true)],',
+      "  expectRuns: (runs, { check }) => [",
+      '    check("every run", runs.every((run) => run.called("runs_typo").pass)),',
+      '    check("first run", runs[0]!.opened("/nowhere").pass),',
+      "  ],",
+      "});",
+      "",
+      "export const second = scenario({",
+      '  turns: ["Hi"],',
+      '  expect: ({ notCalled: never }) => [never("second_typo")],',
+      "});",
+      "",
+    ].join("\n");
+    const project = createTestProject({
+      "src/agent/agent.tsx": AGENT,
+      "src/agent/orders/skill.tsx": ORDERS,
+      "src/agent/orders/two.scenario.ts": scenarios,
+    });
+    vi.stubEnv("AGENT_PROJECT_DIR", project);
+    try {
+      const report = await checkProject(project, { env: {}, typeCheck: noTypeCheck });
+      expect(summary(report.diagnostics, "SCENARIO_")).toEqual([
+        'SCENARIO_UNKNOWN_SKILL error src/agent/orders/two.scenario.ts:15 Scenario "first" names the skill "/nowhere" in opened(), but the agent has no skill at that path.',
+        'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:12 Scenario "first" checks called() with "first_typo", but no tool of the agent is named that, so the check can never mean what it says.',
+        'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:14 Scenario "first" checks called() with "runs_typo", but no tool of the agent is named that, so the check can never mean what it says.',
+        'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:21 Scenario "second" checks notCalled() with "second_typo", but no tool of the agent is named that, so the check can never mean what it says.',
+      ]);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("check start info with the experiment variants each run gets", async () => {
+    const agent = AGENT.replace("Call lookup_ordr", "Call lookup_order").replace(
+      "defineAgent({ app: App })",
+      "defineAgent({ app: App, experiments: { checkout: { variants: { quick: 1, full: 1 } } } })",
+    );
+    const skill = (info: string) =>
+      ORDERS.replace("Use the tool cancel_order", "Cancel").replace('info: z.object({ "order.id": z.string() })', `info: z.object({ "order.id": z.string(), "experiment.checkout": ${info} })`);
+    const scenario = (runs: number) =>
+      [
+        'import { scenario } from "curb/testing";',
+        'import * as Orders from "./skill.js";',
+        "",
+        "export default scenario({",
+        '  start: { skills: [Orders], info: { "order.id": "A-1" } },',
+        '  turns: ["Hi"],',
+        `  runs: ${runs},`,
+        "});",
+        "",
+      ].join("\n");
+
+    const drawn = createTestProject({
+      "src/agent/agent.tsx": agent,
+      "src/agent/orders/skill.tsx": skill('z.enum(["quick", "full"])'),
+      "src/agent/orders/checkout.scenario.ts": scenario(2),
+    });
+    vi.stubEnv("AGENT_PROJECT_DIR", drawn);
+    try {
+      const report = await checkProject(drawn, { env: {}, typeCheck: noTypeCheck });
+      expect(summary(report.diagnostics, "SCENARIO_")).toEqual([]);
+    } finally {
+      rmSync(drawn, { recursive: true, force: true });
+    }
+
+    const one = createTestProject({
+      "src/agent/agent.tsx": agent,
+      "src/agent/orders/skill.tsx": skill('z.literal("quick")'),
+      "src/agent/orders/checkout.scenario.ts": scenario(2),
+    });
+    vi.stubEnv("AGENT_PROJECT_DIR", one);
+    try {
+      const report = await checkProject(one, { env: {}, typeCheck: noTypeCheck });
+      const [missing, ...rest] = summary(report.diagnostics, "SCENARIO_");
+      expect(rest).toEqual([]);
+      expect(missing).toMatch(/^SCENARIO_INFO_MISSING error .* does not give on some of its runs: "experiment\.checkout" /);
+    } finally {
+      rmSync(one, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe("a tool rendered only once something happened in the call", () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -313,5 +413,30 @@ describe("MCP_TOOLS_STALE", () => {
     expect(Object.keys(listed)).toEqual(["tracker"]);
     expect(listed.tracker?.map((tool) => [tool.name, tool.description])).toEqual([["list_items", "List the items."]]);
     expect(manager.resolve("tracker").status).toBe("disconnected");
+  });
+
+  it("closes a connection still listing its tools when it is disconnected, and keeps nothing it answers later", async () => {
+    let asked = () => {};
+    const askedForTools = new Promise<void>((resolve) => (asked = resolve));
+    let answer = () => {};
+    const createServer = () => {
+      const server = new Server({ name: "slow", version: "0.0.0" }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, () => {
+        asked();
+        return new Promise((resolve) => (answer = () => resolve({ tools: [{ name: "late", inputSchema: { type: "object" } }] })));
+      });
+      return server as unknown as McpServer;
+    };
+    const manager = new McpManager([{ id: "slow", createServer }]);
+    const connecting = manager.connectServer("slow");
+    await askedForTools;
+    expect(manager.resolve("slow").status).toBe("connecting");
+
+    await manager.disconnectServer("slow");
+    answer();
+    await connecting;
+
+    expect(manager.resolve("slow").status).toBe("disconnected");
+    expect(await manager.callTool("slow", "late", {})).toEqual({ ok: false, message: 'MCP server "slow" is not connected.' });
   });
 });

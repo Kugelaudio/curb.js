@@ -8,6 +8,7 @@ import {
   mergeAuthoringDiagnostics,
   type AuthoringDiagnostic,
 } from "../authoring.js";
+import { experimentDeclarations } from "../experiments.js";
 import { isRemoteConfig, type McpAnyServerConfig } from "../mcp/config.js";
 import { getMcpManager } from "../mcp/manager.js";
 import type { McpToolInfo } from "../mcp/to-tool-definition.js";
@@ -138,12 +139,28 @@ async function checkScenarios(
   const { findScenarioFiles, loadScenarios } = await import("./test.js");
   const files = findScenarioFiles(root);
   if (files.length === 0) return [];
+  const { runVariants } = await import("./scenarios/run.js");
+  const declared = experimentDeclarations(agent.definition.experiments);
   const scenarios: CheckedScenario[] = [];
   for (const file of files) {
     const source = readFileSync(join(root, file), "utf8");
     for (const loaded of await loadScenarios(root, file)) {
-      if ("error" in loaded) notes.push(`Scenario ${JSON.stringify(loaded.name)} was not checked: ${loaded.error}`);
-      else scenarios.push({ file, name: loaded.name, scenario: loaded.scenario, source });
+      if ("error" in loaded) {
+        notes.push(`Scenario ${JSON.stringify(loaded.name)} was not checked: ${loaded.error}`);
+        continue;
+      }
+      const { scenario, name, exportName } = loaded;
+      // The variants each run gets, as `curb test` plays it. A pin the agent does not declare
+      // fails the run with its own message; the pins alone are checked then.
+      let variants: Array<Record<string, string>> | undefined;
+      try {
+        variants = Array.from({ length: Math.max(1, scenario.runs ?? 1) }, (_, run) => runVariants({ file, name }, declared, scenario, run));
+      } catch {
+        // KEEP-JUSTIFIED: a pin the agent does not declare fails the run with its own message in
+        // curb test; the pins alone are checked here then.
+        variants = undefined;
+      }
+      scenarios.push({ file, name, exportName, scenario, source, ...(variants ? { runVariants: variants } : {}) });
     }
   }
   const inventory = agentToolInventory(agent);

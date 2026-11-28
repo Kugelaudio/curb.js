@@ -215,7 +215,10 @@ export function parseTestArgs(args: readonly string[]): TestArgs {
   };
 }
 
-export type LoadedScenario = { name: string; file: string; scenario: Scenario } | { name: string; file: string; error: string };
+export type LoadedScenario =
+  /** `exportName`: what the module exports it as, `"default"` or a name. */
+  | { name: string; file: string; scenario: Scenario; exportName: string }
+  | { name: string; file: string; error: string };
 
 /** Every `*.scenario.ts` under the project's src/, as sorted paths relative to the project. */
 export function findScenarioFiles(projectRoot: string): string[] {
@@ -250,14 +253,15 @@ export async function loadScenarios(projectRoot: string, file: string): Promise<
   const exported: Array<[string, unknown]> = Object.entries(module).filter(
     ([key, value]) => key !== "default" && isScenario(value),
   );
-  if (module.default !== undefined) exported.unshift([fileName, module.default]);
+  if (module.default !== undefined) exported.unshift(["default", module.default]);
   if (exported.length === 0) {
     return [{ name: fileName, file, error: `${file} exports no scenario. Fix: export default scenario({ ... }), with scenario from "curb/testing".` }];
   }
-  return exported.map(([name, value]) => {
+  return exported.map(([exportName, value]) => {
+    const name = exportName === "default" ? fileName : exportName;
     try {
       const loaded = accepted(value as ScenarioDefinition);
-      return { name: loaded.name ?? name, file, scenario: loaded };
+      return { name: loaded.name ?? name, file, scenario: loaded, exportName };
     } catch (error) {
       return { name, file, error: `${file}: ${describe(error)}` };
     }

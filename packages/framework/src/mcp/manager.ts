@@ -147,6 +147,11 @@ export class McpManager {
   /** Sign-ins the user opened (`openSignIn`) and the provider has not called back for yet:
    * when each was opened (epoch ms), by server id. */
   private readonly signIns = new Map<string, number>();
+  /** The latest connection attempt of each server, by id; a disconnect starts a new one, so an
+   * attempt that finishes after it registers nothing. */
+  private readonly attempts = new Map<string, number>();
+  /** The transport of each connection attempt still under way, by server id. */
+  private readonly connecting = new Map<string, Transport>();
 
   /** Host hook: persist runtime-added servers (see `servers-store.ts`). */
   onPersistUserServers: ((configs: McpServerConfig[]) => void) | null = null;
@@ -282,6 +287,11 @@ export class McpManager {
   async disconnectServer(id: string): Promise<void> {
     const client = this.clients.get(id);
     this.clients.delete(id);
+    this.attempts.set(id, (this.attempts.get(id) ?? 0) + 1);
+    const pending = this.connecting.get(id);
+    this.connecting.delete(id);
+    // A connection under way is closed too: its request fails, and its result is not kept.
+    if (pending) await pending.close().catch(() => undefined);
     this.pendingAuth.delete(id);
     this.signIns.delete(id);
     if (client) await client.close().catch(() => undefined);
@@ -354,6 +364,9 @@ export class McpManager {
   }
 
   private async connect(config: McpAnyServerConfig): Promise<void> {
+    const attempt = (this.attempts.get(config.id) ?? 0) + 1;
+    this.attempts.set(config.id, attempt);
+    const current = () => this.attempts.get(config.id) === attempt;
     this.setState(config.id, { status: "connecting" });
 
     let transport: Transport;
@@ -367,12 +380,18 @@ export class McpManager {
         authUrl = url.toString();
       }));
     } catch (error) {
+      if (!current()) return;
       this.setState(config.id, {
         status: "error",
         message: `Failed to set up MCP server "${config.id}": ${String(error)}`,
       });
       return;
     }
+    if (!current()) {
+      await transport.close().catch(() => undefined);
+      return;
+    }
+    this.connecting.set(config.id, transport);
 
     try {
       const client = new Client(CLIENT_INFO);
@@ -380,11 +399,19 @@ export class McpManager {
       await client.connect(transport);
 
       const { tools } = await client.listTools();
+      if (!current()) {
+        // Disconnected while it listed its tools: nothing of it is kept.
+        await client.close().catch(() => undefined);
+        return;
+      }
+      this.connecting.delete(config.id);
       this.clients.set(config.id, client);
       this.pendingAuth.delete(config.id);
       this.signIns.delete(config.id);
       this.setState(config.id, { status: "ready", tools: tools as McpToolInfo[] });
     } catch (error) {
+      if (!current()) return;
+      this.connecting.delete(config.id);
       if (
         error instanceof UnauthorizedError &&
         transport instanceof StreamableHTTPClientTransport &&
@@ -441,7 +468,13 @@ export class McpManager {
   }
 
   async close(): Promise<void> {
-    await Promise.all([...this.clients.values()].map((client) => client.close()));
+    for (const id of this.configs.keys()) this.attempts.set(id, (this.attempts.get(id) ?? 0) + 1);
+    const pending = [...this.connecting.values()];
+    this.connecting.clear();
+    await Promise.all([
+      ...[...this.clients.values()].map((client) => client.close()),
+      ...pending.map((transport) => transport.close().catch(() => undefined)),
+    ]);
     this.clients.clear();
     this.states.clear();
     this.pendingAuth.clear();
