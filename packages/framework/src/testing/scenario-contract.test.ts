@@ -98,6 +98,21 @@ describe("the scenario contract", () => {
     void [missingKey, missingInfo, wrongType, none, inferred];
   });
 
+  it("types startCall's start.info the same way", () => {
+    const compiles = () => {
+      // @ts-expect-error Billing requires info.
+      void startCall({ start: { skills: [Billing] } });
+      // @ts-expect-error Billing requires order.id.
+      void startCall({ start: { skills: [Billing, Refund], info: { "order.note": "late" } } });
+      // @ts-expect-error order.id is a string.
+      void startCall({ start: { skills: [Billing], info: { "order.id": 1042 } } });
+      void startCall({ start: { skills: [Billing], info: { "order.id": "A-1042", "client.page": "orders" } } });
+      void startCall({ start: { skills: [Refund, "/billing"] } });
+      void startCall();
+    };
+    expectTypeOf(compiles).toBeFunction();
+  });
+
   it("declares the reply store", () => {
     const compiles = () => {
     expectTypeOf(withReplyStore).toBeCallableWith({} as TestHost, {} as ReplyStore);

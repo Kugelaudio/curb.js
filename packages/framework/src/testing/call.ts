@@ -17,6 +17,7 @@ import {
   isFakeList,
   toolResultProblem,
   type ScenarioCallOptions,
+  type ScenarioSkill,
   type ScenarioConfirmation,
   type ScenarioFake,
   type ScenarioFakeEntry,
@@ -77,7 +78,9 @@ export type CallExperiments =
   | Readonly<Record<string, string>>
   | ((declared: readonly ExperimentDeclaration[]) => Readonly<Record<string, string>>);
 
-export type StartCallOptions = ScenarioCallOptions & {
+/** `Skills` is what `start.skills` starts, so `start.info` must carry what their `meta.info`
+ * requires; `startCall` infers it. */
+export type StartCallOptions<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = ScenarioCallOptions<Skills> & {
   /** Tools that must not run for real, by name, each with the result its calls get, or a
    * function of the validated input that returns one. Only `onSubmit` is replaced: the input is
    * checked as on a real call, and a `confirm` tool still waits for the caller's yes. */
@@ -96,7 +99,9 @@ export type StartCallOptions = ScenarioCallOptions & {
  * first. Without a host, the project is prepared first (see `projectHost`). Throws when a fake,
  * the page info or a variant is one the agent cannot take.
  */
-export async function startCall(options: StartCallOptions = {}): Promise<Call> {
+export async function startCall<const Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]>(
+  options: StartCallOptions<Skills> = {},
+): Promise<Call> {
   if (options.fakes !== undefined && isFakeList(options.fakes)) {
     throw new Error("startCall: a list of fake(tool, result) is not implemented yet in this version of curb; give fakes as an object of tool name to result.");
   }
