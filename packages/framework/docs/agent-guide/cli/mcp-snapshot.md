@@ -14,7 +14,8 @@ preview of `curb dev` (`mcp.servers.json`), and every `<Mcp url>` a skill render
 renders every skill once to find them. It uses the credentials a call uses (`MCP_<ID>_TOKEN` in
 `.env`, or a sign-in from the preview), and waits at most 30 s for the servers to answer,
 counted from the start, so a server that stalls while the agent connects it is reported rather
-than waited for.
+than waited for. When loading the agent and rendering its skills does not finish in that time,
+its servers may not all be known, so the command writes nothing and exits 1.
 
 ## Output
 

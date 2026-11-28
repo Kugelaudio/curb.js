@@ -116,14 +116,19 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
   // A hermetic call's agent offers MCP tools from mcp.tools.json on a manager of its own: building
   // it connects no server, and nothing it does reaches the calls beside or after it.
   const mcpTools = options.hermetic ? readMcpToolsSnapshot() : undefined;
-  const bundle = await takeBundle(host, mcpTools ? { mcpTools } : {});
-  // A host that builds its own runtime may leave mcpTools out; that is only safe while the
-  // process's manager knows no MCP server its agent could reach.
-  if (mcpTools && bundle.runtime.mcpManager().offeredSnapshot() !== mcpTools && getMcpManager().serverIds().length > 0) {
-    throw new Error(
-      "startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: the host built an agent that does not offer MCP tools from mcp.tools.json, so the call could reach a server. " +
-        "Fix: in the host's createBundle(options), pass options.mcpTools to the runtime (new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })).",
+  const notHermetic = (problem: string) =>
+    new Error(
+      `startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: ${problem}, so the call could reach an MCP server. ` +
+        "Fix: in the host's createBundle(options), pass options.mcpTools to the runtime (new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })), and set mcpSnapshots: true on the host.",
     );
+  // Refused before the host builds anything: building an agent without the snapshot can already
+  // connect an inline <Mcp url>.
+  if (mcpTools && host.mcpSnapshots !== true) throw notHermetic("the host does not declare that it builds agents on mcp.tools.json (mcpSnapshots)");
+  const bundle = await takeBundle(host, mcpTools ? { mcpTools } : {});
+  // Declared is not done: the runtime must offer this snapshot, whatever the process's manager knows,
+  // or a skill opened later could register an inline server on the live manager and connect it.
+  if (mcpTools && bundle.runtime.mcpManager().offeredSnapshot() !== mcpTools) {
+    throw notHermetic("the host built an agent that does not offer MCP tools from mcp.tools.json");
   }
   const started = performance.now();
   const startedAt = new Date().toISOString();

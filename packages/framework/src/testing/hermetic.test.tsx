@@ -17,8 +17,9 @@ import type { AgentRunResponse } from "../llm/types.js";
 function tasksHost(script: () => AgentRunResponse[]) {
   const send = vi.fn(async () => ({ ok: true, message: "Sent." }));
   const host: TestHost = {
-    async createBundle() {
-      return tasksBundle(steps(script()), send);
+    mcpSnapshots: true,
+    async createBundle(options) {
+      return tasksBundle(steps(script()), send, options);
     },
     simulator: () => async () => says(""),
   };
@@ -102,6 +103,7 @@ describe("a hermetic call with an MCP tool", () => {
   });
   /** A host whose agent shows the tools of the "orders" server, and of `inline` when given. */
   const mcpHost = (script: () => AgentRunResponse[], inline?: { id: string; url: string }): TestHost => ({
+    mcpSnapshots: true,
     async createBundle(options) {
       const runtime = new AgentSiteRuntime(
         <Agent>
@@ -172,6 +174,7 @@ describe("a hermetic call with an MCP tool", () => {
       </Agent>
     );
     const host: TestHost = {
+      mcpSnapshots: true,
       async createBundle(options) {
         const runtime = new AgentSiteRuntime(({ path, loadedPaths }) => agentAppElement(App, { path, loadedPaths, routes }), {
           mcpTools: options?.mcpTools,
@@ -196,17 +199,54 @@ describe("a hermetic call with an MCP tool", () => {
     expect(getMcpManager().serverIds()).toEqual([]);
   });
 
-  it("is refused when the host builds an agent that leaves mcp.tools.json out while a server is known", async () => {
+  it("is refused before the host builds anything when the host does not declare mcpSnapshots", async () => {
     project(snapshot);
-    configureMcp([{ id: "orders", url: "http://127.0.0.1:9/mcp", auth: { kind: "none" } }]);
+    const createBundle = vi.fn(async () => {
+      const runtime = new AgentSiteRuntime(<Agent />);
+      return { runtime, session: new AgentSession(runtime, steps([])) };
+    });
+    // The process's manager knows no server: the host is refused all the same.
+    expect(getMcpManager().serverIds()).toEqual([]);
+    await expect(startCall({ host: { createBundle, simulator: () => async () => says("") }, hermetic: true })).rejects.toThrow(
+      "startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: the host does not declare that it builds agents on mcp.tools.json (mcpSnapshots)",
+    );
+    expect(createBundle).not.toHaveBeenCalled();
+  });
+
+  it("is refused before turn 1 when a host that declares mcpSnapshots builds its agent without the snapshot", async () => {
+    const fetch = vi.fn(async () => {
+      throw new Error("network is off");
+    });
+    vi.stubGlobal("fetch", fetch);
+    project(snapshot);
+    // A skill opened late declares a server inline: on the live manager it would connect.
+    const Billing = () => <Mcp id="billing" url="http://127.0.0.1:9/mcp" auth={{ kind: "none" }} />;
+    const routes: AgentRoute[] = [{ path: "/billing", Component: Billing, meta: { title: "Billing" } }];
+    const App = () => (
+      <Agent>
+        <Skills>
+          <Skill path="/billing">Billing</Skill>
+        </Skills>
+      </Agent>
+    );
     const host: TestHost = {
+      mcpSnapshots: true,
+      // Leaves options.mcpTools out.
       async createBundle() {
-        const runtime = new AgentSiteRuntime(<Agent />);
-        return { runtime, session: new AgentSession(runtime, steps([])) };
+        const runtime = new AgentSiteRuntime(({ path, loadedPaths }) => agentAppElement(App, { path, loadedPaths, routes }));
+        const llm = steps([calls({ name: "read_skill", input: { skill: "/billing" } }), says("Your invoice is paid.")]);
+        return { runtime, session: new AgentSession(runtime, llm) };
       },
       simulator: () => async () => says(""),
     };
-    await expect(startCall({ host, hermetic: true })).rejects.toThrow("startCall: [CURB_TEST_HOST_NOT_HERMETIC]");
+    expect(getMcpManager().serverIds()).toEqual([]);
+
+    await expect(startCall({ host, hermetic: true })).rejects.toThrow(
+      "startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: the host built an agent that does not offer MCP tools from mcp.tools.json",
+    );
+    // No turn ran, so the late skill never opened: nothing registered, nothing left the process.
+    expect(getMcpManager().serverIds()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -223,6 +263,7 @@ describe("a hermetic call beside live ones", () => {
     orders: [{ name: "find_order", description: "Find an order by its id.", inputSchema: { type: "object", properties: { id: { type: "string" } } } }],
   });
   const host = (script: () => AgentRunResponse[], inline?: string): TestHost => ({
+    mcpSnapshots: true,
     async createBundle(options) {
       const runtime = new AgentSiteRuntime(
         <Agent>

@@ -47,6 +47,10 @@ export type TestHost = {
    * offers MCP tools from that snapshot on a manager of its own (`AgentSiteRuntime`'s `mcpTools`),
    * and building it connects no MCP server. */
   createBundle(options?: { mcpTools?: McpToolsSnapshot }): Promise<CallBundle>;
+  /** `true` declares that `createBundle` passes `options.mcpTools` to the runtime it builds. A
+   * hermetic call refuses a host without it before building an agent, since an agent built
+   * without the snapshot could reach a live MCP server. `projectHost()` sets it. */
+  mcpSnapshots?: boolean;
   /** The client of a model to think with, for an agent whose LLM is `llm`: the one `model`
    * names (`<provider>:<id>`, or a model of the agent's provider), else a small model of the
    * agent's provider. `onUsage` hears the tokens of each of its requests. */
@@ -188,6 +192,7 @@ function createProjectHost(): TestHost {
     return model;
   };
   return {
+    mcpSnapshots: true,
     async createBundle(options = {}) {
       const { createVoiceAgentBundle, agentTimeoutMs } = await load();
       const tokens = new TokenCounter();

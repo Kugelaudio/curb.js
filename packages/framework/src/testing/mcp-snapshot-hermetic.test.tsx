@@ -51,6 +51,7 @@ describe("curb mcp snapshot, then a hermetic call", () => {
     const answered = server.requests.length;
     const fetch = vi.spyOn(globalThis, "fetch");
     const host: TestHost = {
+      mcpSnapshots: true,
       async createBundle(options) {
         const runtime = new AgentSiteRuntime(
           <Agent>
