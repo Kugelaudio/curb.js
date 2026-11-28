@@ -244,7 +244,8 @@ describe("withReplyStore", () => {
       const reply = await client(ask("Was the refund issued?"));
       return { reply: reply.text, ...runReplies() };
     });
-    expect(live).toEqual({ reply: "Answer 3.", stored: 0, live: 2 });
+    expect(live).toMatchObject({ reply: "Answer 3.", stored: 0, live: 2 });
+    expect(live.requests?.map((request) => request.live)).toEqual([true, true]);
     expect(inner).toHaveBeenCalledTimes(3);
     // A call that is not live plays the first reply the request had.
     expect((await asRun(0, () => judge()(ask("Was the refund issued?")))).text).toBe("Answer 1.");
