@@ -13,6 +13,7 @@ import { runtimeSkills, skillPathsOfComponent, type RuntimeSkills } from "../ski
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
+import { testNow } from "./reply-store.js";
 import type { ConversationRecord, EndState, RecordedTool } from "./record.js";
 import {
   fakedToolProblem,
@@ -121,7 +122,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   } catch (error) {
     throw new Error(`startCall: ${(error as Error).message}`);
   }
-  const notYet = (["hermetic", "now"] as const).filter((option) => options[option] !== undefined);
+  const notYet = (["hermetic"] as const).filter((option) => options[option] !== undefined);
   if (notYet.length > 0) throw new Error(`startCall: ${notYet.join(", ")} is not implemented yet in this version of curb.`);
   const fakeProblems = Object.entries(fakesGiven ?? {}).flatMap(([tool, fake]) => {
     const problem = fakedToolProblem(tool) ?? (typeof fake === "function" ? undefined : toolResultProblem(fake));
@@ -134,9 +135,12 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   ];
   const problems = [...fakeProblems, ...clientProblems, ...startProblems];
   if (problems.length > 0) throw new Error(`startCall: ${problems.join(" ")}`);
+  // The date line the agent sees; without `now`, the host's clock (a reply store's is fixed).
+  const now = options.now === undefined ? null : clockAt(options.now);
 
   const host = options.host ?? projectHost();
   const bundle = await takeBundle(host);
+  if (now) bundle.session.useClock(() => now);
   const started = performance.now();
   const startedAt = new Date().toISOString();
   const { runtime, session } = bundle;
@@ -549,4 +553,13 @@ export function toolCallsOf(
         })
       : [],
   );
+}
+
+/** `startCall({ now })` as an instant, refused with the fix when it is not a date-time. */
+function clockAt(now: string): Date {
+  try {
+    return testNow(now);
+  } catch (error) {
+    throw new Error(`startCall: ${(error as Error).message}`);
+  }
 }
