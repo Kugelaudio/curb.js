@@ -26,6 +26,13 @@ export default scenario({
   fakes: bookingFakes,
   // A judge answers each sentence with yes, no or unknown, and quotes the turn that shows it.
   expectations: ["The agent says the appointment is booked only after its book_appointment call succeeded."],
-  // One haircut for Alex. A fake books nothing for real, so the check reads the call.
-  expect: ({ called }) => [called("book_appointment", { service: "haircut", name: /alex/i })],
+  // One haircut for Alex. A fake books nothing for real, so the checks read the calls: the
+  // booking that succeeded, and that it was the only one.
+  expect: ({ called, check, transcript }) => {
+    const booked = transcript.flatMap((turn) => turn.toolCalls).filter((call) => call.name === "book_appointment" && call.ok);
+    return [
+      called("book_appointment", { service: "haircut", name: /alex/i }),
+      check("booked exactly once", booked.length === 1, `book_appointment succeeded ${booked.length} times`),
+    ];
+  },
 });
