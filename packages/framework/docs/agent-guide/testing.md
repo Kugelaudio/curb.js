@@ -383,8 +383,10 @@ export default scenario({
 A skill is its module, imported from its `skill.tsx`, or its route path
 (`"/billing/refund"`). The module is the one the agent loads, so a renamed
 folder is a type error rather than a silent miss; the path is the form that
-stays stable when you move the file. A skill that is not one of the agent's
-fails the run before turn 1 and names the skills there are. The agent's opening
+stays stable when you move the file. A module counts as the very module the
+agent's own `skill.tsx` exports: another agent's skill at the same path, or a
+copy of the module, is not one of this agent's skills. A skill that is not one
+of the agent's fails the run before turn 1 and names the skills there are. The agent's opening
 (its greeting or fixed line) plays inside the started skill.
 
 `spoken` says how the turns reach the agent. `true`, the default, plays them as
