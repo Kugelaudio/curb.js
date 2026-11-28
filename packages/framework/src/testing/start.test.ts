@@ -6,6 +6,7 @@ import * as ClaimProcedure from "../test-fixtures/project/src/agent/claim-proced
 import * as Coverage from "../test-fixtures/project/src/agent/policy-questions/coverage/skill.js";
 import * as PolicyQuestions from "../test-fixtures/project/src/agent/policy-questions/skill.js";
 import { createSkillRoutes } from "../routing.js";
+import { rememberRuntimeSkills } from "../skill-modules.js";
 import { hermeticHost } from "../test-fixtures/hermetic-host.js";
 import { turn } from "../test-fixtures/conversations.js";
 
@@ -222,6 +223,41 @@ describe("scenario()", () => {
     expect(() => scenario({ turns: ["Hi"], start: { skills: [42], info: "A-1042" } as never })).toThrow(
       "scenario(): start.skills[0]: give a skill module (import * as Billing from \"./billing/skill.js\") or its route path (\"/billing\"); got 42. " +
         'start.info must be an object of call info by key, e.g. { "order.id": "A-1042" }.',
+    );
+  });
+});
+
+// Last in the file: it registers a fixture component at a second path, as another agent would.
+describe("a component another agent re-exports at a different path", () => {
+  it("still names the selected agent's own skill, in start.skills and in the checks", async () => {
+    createSkillRoutes({ "./refund/skill.tsx": { default: ClaimProcedure.default, meta: { title: "Refund" } } });
+    const { host, requests } = recordingHost();
+
+    const call = await startCall({ host, start: { skills: [ClaimProcedure] } });
+    await call.say("A pipe burst.");
+
+    expect(toolNames(requests[0]!)).toContain(STAGE_TOOL);
+    expect(call.record().skills).toEqual({ started: ["/claim-procedure"], opened: ["/claim-procedure"] });
+    const checks = checksOf(call.record());
+    expect(checks.opened(ClaimProcedure)).toMatchObject({ name: "opened /claim-procedure", pass: true });
+    expect(checks.notOpened(ClaimProcedure)).toMatchObject({ name: "did not open /claim-procedure", pass: false });
+    expect(() => scenario({ turns: ["Hi"], start: { skills: [ClaimProcedure] } })).not.toThrow();
+  });
+
+  it("asks for the route path when one agent renders the same component at two of its skills", async () => {
+    const { host } = recordingHost();
+    const inner = host.createBundle;
+    host.createBundle = async () => {
+      const bundle = await inner();
+      // This agent's own routes, with the claim component at a second path of its own.
+      rememberRuntimeSkills(bundle.runtime, [
+        { path: "/claim-procedure", Component: ClaimProcedure.default },
+        { path: "/claim-copy", Component: ClaimProcedure.default },
+      ]);
+      return bundle;
+    };
+    await expect(startCall({ host, start: { skills: [ClaimProcedure] } })).rejects.toThrow(
+      'startCall: start.skills[0]: the skill module "Claim procedure" renders several of this agent\'s skills ("/claim-procedure", "/claim-copy"); give the route path of the one you mean.',
     );
   });
 });

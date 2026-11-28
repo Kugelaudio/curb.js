@@ -8,33 +8,37 @@
  * looks the same is no skill of the agent. Route path strings stay the stable form.
  */
 
-/** Every discovered component, by the route path it renders (`createSkillRoutes`). */
-const byComponent = new WeakMap<object, string>();
+/** Every discovered component, by the route paths it renders (`createSkillRoutes`): one, unless
+ * several skill.tsx files, in one agent or several, export the same component. */
+const byComponent = new WeakMap<object, Set<string>>();
 /** Each runtime's own skills, as the agent's discovery registered its routes. */
 const byRuntime = new WeakMap<object, RuntimeSkills>();
 
-/** The skills of the agent one runtime runs: every route path, in route order, and the
- * component each renders. */
-export type RuntimeSkills = { paths: readonly string[]; components: ReadonlyMap<object, string> };
+/** The skills of the agent one runtime runs: every route path, in route order, and the paths
+ * each component renders. */
+export type RuntimeSkills = { paths: readonly string[]; components: ReadonlyMap<object, readonly string[]> };
 
 /** Record that `component` (a skill module's `default`) renders the skill at `path`. */
 export function rememberSkillModule(component: Function, path: string): void {
-  byComponent.set(component, path);
+  const paths = byComponent.get(component) ?? new Set<string>();
+  paths.add(path);
+  byComponent.set(component, paths);
 }
 
-/** The route path a discovered skill module's component renders; undefined when no agent
- * discovered in this process has a route rendering this very component. */
-export function skillPathOfComponent(component: Function): string | undefined {
-  return byComponent.get(component);
+/** The route paths a discovered skill module's component renders, in any agent discovered in
+ * this process; empty when none has a route rendering this very component. */
+export function skillPathsOfComponent(component: Function): string[] {
+  return [...(byComponent.get(component) ?? [])].sort();
 }
 
 /** Record the skills of the agent `runtime` runs, from its registered routes, so a test's skill
  * resolves against that agent alone, without rendering anything. */
 export function rememberRuntimeSkills(runtime: object, routes: ReadonlyArray<{ path: string; Component: unknown }>): void {
-  byRuntime.set(runtime, {
-    paths: routes.map((route) => route.path),
-    components: new Map(routes.flatMap((route) => (typeof route.Component === "function" ? [[route.Component, route.path] as const] : []))),
-  });
+  const components = new Map<object, string[]>();
+  for (const route of routes) {
+    if (typeof route.Component === "function") components.set(route.Component, [...(components.get(route.Component) ?? []), route.path]);
+  }
+  byRuntime.set(runtime, { paths: routes.map((route) => route.path), components });
 }
 
 /** The skills of the agent `runtime` runs; undefined when nothing recorded them (a runtime not

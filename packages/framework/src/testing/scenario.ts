@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import type { z } from "zod";
 import { declaredNameProblem } from "../goals.js";
-import { skillPathOfComponent } from "../skill-modules.js";
+import { skillPathsOfComponent } from "../skill-modules.js";
 import type { SkillMeta } from "../routing.js";
 import type { ConversationRecord } from "./record.js";
 import type { Caller } from "./converse.js";
@@ -560,9 +560,12 @@ export function skillPathOf(skill: ScenarioSkill): string {
   const problem = skillProblem(skill);
   if (problem) throw new Error(problem);
   if (typeof skill === "string") return skill;
-  const path = skillPathOfComponent(skill.default);
-  if (path !== undefined) return path;
+  const paths = skillPathsOfComponent(skill.default);
   const title = skill.meta?.title ? ` "${skill.meta.title}"` : "";
+  if (paths.length === 1) return paths[0]!;
+  if (paths.length > 1) {
+    throw new Error(`the skill module${title} renders several skills (${paths.map((path) => `"${path}"`).join(", ")}); give the route path of the one you mean.`);
+  }
   throw new Error(
     `the skill module${title} is no skill of the agent: no skill.tsx under src/agent/ exports its component. ` +
       `Import the module from the agent's own skill.tsx, or give its route path, such as "/billing".`,
