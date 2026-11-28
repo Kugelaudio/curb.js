@@ -8,6 +8,7 @@ import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
+import { runtimeSkillPath } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
@@ -281,6 +282,20 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
       problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
+    // A module is this agent's skill only when one of its own routes renders that component:
+    // another agent's skill at the same path is a different skill.
+    const own = typeof skill === "string" ? path : runtimeSkillPath(runtime, skill.default);
+    if (own === null) {
+      problems.push(`start.skills[${index}]: this host's agent was not built from discovered skills, so a module cannot name one of them; give its route path, "${path}".`);
+      return [];
+    }
+    if (own !== path) {
+      problems.push(
+        `start.skills[${index}]: the skill module${moduleTitle(skill as Exclude<ScenarioSkill, string>)} is the skill "${path}" of another agent, not of this one. ` +
+          `Import the module from this agent's own skill.tsx, or give its route path.`,
+      );
+      return [];
+    }
     if (!known.includes(path)) {
       problems.push(`start.skills[${index}]: "${path}" is not one of the agent's skills (it has ${listed(known)}).`);
       return [];
@@ -299,6 +314,8 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
   }
   return [...new Set(paths)];
 }
+
+const moduleTitle = (skill: Exclude<ScenarioSkill, string>) => (skill.meta?.title ? ` "${skill.meta.title}"` : "");
 
 const listed = (names: readonly string[]) => (names.length > 0 ? names.map((item) => `"${item}"`).join(", ") : "none");
 

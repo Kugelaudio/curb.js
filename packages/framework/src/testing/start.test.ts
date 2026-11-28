@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import * as ClaimProcedure from "../test-fixtures/project/src/agent/claim-procedure/skill.js";
 import * as Coverage from "../test-fixtures/project/src/agent/policy-questions/coverage/skill.js";
 import * as PolicyQuestions from "../test-fixtures/project/src/agent/policy-questions/skill.js";
+import { createSkillRoutes } from "../routing.js";
 import { hermeticHost } from "../test-fixtures/hermetic-host.js";
 import { turn } from "../test-fixtures/conversations.js";
 
@@ -98,6 +99,48 @@ describe("start.skills", () => {
     );
     await expect(startCall({ host, start: { skills: ["billing"] } })).rejects.toThrow('start.skills[0]: a route path starts with "/"');
     expect(requests).toHaveLength(0);
+  });
+
+  it("resolves a module against the selected agent's own routes: another agent's skill at the same path is refused", async () => {
+    // A second agent discovered in the same process, with a skill of its own at "/claim-procedure".
+    function OtherClaim() {
+      return null;
+    }
+    createSkillRoutes({ "./claim-procedure/skill.tsx": { default: OtherClaim, meta: { title: "Other claim" } } });
+    const { host, requests } = recordingHost();
+
+    await expect(startCall({ host, start: { skills: [{ default: OtherClaim, meta: { title: "Other claim" } }] } })).rejects.toThrow(
+      'startCall: start.skills[0]: the skill module "Other claim" is the skill "/claim-procedure" of another agent, not of this one.',
+    );
+    expect(requests).toHaveLength(0);
+
+    // This agent's own module at the same path still opens its own skill.
+    const call = await startCall({ host, start: { skills: [ClaimProcedure] } });
+    await call.say("A pipe burst.");
+    expect(toolNames(requests[0]!)).toContain(STAGE_TOOL);
+  });
+
+  it("matches a module by identity alone: a component with the same name and source is no skill of the agent", async () => {
+    const lookalike = new Function(`return (${Function.prototype.toString.call(ClaimProcedure.default)})`)() as typeof ClaimProcedure.default;
+    expect(lookalike.name).toBe(ClaimProcedure.default.name);
+    const { host } = recordingHost();
+    await expect(startCall({ host, start: { skills: [{ default: lookalike }] } })).rejects.toThrow(
+      "startCall: start.skills[0]: the skill module is no skill of the agent",
+    );
+    expect(() => checksOf({ turns: [], endState: null }).opened({ default: lookalike })).toThrow("opened(): the skill module is no skill of the agent");
+  });
+
+  it("refuses a module on a runtime not built from discovered skills, asking for the route path", async () => {
+    const { host } = recordingHost();
+    const inner = host.createBundle;
+    // A custom host's own runtime object: nothing recorded which components its routes render.
+    host.createBundle = async () => {
+      const bundle = await inner();
+      return { ...bundle, runtime: new Proxy(bundle.runtime, {}) };
+    };
+    await expect(startCall({ host, start: { skills: [ClaimProcedure] } })).rejects.toThrow(
+      'start.skills[0]: this host\'s agent was not built from discovered skills, so a module cannot name one of them; give its route path, "/claim-procedure".',
+    );
   });
 
   it("sets start.info before the skills open, beside the page info", async () => {
