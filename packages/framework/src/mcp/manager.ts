@@ -249,6 +249,12 @@ export class McpManager {
     return [...this.configs.keys()];
   }
 
+  /** The config of every server this manager knows, as registered (an inline `<Mcp url>` with its
+   * resolved auth). */
+  serverConfigs(): McpAnyServerConfig[] {
+    return [...this.configs.values()];
+  }
+
   /** Dashboard view of every configured server. */
   summaries(): McpServerSummary[] {
     return [...this.configs.values()].map((config) => {

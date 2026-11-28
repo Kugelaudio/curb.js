@@ -17,6 +17,7 @@ import {
 } from "./home-skill-migration.js";
 import { diagnoseInstructionTools } from "./instruction-tool-diagnostics.js";
 import { diagnoseLiteralDates } from "./literal-date-diagnostics.js";
+import { isRemoteConfig, type McpServerConfig } from "./mcp/config.js";
 import { getMcpManager } from "./mcp/manager.js";
 import { renderComponentStack } from "./reconciler.js";
 import { AgentSiteRuntime } from "./runtime.js";
@@ -98,7 +99,8 @@ export function diagnoseAgentAuthoring(agent: DiagnosableAgent): AuthoringDiagno
   const occurrences: LinkOccurrence[] = [];
   const tools: ToolOccurrence[] = [];
   collectSourceOccurrences(agent, occurrences, tools, diagnostics);
-  const tree = collectRenderedOccurrences(agent, occurrences, tools, diagnostics);
+  const rendered: McpServerConfig[] = [];
+  const tree = collectRenderedOccurrences(agent, occurrences, tools, diagnostics, rendered);
   // A link to "/" has its own diagnostic above, which says what to do with it.
   const links = occurrences.filter((link) => link.to !== HOME_SKILL_PATH);
 
@@ -144,7 +146,7 @@ export function diagnoseAgentAuthoring(agent: DiagnosableAgent): AuthoringDiagno
         })),
         tools: tools.map((tool) => tool.name),
         alsoKnown: agent.writtenTools ?? [],
-        mcpServers: agentMcpServers(agent),
+        mcpServers: agentMcpServers(agent, rendered),
       }),
     );
   }
@@ -153,23 +155,37 @@ export function diagnoseAgentAuthoring(agent: DiagnosableAgent): AuthoringDiagno
 }
 
 /** What the agent offers the model, with every skill loaded: each tool's name, its source and
- * rendered forms together, and the MCP servers it declares or renders. `rendered` is false when
- * the agent did not render, and the tools are then only those its source names. */
-export type AgentToolInventory = { tools: string[]; mcpServers: string[]; rendered: boolean };
+ * rendered forms together, and the MCP servers it declares or renders. `renderedMcpServers` are
+ * the `<Mcp url>` servers the render registered, which `defineAgent` does not declare: the render
+ * connects none of them, so whoever lists their tools connects them itself. `rendered` is false
+ * when the agent did not render, and the tools are then only those its source names. */
+export type AgentToolInventory = { tools: string[]; mcpServers: string[]; renderedMcpServers: McpServerConfig[]; rendered: boolean };
 
 export function agentToolInventory(agent: DiagnosableAgent): AgentToolInventory {
   const links: LinkOccurrence[] = [];
   const tools: ToolOccurrence[] = [];
   const ignored: AuthoringDiagnostic[] = [];
+  const rendered: McpServerConfig[] = [];
   collectSourceOccurrences(agent, links, tools, ignored);
-  const tree = collectRenderedOccurrences(agent, links, tools, ignored);
-  return { tools: [...new Set(tools.map((tool) => tool.name))].sort(), mcpServers: agentMcpServers(agent), rendered: tree !== null };
+  const tree = collectRenderedOccurrences(agent, links, tools, ignored, rendered);
+  return {
+    tools: [...new Set(tools.map((tool) => tool.name))].sort(),
+    mcpServers: agentMcpServers(agent, rendered),
+    renderedMcpServers: rendered,
+    rendered: tree !== null,
+  };
 }
 
-/** The MCP servers of the agent: `defineAgent({ mcpServers })`, and each `<Mcp url>` the render
- * registered. */
-function agentMcpServers(agent: DiagnosableAgent): string[] {
-  return [...new Set([...(agent.definition.mcpServers ?? []).map((server) => server.id), ...getMcpManager().serverIds()])].sort();
+/** The MCP servers of the agent: `defineAgent({ mcpServers })`, those the process already knows,
+ * and each `<Mcp url>` the render registered on its offline manager (`rendered`). */
+function agentMcpServers(agent: DiagnosableAgent, rendered: readonly McpServerConfig[]): string[] {
+  return [
+    ...new Set([
+      ...(agent.definition.mcpServers ?? []).map((server) => server.id),
+      ...getMcpManager().serverIds(),
+      ...rendered.map((server) => server.id),
+    ]),
+  ].sort();
 }
 
 function diagnoseRouteRegistry(agent: DiagnosableAgent, diagnostics: AuthoringDiagnostic[]): void {
@@ -295,11 +311,14 @@ function firstAffordanceLabel(nodes: readonly BlueprintNode[]): string | undefin
 
 /** Returns the tree rendered with every skill loaded, or null when the agent did not render
  * (its diagnostic is pushed). */
+/** Renders the agent with every skill loaded, offline. `mcpServers` gets each `<Mcp url>` server
+ * the render registered that neither the process nor `defineAgent` already knows. */
 function collectRenderedOccurrences(
   agent: DiagnosableAgent,
   links: LinkOccurrence[],
   tools: ToolOccurrence[],
   diagnostics: AuthoringDiagnostic[],
+  mcpServers: McpServerConfig[] = [],
 ): SemanticNode | null {
   const paths = agent.routes.map((route) => route.path);
   let runtime: AgentSiteRuntime;
@@ -314,6 +333,10 @@ function collectRenderedOccurrences(
   } catch (error) {
     diagnostics.push(renderFailureDiagnostic(agent, error));
     return null;
+  }
+  const known = new Set([...getMcpManager().serverIds(), ...(agent.definition.mcpServers ?? []).map((server) => server.id)]);
+  for (const config of runtime.mcpManager().serverConfigs()) {
+    if (isRemoteConfig(config) && !known.has(config.id)) mcpServers.push(config);
   }
   const tree = runtime.tree();
   if (!tree) {
