@@ -1,4 +1,3 @@
-import { skillPathsOfComponent } from "../skill-modules.js";
 import { AGENT_LANGUAGES, fallbackReplies } from "../llm/localized.js";
 import { ask, judgeView, type JudgeModel } from "./judge.js";
 import { normalizeLlmPunctuation } from "../llm/punctuation.js";
@@ -308,7 +307,7 @@ export function expectContext(
       return { name, pass: false, detail: `${tool} ran ${ran.map((call) => `${call.at} with ${JSON.stringify(call.input)}`).join(", ")}` };
     },
     opened: (skill) => {
-      const path = skillArgument("opened", skill, skills.opened);
+      const path = skillArgument("opened", skill);
       const name = `opened ${path}`;
       if (skills.opened.includes(path)) return { name, pass: true, ...(skills.started.includes(path) ? { detail: "started there" } : {}) };
       return { name, pass: false, detail: `${path} was never opened; skills opened: ${skills.opened.join(", ") || "none"}` };
@@ -319,7 +318,7 @@ export function expectContext(
         const more = skills.opened.filter((path) => !skills.started.includes(path));
         return more.length === 0 ? { name, pass: true } : { name, pass: false, detail: `opened ${more.join(", ")}` };
       }
-      const path = skillArgument("notOpened", skill, skills.opened);
+      const path = skillArgument("notOpened", skill);
       const name = `did not open ${path}`;
       if (!skills.opened.includes(path)) return { name, pass: true };
       return { name, pass: false, detail: skills.started.includes(path) ? `${path} was opened by start.skills` : `${path} was opened` };
@@ -345,15 +344,10 @@ export function expectContext(
 }
 
 /** The route path of the skill an `opened` or `notOpened` check names; throws, naming the helper. */
-/** The route path a check names a skill by. A module several agents discovered in this process
- * export renders a skill at each of their paths: the record is one agent's, so it is the path the
- * record opened, else the first of them. */
-function skillArgument(helper: string, skill: ScenarioSkill, opened: readonly string[]): string {
+/** The route path a check names a skill by, worked out from the skill alone and never from what
+ * the record opened: a module several discovered skills render is refused, asking for the path. */
+function skillArgument(helper: string, skill: ScenarioSkill): string {
   try {
-    if (typeof skill !== "string") {
-      const paths = skillPathsOfComponent(skill.default);
-      if (paths.length > 1) return paths.find((path) => opened.includes(path)) ?? paths[0]!;
-    }
     return skillPathOf(skill);
   } catch (error) {
     throw new Error(`${helper}(): ${error instanceof Error ? error.message : String(error)}`);
