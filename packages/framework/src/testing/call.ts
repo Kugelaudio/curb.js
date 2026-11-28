@@ -8,7 +8,7 @@ import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
-import { runtimeSkills } from "../skill-modules.js";
+import { runtimeSkills, skillPathsOfComponent, type RuntimeSkills } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
@@ -282,22 +282,8 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
   const known = own.paths;
   const problems: string[] = [];
   const paths = skills.flatMap((skill, index) => {
-    let path: string;
-    try {
-      path = skillPathOf(skill);
-    } catch (error) {
-      problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
-    }
-    // A module is this agent's skill only when one of its own routes renders that component:
-    // another agent's skill at the same path is a different skill.
-    if (typeof skill !== "string" && own.components.get(skill.default) !== path) {
-      problems.push(
-        `start.skills[${index}]: the skill module${moduleTitle(skill)} is the skill "${path}" of another agent, not of this one. ` +
-          `Import the module from this agent's own skill.tsx, or give its route path.`,
-      );
-      return [];
-    }
+    const path = typeof skill === "string" ? routePathOf(skill, index, problems) : modulePathOf(skill, own, index, problems);
+    if (path === undefined) return [];
     if (!known.includes(path)) {
       problems.push(`start.skills[${index}]: "${path}" is not one of the agent's skills (it has ${listed(known)}).`);
       return [];
@@ -315,6 +301,42 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
     );
   }
   return [...new Set(paths)];
+}
+
+/** A route path a test gives, checked for its form; undefined, with the problem noted, when it is
+ * no route path. */
+function routePathOf(skill: string, index: number, problems: string[]): string | undefined {
+  try {
+    return skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** The path of the selected agent's own skill a module renders, resolved against that agent's
+ * routes alone. What other discovered agents hold only shapes the problem when there is none. */
+function modulePathOf(skill: Exclude<ScenarioSkill, string>, own: RuntimeSkills, index: number, problems: string[]): string | undefined {
+  const paths = own.components.get(skill.default) ?? [];
+  if (paths.length === 1) return paths[0];
+  const at = `start.skills[${index}]: the skill module${moduleTitle(skill)}`;
+  if (paths.length > 1) {
+    problems.push(`${at} renders several of this agent's skills (${listed(paths)}); give the route path of the one you mean.`);
+    return undefined;
+  }
+  const elsewhere = skillPathsOfComponent(skill.default);
+  if (elsewhere.length > 0) {
+    problems.push(
+      `${at} is the skill ${listed(elsewhere)} of another agent, not of this one. Import the module from this agent's own skill.tsx, or give its route path.`,
+    );
+    return undefined;
+  }
+  try {
+    skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return undefined;
 }
 
 const moduleTitle = (skill: Exclude<ScenarioSkill, string>) => (skill.meta?.title ? ` "${skill.meta.title}"` : "");
