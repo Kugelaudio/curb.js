@@ -309,10 +309,17 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
    * live, it reads no store and no reply this process kept: it shares only a reply the model is
    * giving an identical request right now, and otherwise asks the model.
    */
-  const begin = async (key: string, call: CallScope): Promise<{ found: StoredReply } | { settle: (reply: StoredReply | null) => void }> => {
+  const begin = async (key: string, call: CallScope): Promise<{ found: StoredReply; shared?: true } | { settle: (reply: StoredReply | null) => void }> => {
     for (let waiting = inFlight.get(key); waiting; waiting = inFlight.get(key)) {
       const shared = await waiting.catch(() => null);
-      if (shared && (shared.fromModel || !call.live)) return { found: shared.reply };
+      if (shared?.fromModel) {
+        // A reply the model just sampled: what follows it is new to the store, so this call is
+        // live too, as the one that asked.
+        call.live = true;
+        call.liveRequests += 1;
+        return { found: shared.reply, shared: true };
+      }
+      if (shared && !call.live) return { found: shared.reply };
     }
     let resolve: (settled: { reply: StoredReply; fromModel: boolean } | null) => void = () => {};
     const pending = new Promise<{ reply: StoredReply; fromModel: boolean } | null>((done) => (resolve = done));
@@ -334,10 +341,12 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
     return { settle: (reply) => settle(reply && { reply, fromModel: true }) };
   };
 
-  const hit = (found: StoredReply, call: CallScope) => {
+  /** A request answered without a model call of its own: from a store, or `shared` with an
+   * identical request the model was answering, which the call counts as live. */
+  const hit = (found: StoredReply, call: CallScope, shared?: true) => {
     stats.hits += 1;
     stats.savedTokens += tokensIn(found.usage);
-    call.stored += 1;
+    if (!shared) call.stored += 1;
   };
 
   type Keyed = { key: string; model: string; call: CallScope };
@@ -350,7 +359,7 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
       const { key, model, call } = keyOf(request);
       const started = await begin(key, call);
       if ("found" in started) {
-        hit(started.found, call);
+        hit(started.found, call, started.shared);
         return responseOf(started.found);
       }
       let reply: StoredReply | null = null;
@@ -372,7 +381,7 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
       const { key, model, call } = keyOf(request);
       const started = await begin(key, call);
       if ("found" in started) {
-        hit(started.found, call);
+        hit(started.found, call, started.shared);
         return yield* replay(responseOf(started.found));
       }
       let reply: StoredReply | null = null;

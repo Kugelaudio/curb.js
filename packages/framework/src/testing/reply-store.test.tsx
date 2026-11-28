@@ -243,6 +243,41 @@ describe("withReplyStore", () => {
     expect(inner).toHaveBeenCalledTimes(3);
   });
 
+  it("makes both calls live when one shares the model's reply to the other's identical request", async () => {
+    const store = memoryStore();
+    let answers = 0;
+    let release: () => void = () => {};
+    let gate: Promise<void> = Promise.resolve();
+    const inner = vi.fn(async () => {
+      await gate;
+      return says(`Answer ${++answers}.`);
+    });
+    const host: TestHost = { createBundle: () => Promise.reject(new Error("unused")), simulator: () => inner };
+    const wrapped = withReplyStore(host, store);
+    const judge = () => wrapped.simulator({ provider: "openai", kind: "llm", options: { model: "gpt-5.2" } }, "judge", () => {});
+    const ask = (line: string) => ({ systemPrompt: "Judge.", skillTitle: "", stateSnapshot: [line], tools: [], messages: [] });
+    // The follow-up is stored from an earlier run.
+    await asRun(0, () => judge()(ask("Was the refund issued?")));
+    gate = new Promise<void>((resolve) => (release = resolve));
+    let leaderDone: () => void = () => {};
+    const leaderOver = new Promise<void>((resolve) => (leaderDone = resolve));
+    const play = (wait: Promise<void>) =>
+      asRun(0, async () => {
+        const client = judge();
+        const opening = await client(ask("Was the order shipped?"));
+        await wait;
+        const followUp = await client(ask("Was the refund issued?"));
+        return { opening: opening.text, followUp: followUp.text, ...runReplies() };
+      });
+    const leader = play(Promise.resolve()).finally(() => leaderDone());
+    const waiter = play(leaderOver);
+    release();
+    // One model call for the shared opening; then each call asks the model for its follow-up.
+    expect(await leader).toEqual({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
+    expect(await waiter).toEqual({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
+    expect(inner).toHaveBeenCalledTimes(4);
+  });
+
   it("takes a stored reply with a damaged tool call as a miss, and asks the model", async () => {
     const damaged = [[null], [{ name: 7, input: {} }], [{ name: "add_task" }], [{ name: "add_task", input: [] }], [{ name: "add_task", input: {}, id: 1 }]];
     for (const toolCalls of damaged) {
