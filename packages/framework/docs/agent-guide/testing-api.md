@@ -628,17 +628,16 @@ a call whose `content` is `not_stored`.
 These are declared in `curb/testing` so their types can be used, and throw until a later version
 implements them.
 
-- `scenario` and `startCall` take `start: { skills, info }` (skills opened and call info set
-  before turn 1), `spoken: false` (turns as typed text), `hermetic: true` (a tool call without a
-  fake is an error) and `now` (the date and time the agent sees). `info` must carry the keys the
-  started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
+- `scenario` and `startCall` take `hermetic: true` (a tool call without a fake is an error) and
+  `now` (the date and time the agent sees). `start` and `spoken` work now: see
+  [Starting inside a skill](./testing.md#starting-inside-a-skill). `start.info` must carry the keys
+  the started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
   ([Agents and skills](./agents-and-skills.md)). Write `skills` in place or `as const`: a list of
   skill modules kept in a plain array no longer says which skills it holds, and is refused.
 - `fake(tool, result)` makes one entry of a list of `fakes`. `scenario` takes that list
   (`ScenarioInput`, with `ScenarioFakes`); the scenario it returns, a `ScenarioDefinition`, keeps
-  `fakes` an object of tool name to result. `called`, `notCalled` and
-  `calledInOrder` take a tool's value as well as its name, and `expect` gets `opened(skill)` and
-  `notOpened(skill?)`.
+  `fakes` an object of tool name to result. `called`, `notCalled` and `calledInOrder` take a
+  tool's value as well as its name. `opened(skill)` and `notOpened(skill?)` work now.
 
 ### Reply store
 
