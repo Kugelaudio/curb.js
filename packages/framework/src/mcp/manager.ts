@@ -397,7 +397,8 @@ export class McpManager {
   private async connect(config: McpAnyServerConfig): Promise<void> {
     if (this.isOffline) return;
     if (this.snapshot) {
-      const listed = this.snapshot.servers[config.id];
+      // An own entry only: a server id such as "constructor" must not find Object's.
+      const listed = Object.hasOwn(this.snapshot.servers, config.id) ? this.snapshot.servers[config.id] : undefined;
       this.setState(
         config.id,
         listed
