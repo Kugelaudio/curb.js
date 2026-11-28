@@ -466,6 +466,34 @@ function scopedHelper(callee: AstNode, scope: Scope): string | undefined {
   return isReceiver ? keyName(callee.property as AstNode) : undefined;
 }
 
+/** The binding patterns `node` declares for its own scope: a block's (or a switch's, or a
+ * program's) `const`, `let`, `var`, `function` and `class`, a `for` head's declaration, a
+ * `catch` clause's parameter. */
+function blockBindings(node: AstNode): AstNode[] {
+  const ofStatements = (statements: readonly AstNode[]) =>
+    statements.flatMap((statement) => {
+      if (statement.type === "VariableDeclaration") return (statement.declarations as AstNode[]).map((declarator) => declarator.id as AstNode);
+      if ((statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") && statement.id) return [statement.id as AstNode];
+      return [];
+    });
+  switch (node.type) {
+    case "BlockStatement":
+    case "StaticBlock":
+    case "Program":
+      return ofStatements((node.body as AstNode[]) ?? []);
+    case "SwitchStatement":
+      return ofStatements(((node.cases as AstNode[]) ?? []).flatMap((switchCase) => (switchCase.consequent as AstNode[]) ?? []));
+    case "ForStatement":
+      return node.init ? ofStatements([node.init as AstNode]) : [];
+    case "ForInStatement":
+      return ofStatements([node.left as AstNode]);
+    case "CatchClause":
+      return node.param ? [node.param as AstNode] : [];
+    default:
+      return [];
+  }
+}
+
 /** `node` without TypeScript's `!`, `as` and `satisfies` and parentheses around it. */
 function unwrapped(node: AstNode): AstNode {
   let current = node;
@@ -481,6 +509,11 @@ function visitScoped(node: unknown, scope: Scope, found: Reference[]): void {
   }
   if (!node || typeof node !== "object" || typeof (node as AstNode).type !== "string") return;
   const current = node as AstNode;
+  // A name a block declares (`{ const called = mine; called("x"); }`) is the block's own from
+  // its first line, as `let` and `const` are; a `var` is taken as the block's too, which only
+  // reads less.
+  const declared = blockBindings(current);
+  if (declared.length > 0) scope = shadowed(scope, declared);
   if (isFunction(current) || current.type === "FunctionDeclaration") {
     const inner = shadowed(scope, (current.params as AstNode[]) ?? []);
     visitScoped(current.body, inner, found);

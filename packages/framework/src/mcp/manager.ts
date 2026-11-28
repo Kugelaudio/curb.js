@@ -423,6 +423,9 @@ export class McpManager {
         this.setState(config.id, { status: "auth_required", authUrl });
         return;
       }
+      // Nothing else holds this connection now: close it, so a server that refused (a failed
+      // tools/list, a broken handshake) leaves no transport or process open.
+      await transport.close().catch(() => undefined);
       this.setState(config.id, {
         status: "error",
         message: `Failed to connect MCP server "${config.id}": ${String(error)}`,

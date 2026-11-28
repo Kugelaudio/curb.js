@@ -122,7 +122,16 @@ export async function checkProject(
 function readProjectMcpSnapshot(root: string, notes: string[]): McpToolsSnapshot | null {
   const file = join(root, MCP_TOOLS_FILE);
   if (!existsSync(file)) return null;
-  const read = readMcpToolsSnapshot(readFileSync(file, "utf8"));
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    // KEEP-JUSTIFIED: a file that cannot be read (a directory, no permission) is a note; the rest
+    // of the project is still checked.
+    notes.push(`${MCP_TOOLS_FILE} could not be read (${(error as NodeJS.ErrnoException).code ?? String(error)}); it was not compared with the MCP servers.`);
+    return null;
+  }
+  const read = readMcpToolsSnapshot(text);
   if ("snapshot" in read) return read.snapshot;
   notes.push(`${read.problem}; it was not compared with the MCP servers. Run \`npx curb mcp snapshot\` to write it again.`);
   return null;
@@ -192,13 +201,16 @@ const MCP_LIST_TIMEOUT_MS = 10_000;
 
 /**
  * What each MCP server of the agent lists now, by server id: those `defineAgent({ mcpServers })`
- * declares and each `<Mcp url>` the diagnostic render registered. A server that does not answer
+ * declares and each `<Mcp url>` the diagnostic render registered, without those set
+ * `enabled: false`. A server that does not answer
  * in time, fails, or needs a sign-in is left out: it is not compared. Every server is
  * disconnected afterwards, so the check exits.
  */
 export async function listReachableMcpTools(agent: DiscoveredAgent): Promise<Record<string, McpToolInfo[]>> {
   const manager = getMcpManager();
   for (const server of (agent.definition.mcpServers ?? []) as McpAnyServerConfig[]) {
+    // A server the agent turns off is not opened, as at startup (`connectAll`).
+    if (server.enabled === false) continue;
     if (isRemoteConfig(server)) manager.ensureServer(server);
     else if (!manager.serverIds().includes(server.id)) {
       manager.configure([server]);

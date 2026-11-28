@@ -1,7 +1,8 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiscoveredAgent } from "../agent.node.js";
 import type { AuthoringDiagnostic } from "../authoring.js";
@@ -191,6 +192,17 @@ describe("the checks a scenario writes", () => {
       '  expect: ({ notCalled: never }) => [never("second_typo")],',
       "});",
       "",
+      "export const third = scenario({",
+      '  turns: ["Hi"],',
+      "  expect: ({ called, check }) => {",
+      "    {",
+      "      const called = (label: string) => check(label, true);",
+      '      called("fixture_name");',
+      "    }",
+      '    return [called("third_typo")];',
+      "  },",
+      "});",
+      "",
     ].join("\n");
     const project = createTestProject({
       "src/agent/agent.tsx": AGENT,
@@ -205,6 +217,7 @@ describe("the checks a scenario writes", () => {
         'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:12 Scenario "first" checks called() with "first_typo", but no tool of the agent is named that, so the check can never mean what it says.',
         'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:14 Scenario "first" checks called() with "runs_typo", but no tool of the agent is named that, so the check can never mean what it says.',
         'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:21 Scenario "second" checks notCalled() with "second_typo", but no tool of the agent is named that, so the check can never mean what it says.',
+        'SCENARIO_UNKNOWN_TOOL error src/agent/orders/two.scenario.ts:31 Scenario "third" checks called() with "third_typo", but no tool of the agent is named that, so the check can never mean what it says.',
       ]);
     } finally {
       rmSync(project, { recursive: true, force: true });
@@ -386,6 +399,47 @@ describe("MCP_TOOLS_STALE", () => {
       rmSync(project, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("notes an mcp.tools.json it cannot read and checks the rest", async () => {
+    const project = createTestProject({ "src/agent/agent.tsx": AGENT });
+    mkdirSync(join(project, "mcp.tools.json"));
+    vi.stubEnv("AGENT_PROJECT_DIR", project);
+    try {
+      const listMcpTools = vi.fn(async () => ({}));
+      const report = await checkProject(project, { env: {}, typeCheck: noTypeCheck, listMcpTools });
+      expect(report.notes).toEqual(["mcp.tools.json could not be read (EISDIR); it was not compared with the MCP servers."]);
+      expect(listMcpTools).not.toHaveBeenCalled();
+      expect(summary(report.diagnostics, "INSTRUCTION_")).toHaveLength(1);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("does not open a server the agent sets enabled: false", async () => {
+    configureMcp([]);
+    const createServer = vi.fn(() => new McpServer({ name: "off", version: "0.0.0" }));
+    const agent = { definition: { mcpServers: [{ id: "off", enabled: false, createServer }] } } as unknown as DiscoveredAgent;
+    expect(await listReachableMcpTools(agent)).toEqual({});
+    expect(createServer).not.toHaveBeenCalled();
+  });
+
+  it("closes the connection of a server that refuses to list its tools", async () => {
+    let closed = false;
+    const createServer = () => {
+      const server = new Server({ name: "refuses", version: "0.0.0" }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, () => {
+        throw new Error("no tools today");
+      });
+      server.onclose = () => {
+        closed = true;
+      };
+      return server as unknown as McpServer;
+    };
+    const manager = new McpManager([{ id: "refuses", createServer }]);
+    await manager.connectServer("refuses");
+    expect(manager.resolve("refuses").status).toBe("error");
+    expect(closed).toBe(true);
+  });
 
   it("connects to nothing when the project has no mcp.tools.json", async () => {
     const project = createTestProject({ "src/agent/agent.tsx": AGENT.replace("Call lookup_ordr", "Answer") });
