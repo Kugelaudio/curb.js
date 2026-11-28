@@ -203,6 +203,26 @@ describe("curb test and the reply store", () => {
     expect(unknown.scenarios[0].summary).toMatch(/^live from turn 1 /);
   });
 
+  it("counts the requests of the checks across runs in a real run's reply line", async () => {
+    const first = project({ "src/agent/runs.scenario.ts": acrossRunsFile("Did every run go well?") });
+    const store = memoryStore();
+    expect((await run([], first, modelHost().host, [store])).code).toBe(0);
+
+    const same = modelHost();
+    const unchanged = JSON.parse((await run(["--json"], first, same.host, [store])).printed) as Json;
+    expect(same.judged).toHaveLength(0);
+    expect(unchanged.scenarios[0].replies).toMatchObject({ live: 0, summary: "stored" });
+
+    // The check's prompt changed: every conversation is stored, and the check asks the model.
+    const root = edited(first, "src/agent/runs.scenario.ts", acrossRunsFile("Did any run go badly?"));
+    const live = modelHost();
+    const report = JSON.parse((await run(["--json"], root, live.host, [store])).printed) as Json;
+    expect(live.requests).toHaveLength(0);
+    expect(live.judged).toHaveLength(1);
+    // The check's request moved from stored to live; the conversations' stayed stored.
+    expect(report.scenarios[0].replies).toEqual({ stored: unchanged.scenarios[0].replies.stored - 1, live: 1, summary: "live in the checks across runs" });
+  });
+
   it("--rejudge stops at --max-tokens too", async () => {
     const root = project({ "src/agent/runs.scenario.ts": acrossRunsFile("Did every run go well?", 3) });
     await run([], root, modelHost().host, []);

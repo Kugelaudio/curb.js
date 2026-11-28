@@ -54,6 +54,7 @@ import {
   playRun,
   scenarioSettings,
   summarizeScenario,
+  type AcrossRunsReplies,
   uncoveredVariants,
 } from "./scenarios/run.js";
 import type { ExperimentDeclaration, SavedConversation, SavedScenarioSettings, TestModels, ThrottleStats } from "./scenarios/types.js";
@@ -655,8 +656,10 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
       left[index]! -= 1;
       if (left[index]! > 0) return;
 
+      let acrossRunsReplies: AcrossRunsReplies | undefined;
       const result = await summarizeScenario({
         ...(session.limit ? { guard: session.limit.track } : {}),
+        onAcrossRunsReplies: (replies) => void (acrossRunsReplies = replies),
         scenario: entry.scenario,
         host,
         ...(choice.judgeModel === undefined ? {} : { judgeModel: choice.judgeModel }),
@@ -669,7 +672,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
           ...uncoveredVariants(declaredOf[index]!, entry.scenario, conversationsOf[index]!.map((saved) => saved.experiments)),
         ],
       });
-      const replies = scenarioReplies(conversationsOf[index]!);
+      const replies = scenarioReplies(conversationsOf[index]!, acrossRunsReplies);
       if (replies) result.replies = replies;
       write(once ? formatChecks(result) : formatRepeated(result));
       reports[index] = result;

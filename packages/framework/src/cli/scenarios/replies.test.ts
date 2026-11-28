@@ -64,6 +64,10 @@ describe("a scenario's replies line", () => {
       summary: "live from turn 2 (context changed) in 2 of 3 runs",
     });
     expect(scenarioReplies([conversation(1, undefined)])).toBeUndefined();
+    // The checks across runs count too, and say so when they went to a model.
+    expect(scenarioReplies([conversation(1, { stored: 3, live: 0 })], { stored: 0, live: 1 })).toEqual({ stored: 3, live: 1, summary: "live in the checks across runs" });
+    expect(scenarioReplies([conversation(1, { stored: 1, live: 2, from })], { stored: 0, live: 1 })!.summary).toBe("live from turn 2 (context changed), and in the checks across runs");
+    expect(scenarioReplies([conversation(1, { stored: 3, live: 0 })], { stored: 1, live: 0 })).toEqual({ stored: 4, live: 0, summary: "stored" });
     // The agent's opening is turn 0; after the last turn, the judge or the end of the call.
     const at = (turn: number | null, role: "agent" | "judge" = "agent") => scenarioReplies([conversation(1, { stored: 0, live: 1, from: { turn, role, changed: "tools changed" } })])!.summary;
     expect(at(0)).toBe("live from the opening (tools changed)");

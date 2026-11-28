@@ -130,16 +130,18 @@ export type ScenarioReplies = { stored: number; live: number; summary: string };
 /**
  * One scenario's line: "stored" when the store answered every request of every run, else where
  * its first run that went live went live ("live from turn 2 (context changed)"), and in how many
- * of its runs that happened when it ran more than once. Undefined when no run was played with a
- * store.
+ * of its runs that happened when it ran more than once, and whether the checks across its runs
+ * (`acrossRuns`, what the store answered for them) went live. Undefined when no run was played
+ * with a store.
  */
-export function scenarioReplies(conversations: readonly SavedConversation[]): ScenarioReplies | undefined {
+export function scenarioReplies(conversations: readonly SavedConversation[], acrossRuns?: { stored: number; live: number }): ScenarioReplies | undefined {
   const played = conversations.filter((conversation) => conversation.replies !== undefined);
   if (played.length === 0) return undefined;
-  const stored = played.reduce((sum, conversation) => sum + conversation.replies!.stored, 0);
-  const live = played.reduce((sum, conversation) => sum + conversation.replies!.live, 0);
+  const stored = played.reduce((sum, conversation) => sum + conversation.replies!.stored, 0) + (acrossRuns?.stored ?? 0);
+  const live = played.reduce((sum, conversation) => sum + conversation.replies!.live, 0) + (acrossRuns?.live ?? 0);
   const wentLive = [...played].sort((a, b) => a.scenario.run - b.scenario.run).filter((conversation) => conversation.replies!.from);
-  if (wentLive.length === 0) return { stored, live, summary: "stored" };
+  const acrossLive = (acrossRuns?.live ?? 0) > 0;
+  if (wentLive.length === 0) return { stored, live, summary: acrossLive ? "live in the checks across runs" : "stored" };
   const runs = played.length > 1 ? ` in ${wentLive.length} of ${played.length} runs` : "";
-  return { stored, live, summary: `${liveFrom(wentLive[0]!.replies!.from!)}${runs}` };
+  return { stored, live, summary: `${liveFrom(wentLive[0]!.replies!.from!)}${runs}${acrossLive ? ", and in the checks across runs" : ""}` };
 }
