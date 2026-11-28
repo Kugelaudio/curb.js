@@ -169,6 +169,11 @@ export default function PropertyDamage() {
     info: z.object({ "order.id": z.string(), "order.note": z.string().optional() }),
   } satisfies SkillMeta;
   ```
+- **Declared info.** `info: z.object({ "order.id": z.string() })` names the keys the skill reads;
+  [`useAgentInfo(meta)`](hooks/use-agent-info.md) returns just those, typed. When the skill opens
+  without a required key, a test run fails and a real call logs `SKILL_INFO_MISSING` and opens the
+  skill anyway, the key reading `undefined`. Keys it does not name (`client.*`, `experiment.*`) are
+  never checked.
 - **Plain JSX text is context.** `<Text>` is optional; it is required only
   for file-backed content (`<Text src="policy/coverage-basics.md" />` reads
   from the project's `context/` directory).
