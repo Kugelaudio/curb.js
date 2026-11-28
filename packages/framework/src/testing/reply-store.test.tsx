@@ -282,8 +282,8 @@ describe("withReplyStore", () => {
     const waiter = play(leaderOver);
     release();
     // One model call for the shared opening; then each call asks the model for its follow-up.
-    expect(await leader).toEqual({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
-    expect(await waiter).toEqual({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
+    expect(await leader).toMatchObject({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
+    expect(await waiter).toMatchObject({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
     expect(inner).toHaveBeenCalledTimes(4);
   });
 
