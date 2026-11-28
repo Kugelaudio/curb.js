@@ -518,6 +518,10 @@ export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
   };
 }
 
+/** How long a remote PUT answered 409 waits before each time it is sent again, as the protocol
+ * says. Not exported from `curb/testing`: a test of this module shortens them. */
+export const remotePutRetries: { waitsMs: readonly number[] } = { waitsMs: [1000, 2000, 4000] };
+
 /** Largest reply the remote protocol takes, in bytes of gzip JSON. */
 const REMOTE_LIMIT = 1024 * 1024;
 
@@ -547,20 +551,29 @@ export function remoteReplyStore(options: { url?: string; token?: string } = {})
       if (readOnly) return;
       const body = gzipSync(JSON.stringify(reply));
       if (body.length > REMOTE_LIMIT) return;
-      const response = await fetch(urlOf(key), {
-        method: "PUT",
-        headers: headers({ "content-type": "application/json", "content-encoding": "gzip" }),
-        body,
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status === 403) {
-        readOnly = true;
+      for (const wait of [...remotePutRetries.waitsMs, null]) {
+        const response = await fetch(urlOf(key), {
+          method: "PUT",
+          headers: headers({ "content-type": "application/json", "content-encoding": "gzip" }),
+          body,
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (response.status === 403) {
+          readOnly = true;
+          return;
+        }
+        // 409: another write of this key has not stored it yet. Sent again after each wait; after
+        // the last, this run stops trying, and a later run asks the model again. Never an error.
+        if (response.status === 409) {
+          if (wait === null) return;
+          await new Promise((done) => setTimeout(done, wait));
+          continue;
+        }
+        // 413: over the server's size limit; not sent again.
+        if (response.status === 413) return;
+        if (!response.ok) throw new Error(`PUT ${base}/replies/… answered ${response.status}`);
         return;
       }
-      // 409: another writer is storing this key right now, and the reply it stores is the same
-      // one. 413: over the server's size limit. Neither is retried, and neither fails the test.
-      if (response.status === 409 || response.status === 413) return;
-      if (!response.ok) throw new Error(`PUT ${base}/replies/… answered ${response.status}`);
     },
   };
 }

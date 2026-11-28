@@ -13,7 +13,7 @@ import { createAgentSession } from "../server/bootstrap.js";
 import { addTask, calls, says } from "../test-fixtures/tasks.js";
 import type { CallBundle, TestHost } from "./host.js";
 import { asRun, localReplyStore, remoteReplyStore, startCall, withReplyStore, type ReplyStore, type StoredReply } from "./index.js";
-import { canonicalJson, DEFAULT_TEST_NOW, defaultReplyStoreDir, replyKey, replyStoreStats, runReplies, testNow } from "./reply-store.js";
+import { canonicalJson, DEFAULT_TEST_NOW, defaultReplyStoreDir, remotePutRetries, replyKey, replyStoreStats, runReplies, testNow } from "./reply-store.js";
 import { Throttle } from "./resilience.js";
 
 /** A store in memory that counts what it is asked. */
@@ -404,7 +404,8 @@ describe("remoteReplyStore", () => {
   const held = new Map<string, Buffer>();
   const requests: Array<{ method: string; url: string; auth: string | undefined }> = [];
   let refusePuts = false;
-  let conflicting = false;
+  /** How many PUTs from now on are answered 409. */
+  let conflicts = 0;
   let down = false;
   const body = (request: IncomingMessage) =>
     new Promise<Buffer>((resolve) => {
@@ -416,7 +417,7 @@ describe("remoteReplyStore", () => {
     held.clear();
     requests.length = 0;
     refusePuts = false;
-    conflicting = false;
+    conflicts = 0;
     down = false;
     server = createServer(async (request, response) => {
       requests.push({ method: request.method!, url: request.url!, auth: request.headers.authorization });
@@ -428,7 +429,10 @@ describe("remoteReplyStore", () => {
       }
       const sent = await body(request);
       if (refusePuts) return void response.writeHead(403).end();
-      if (conflicting) return void response.writeHead(409).end();
+      if (conflicts > 0) {
+        conflicts -= 1;
+        return void response.writeHead(409).end();
+      }
       if (held.has(key)) return void response.writeHead(200).end();
       held.set(key, sent);
       response.writeHead(201).end();
@@ -461,22 +465,36 @@ describe("remoteReplyStore", () => {
     expect(requests.filter((request) => request.method === "PUT")).toHaveLength(1);
   });
 
-  it("takes a 409 (the same key is being written) as done: no error, no retry, still writable", async () => {
-    conflicting = true;
+  it("sends a PUT answered 409 (the same key is being written) again after 1, 2 and 4 seconds", async () => {
+    expect(remotePutRetries.waitsMs).toEqual([1000, 2000, 4000]);
+    vi.spyOn(remotePutRetries, "waitsMs", "get").mockReturnValue([20, 40, 80]);
+    conflicts = 2;
+    const store = remoteReplyStore({ url: base });
+    const started = Date.now();
+    await store.put(key, reply);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(55);
+    expect(requests.map((request) => request.method)).toEqual(["PUT", "PUT", "PUT"]);
+    expect(await store.get(key)).toEqual(reply);
+    vi.restoreAllMocks();
+  });
+
+  it("stops after the last 409 without an error, and stays writable", async () => {
+    vi.spyOn(remotePutRetries, "waitsMs", "get").mockReturnValue([1, 1, 1]);
+    conflicts = Infinity;
     const store = remoteReplyStore({ url: base });
     await expect(store.put(key, reply)).resolves.toBeUndefined();
-    const other = "ef".padEnd(64, "2");
-    await store.put(other, { ...reply, key: other });
-    expect(requests.map((request) => `${request.method} ${request.url}`)).toEqual([`PUT /base/replies/${key}`, `PUT /base/replies/${other}`]);
+    expect(requests.map((request) => request.method)).toEqual(["PUT", "PUT", "PUT", "PUT"]);
+    expect(held.has(key)).toBe(false);
 
     const notes = vi.spyOn(console, "error").mockImplementation(() => {});
     const { host, seen } = countingHost({});
     const turn = await (await startCall({ host: withReplyStore(host, [store]) })).say("Hi.");
     expect(turn.errors).toEqual([]);
     expect(seen.agent).toHaveLength(1);
-    await vi.waitFor(() => expect(requests.filter((request) => request.method === "PUT")).toHaveLength(3));
+    // A GET, then four PUTs of the turn's reply: the store was not set aside.
+    expect(requests.filter((request) => request.method === "PUT")).toHaveLength(8);
     expect(notes).not.toHaveBeenCalled();
-    notes.mockRestore();
+    vi.restoreAllMocks();
   });
 
   it("reads CURB_REPLY_STORE_URL and CURB_REPLY_STORE_TOKEN, and needs a url", async () => {
