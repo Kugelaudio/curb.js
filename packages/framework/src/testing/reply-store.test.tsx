@@ -284,6 +284,9 @@ describe("withReplyStore", () => {
     // One model call for the shared opening; then each call asks the model for its follow-up.
     expect(await leader).toMatchObject({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
     expect(await waiter).toMatchObject({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
+    // The opening the waiter shared is live in both traces, as the counts say.
+    expect((await leader).requests?.map((request) => request.live)).toEqual([true, true]);
+    expect((await waiter).requests?.map((request) => request.live)).toEqual([true, true]);
     expect(inner).toHaveBeenCalledTimes(4);
   });
 

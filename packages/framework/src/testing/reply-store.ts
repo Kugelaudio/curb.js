@@ -396,7 +396,7 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
     async (request) => {
       const { key, model, call, request: seen } = keyOf(request);
       const started = await begin(key, call);
-      call.requests.push({ ...seen, live: !("found" in started) });
+      call.requests.push({ ...seen, live: !("found" in started) || started.shared === true });
       if ("found" in started) {
         hit(started.found, call, started.shared);
         return responseOf(started.found);
@@ -419,7 +419,7 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
     async function* (request) {
       const { key, model, call, request: seen } = keyOf(request);
       const started = await begin(key, call);
-      call.requests.push({ ...seen, live: !("found" in started) });
+      call.requests.push({ ...seen, live: !("found" in started) || started.shared === true });
       if ("found" in started) {
         hit(started.found, call, started.shared);
         return yield* replay(responseOf(started.found));
