@@ -59,8 +59,10 @@ request itself (prompt, messages, tool results) is not kept.
 ## In CI
 
 A CI job starts with an empty folder, so it calls the model for every request unless it brings the
-store back. The store holds every request and reply: the prompt, what the callers said and each
-tool's input and result. Keep it where only the runs that should see it can read it:
+store back. The store keeps no request, only its hash, but the replies tell a reader a lot: the
+agent's answers with the arguments of every tool it called, what the simulated callers said and the
+judge's verdicts, and any of them can repeat what the request held, such as an order number from a
+tool result or a sentence of the prompt. Keep it where only the runs that should see it can read it:
 
 - **The Actions cache**, for a suite whose data is all made up. Any run in the repository can read
   what the default branch cached, including a pull request from a fork that edits the workflow,

@@ -17,9 +17,11 @@ name: curb test
 #
 # - The Actions cache, off until the repository variable CURB_REPLY_CACHE is "true" (Settings >
 #   Secrets and variables > Actions > Variables). Any run in this repository can read what the
-#   default branch cached, a pull request from a fork that edits this workflow too, and the
-#   stored requests and replies hold the prompt, what the callers said and every tool's input and
-#   result. Turn it on only when all of that is made-up test data you would publish.
+#   default branch cached, a pull request from a fork that edits this workflow too. The store
+#   keeps each request only as a hash, but its replies hold the agent's answers with the
+#   arguments of every tool it called, what the simulated callers said and the judge's verdicts,
+#   and a reply can repeat what its request held (a tool result, a line of the prompt). Turn it
+#   on only when all of that is made-up test data you would publish.
 # - A remote reply store that asks for a token (docs: reply-store.md, "Sharing a store"): set
 #   the variable CURB_REPLY_STORE_URL and the secret CURB_REPLY_STORE_TOKEN. A fork gets no
 #   secrets, so it cannot read it. Use this when the replies hold anything private.
