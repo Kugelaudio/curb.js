@@ -407,26 +407,33 @@ export async function testCommand(
     const session: TestSession = { projectRoot, run, out, loaded, started, env };
     // Scenarios play on the reply store: a request answered before is answered again without a
     // model. The token limit sits under it, so it counts only what goes to a model. --live plays
-    // on no store, and a rejudge asks the judge again on purpose, so both go to the model.
+    // on no store, and a rejudge asks the judge again on purpose, so both go to the model; a
+    // rejudge still stops at --max-tokens.
+    const limited = () => {
+      const base = host();
+      if (!run.dry && run.maxTokens === undefined) return base;
+      session.limit = withTokenLimit(base, run.dry ? 0 : run.maxTokens!, () =>
+        run.dry
+          ? "curb test --dry sends no request to a model, and the reply store holds no reply to this one."
+          : `curb test --max-tokens ${run.maxTokens}: the live requests used ${session.limit!.spent()} tokens, so this one was not sent.`,
+      );
+      return session.limit.host;
+    };
     const stored = () => {
-      let base = host();
-      if (run.dry || run.maxTokens !== undefined) {
-        session.limit = withTokenLimit(base, run.dry ? 0 : run.maxTokens!, () =>
-          run.dry
-            ? "curb test --dry sends no request to a model, and the reply store holds no reply to this one."
-            : `curb test --max-tokens ${run.maxTokens}: the live requests used ${session.limit!.spent()} tokens, so this one was not sent.`,
-        );
-        base = session.limit.host;
-      }
+      const base = limited();
       if (run.live) return base;
       const stores = options.stores ?? (options.host ? [] : replyStores(env));
-      return stores.length > 0 ? withReplyStore(base, [...stores]) : base;
+      // --dry saves nothing: a reply one store answers is not copied into the stores before it.
+      return stores.length > 0 ? withReplyStore(base, run.dry ? stores.map(readOnly) : [...stores]) : base;
     };
-    return run.rejudge === undefined ? await runScenarios(session, stored) : await rejudge(session, run.rejudge, host);
+    return run.rejudge === undefined ? await runScenarios(session, stored) : await rejudge(session, run.rejudge, limited);
   } finally {
     restoreConsole();
   }
 }
+
+/** `store` answering what it holds and keeping nothing. */
+const readOnly = (store: ReplyStore): ReplyStore => ({ get: (key) => store.get(key), put: async () => {} });
 
 /** The stores `curb test` keeps replies in: the local one, then the remote one
  * `CURB_REPLY_STORE_URL` names. */
@@ -721,17 +728,40 @@ async function dryRun(session: TestSession, host: TestHost, selected: readonly L
     },
     { concurrency: run.concurrency, host },
   );
+  // The checks across runs ask a model too: played on the same store, a request it lacks is refused.
+  const acrossRuns = await Promise.all(
+    selected.map(async (entry, index) => {
+      if ("error" in entry || !entry.scenario.expectRuns) return null;
+      const settings = scenarioSettings({ scenario: entry.scenario, name: entry.name, file: entry.file, runs: run.runs });
+      const { refused } = await session.limit!.track(() =>
+        summarizeScenario({
+          scenario: entry.scenario,
+          host,
+          ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
+          settings,
+          conversations: conversationsOf[index]!,
+          maxErrorRate: DEFAULT_MAX_ERROR_RATE,
+          durationMs: 0,
+          notes: [],
+        }),
+      );
+      return refused === null ? ("stored" as const) : ("live" as const);
+    }),
+  );
   const scenarios: DryReport["scenarios"] = selected.map((entry, index) => {
     if ("error" in entry) return { name: entry.name, file: entry.file, error: entry.error };
     const conversations = [...conversationsOf[index]!].sort((a, b) => a.scenario.run - b.scenario.run);
     const replies = scenarioReplies(conversations);
-    const live = conversations.some((conversation) => conversation.replies?.from) || !replies;
+    const across = acrossRuns[index];
+    const runsLive = conversations.some((conversation) => conversation.replies?.from) || !replies;
+    const summary = replies?.summary ?? "live (no reply store: --dry needs one)";
     return {
       name: entry.name,
       file: entry.file,
-      live,
-      summary: replies?.summary ?? "live (no reply store: --dry needs one)",
+      live: runsLive || across === "live",
+      summary: across !== "live" ? summary : runsLive ? `${summary}, and in the checks across runs` : "live in the checks across runs",
       runs: conversations.map((conversation) => ({ run: conversation.scenario.run, from: conversation.replies?.from ?? null })),
+      ...(across ? { acrossRuns: across } : {}),
     };
   });
   const exitCode = selected.some((entry) => "error" in entry) ? TEST_EXIT_CODES.fail : TEST_EXIT_CODES.pass;

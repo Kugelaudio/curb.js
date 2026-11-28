@@ -62,13 +62,19 @@ Dry run, no model called: 1 of 2 scenario(s) would go live.
   greets (src/agent/greets.scenario.ts): stored
 ```
 
+A scenario's checks across its runs (`expectRuns`) are played on the store too: when one of their
+`model()` requests is not in it, the scenario says `live in the checks across runs`, and `--json`
+gives it `acrossRuns: "live"`. `--dry` writes nothing to any store either: a reply the remote store
+answers is not copied into the local one.
+
 The scenarios a change since the last commit can affect (as [`--changed`](#only-what-a-change-affects)
 decides, against `HEAD`) run first, so the ones most likely to differ report soonest; `--changed`
 itself still runs only those.
 
 `--max-tokens <n>` caps a run's live tokens: once the requests that went to a model used `n`, no
 further request starts, and each run that needed one ends as an error, so it says nothing about the
-agent. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
+agent, even when the request was one a simulated caller could do without. It holds for
+`--rejudge` as well, whose judge requests count. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
 not count.
 
 ## Since the last version

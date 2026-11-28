@@ -12,13 +12,15 @@ import { testCommand, type TestHost } from "./test.js";
 /** A store in memory that counts what it is asked. */
 function memoryStore() {
   const replies = new Map<string, StoredReply>();
-  const store: ReplyStore & { gets: number } = {
+  const store: ReplyStore & { gets: number; puts: number } = {
     gets: 0,
+    puts: 0,
     async get(key) {
       store.gets += 1;
       return replies.get(key) ?? null;
     },
     async put(key, reply) {
+      store.puts += 1;
       if (!replies.has(key)) replies.set(key, reply);
     },
   };
@@ -26,9 +28,11 @@ function memoryStore() {
 }
 
 /** The fixture project's agent on a model that always answers "Sure.", 12 tokens a request,
- * counting what it was asked. `rules` is the spoken-reply suffix of its system prompt. */
+ * counting what it was asked, and a judge that answers "yes" for 12 tokens, counted in `judged`.
+ * `rules` is the spoken-reply suffix of its system prompt. */
 function modelHost(rules = "## Spoken-reply rules (test)") {
   const requests: AgentRunRequest[] = [];
+  const judged: unknown[] = [];
   const host: TestHost = {
     async createBundle() {
       let answered = 0;
@@ -40,11 +44,13 @@ function modelHost(rules = "## Spoken-reply rules (test)") {
       const { runtime, session } = await createAgentSession(llm, undefined, undefined, { spokenStyleSuffix: rules });
       return { runtime, session, tokens: () => ({ inputTokens: 10 * answered, outputTokens: 2 * answered, cacheReadTokens: 0, cacheWriteTokens: 0 }) };
     },
-    simulator: () => async () => {
-      throw new Error("a scripted scenario asks no simulator");
+    simulator: (_llm, _role, onUsage) => async (request) => {
+      judged.push(request);
+      onUsage({ inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return { text: "yes", toolCalls: [] };
     },
   };
-  return { host, requests };
+  return { host, requests, judged };
 }
 
 const scenarioFile = (second: string) => `import { scenario } from "curb/testing";
@@ -52,6 +58,21 @@ const scenarioFile = (second: string) => `import { scenario } from "curb/testing
 export default scenario({
   name: "asks twice",
   turns: ["Hi, can you help me?", ${JSON.stringify(second)}],
+});
+`;
+
+/** A scripted scenario whose checks across its runs ask the judge model `asks` times with `prompt`. */
+const acrossRunsFile = (prompt: string, asks = 1) => `import { scenario } from "curb/testing";
+
+export default scenario({
+  name: "checks its runs",
+  turns: ["Hi, can you help me?"],
+  runs: 2,
+  expectRuns: async (runs, { check, model }) => {
+    const answers = [];
+    for (let at = 0; at < ${asks}; at += 1) answers.push(await model(${JSON.stringify(prompt)}, \`\${runs.length} runs, ask \${at}\`));
+    return [check("the judge was asked", true, String(answers.length))];
+  },
 });
 `;
 
@@ -141,6 +162,47 @@ describe("curb test and the reply store", () => {
     const same = await run(["--dry"], first, modelHost().host, [store]);
     expect(same.printed).toContain("Dry run, no model called: 0 of 1 scenario(s) would go live.");
     expect(same.printed).toContain("  asks twice (src/agent/asks.scenario.ts): stored");
+  });
+
+  it("--dry copies no reply one store answered into the store before it", async () => {
+    const root = project({ "src/agent/asks.scenario.ts": scenarioFile("Thanks, bye") });
+    const local = memoryStore();
+    const remote = memoryStore();
+    await run([], root, modelHost().host, [remote]);
+    const dry = modelHost();
+    const { printed } = await run(["--dry"], root, dry.host, [local, remote]);
+    expect(dry.requests).toHaveLength(0);
+    expect(printed).toContain("Dry run, no model called: 0 of 1 scenario(s) would go live.");
+    expect(local.puts).toBe(0);
+  });
+
+  it("--dry counts the requests of the checks across runs", async () => {
+    const first = project({ "src/agent/runs.scenario.ts": acrossRunsFile("Did every run go well?") });
+    const store = memoryStore();
+    expect((await run([], first, modelHost().host, [store])).code).toBe(0);
+
+    const same = modelHost();
+    const unchanged = JSON.parse((await run(["--dry", "--json"], first, same.host, [store])).printed) as Json;
+    expect(unchanged.scenarios[0]).toMatchObject({ live: false, summary: "stored", acrossRuns: "stored" });
+
+    // The check's prompt changed: every conversation is stored, the check is not.
+    const root = edited(first, "src/agent/runs.scenario.ts", acrossRunsFile("Did any run go badly?"));
+    const dry = modelHost();
+    const report = JSON.parse((await run(["--dry", "--json"], root, dry.host, [store])).printed) as Json;
+    expect(dry.requests).toHaveLength(0);
+    expect(dry.judged).toHaveLength(0);
+    expect(report.scenarios[0]).toMatchObject({ live: true, summary: "live in the checks across runs", acrossRuns: "live" });
+    expect(report.scenarios[0].runs.every((entry: Json) => entry.from === null)).toBe(true);
+  });
+
+  it("--rejudge stops at --max-tokens too", async () => {
+    const root = project({ "src/agent/runs.scenario.ts": acrossRunsFile("Did every run go well?", 3) });
+    await run([], root, modelHost().host, []);
+    const judge = modelHost();
+    const { code, printed } = await run(["--json", "--rejudge", "latest", "--max-tokens", "1"], root, judge.host, []);
+    expect(code).toBe(3);
+    expect(judge.judged).toHaveLength(1);
+    expect((JSON.parse(printed) as Json).limit).toMatchObject({ maxTokens: 1, liveTokens: 12, refused: 1 });
   });
 
   it("--max-tokens starts no live request past the limit and exits 3", async () => {
