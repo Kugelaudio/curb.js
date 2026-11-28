@@ -8,7 +8,7 @@ import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
-import { runtimeSkillPath } from "../skill-modules.js";
+import { runtimeSkills } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
@@ -20,7 +20,6 @@ import {
   startProblems as startShapeProblems,
   toolResultProblem,
   type ScenarioCallOptions,
-  type ScenarioSkill,
   type ScenarioConfirmation,
   type ScenarioFake,
   type ScenarioFakes,
@@ -272,7 +271,15 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
  */
 function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSkill[]): string[] {
   if (skills.length === 0) return [];
-  const known = runtime.skillCatalog().skills.map((skill) => skill.path);
+  // The agent's routes as its discovery registered them: nothing is rendered to find them.
+  const own = runtimeSkills(runtime);
+  if (own === undefined) {
+    throw new Error(
+      "startCall: start.skills needs the agent as curb builds it (projectHost(), or a host on createVoiceAgentBundle): " +
+        "this host's runtime was not built from a discovered agent, so which skills it has is unknown.",
+    );
+  }
+  const known = own.paths;
   const problems: string[] = [];
   const paths = skills.flatMap((skill, index) => {
     let path: string;
@@ -284,14 +291,9 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
     }
     // A module is this agent's skill only when one of its own routes renders that component:
     // another agent's skill at the same path is a different skill.
-    const own = typeof skill === "string" ? path : runtimeSkillPath(runtime, skill.default);
-    if (own === null) {
-      problems.push(`start.skills[${index}]: this host's agent was not built from discovered skills, so a module cannot name one of them; give its route path, "${path}".`);
-      return [];
-    }
-    if (own !== path) {
+    if (typeof skill !== "string" && own.components.get(skill.default) !== path) {
       problems.push(
-        `start.skills[${index}]: the skill module${moduleTitle(skill as Exclude<ScenarioSkill, string>)} is the skill "${path}" of another agent, not of this one. ` +
+        `start.skills[${index}]: the skill module${moduleTitle(skill)} is the skill "${path}" of another agent, not of this one. ` +
           `Import the module from this agent's own skill.tsx, or give its route path.`,
       );
       return [];

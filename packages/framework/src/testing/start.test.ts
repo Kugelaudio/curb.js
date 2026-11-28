@@ -1,6 +1,7 @@
 import type { AgentRunRequest, AgentRunResponse } from "curb";
 import { checksOf, scenario, startCall, type TestHost } from "curb/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { AgentSiteRuntime } from "../runtime.js";
 import * as ClaimProcedure from "../test-fixtures/project/src/agent/claim-procedure/skill.js";
 import * as Coverage from "../test-fixtures/project/src/agent/policy-questions/coverage/skill.js";
 import * as PolicyQuestions from "../test-fixtures/project/src/agent/policy-questions/skill.js";
@@ -90,8 +91,8 @@ describe("start.skills", () => {
   it("refuses a skill the agent does not have before turn 1, naming the ones it has", async () => {
     const { host, requests } = recordingHost();
     await expect(startCall({ host, start: { skills: ["/billing"] } })).rejects.toThrow(
-      'startCall: start.skills[0]: "/billing" is not one of the agent\'s skills (it has "/property-damage", "/policy-questions", "/claim-procedure", ' +
-        '"/member-portal", "/member-portal/priority-claim", "/policy-questions/coverage", "/policy-questions/deductibles", "/policy-questions/exclusions").',
+      'startCall: start.skills[0]: "/billing" is not one of the agent\'s skills (it has "/claim-procedure", "/member-portal", "/member-portal/priority-claim", ' +
+        '"/policy-questions", "/policy-questions/coverage", "/policy-questions/deductibles", "/policy-questions/exclusions", "/property-damage").',
     );
     const stranger = { default: function Stranger() { return null; }, meta: { title: "Stranger" } };
     await expect(startCall({ host, start: { skills: [stranger] } })).rejects.toThrow(
@@ -130,17 +131,37 @@ describe("start.skills", () => {
     expect(() => checksOf({ turns: [], endState: null }).opened({ default: lookalike })).toThrow("opened(): the skill module is no skill of the agent");
   });
 
-  it("refuses a module on a runtime not built from discovered skills, asking for the route path", async () => {
+  it("refuses start.skills on a runtime not built from a discovered agent, whose skills are unknown", async () => {
     const { host } = recordingHost();
     const inner = host.createBundle;
-    // A custom host's own runtime object: nothing recorded which components its routes render.
+    // A custom host's own runtime object: nothing recorded which routes its agent has.
     host.createBundle = async () => {
       const bundle = await inner();
       return { ...bundle, runtime: new Proxy(bundle.runtime, {}) };
     };
-    await expect(startCall({ host, start: { skills: [ClaimProcedure] } })).rejects.toThrow(
-      'start.skills[0]: this host\'s agent was not built from discovered skills, so a module cannot name one of them; give its route path, "/claim-procedure".',
-    );
+    for (const skill of [ClaimProcedure, "/claim-procedure"]) {
+      await expect(startCall({ host, start: { skills: [skill] } })).rejects.toThrow(
+        "startCall: start.skills needs the agent as curb builds it (projectHost(), or a host on createVoiceAgentBundle): " +
+          "this host's runtime was not built from a discovered agent, so which skills it has is unknown.",
+      );
+    }
+  });
+
+  it("checks the skills against the agent's registered routes without rendering any: no catalog, no other skill mounted", async () => {
+    const catalog = vi.spyOn(AgentSiteRuntime.prototype, "skillCatalog");
+    const loads = vi.spyOn(AgentSiteRuntime.prototype, "loadSkill");
+    try {
+      const { host } = recordingHost();
+      const call = await startCall({ host, start: { info: { "order.id": "A-1042" }, skills: ["/claim-procedure"] } });
+      await call.say("A pipe burst.");
+      expect(catalog).not.toHaveBeenCalled();
+      expect(loads.mock.calls).toEqual([["/claim-procedure"]]);
+      await expect(startCall({ host, start: { skills: ["/billing"] } })).rejects.toThrow("is not one of the agent's skills");
+      expect(catalog).not.toHaveBeenCalled();
+    } finally {
+      catalog.mockRestore();
+      loads.mockRestore();
+    }
   });
 
   it("sets start.info before the skills open, beside the page info", async () => {

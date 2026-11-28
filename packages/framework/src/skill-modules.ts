@@ -10,8 +10,12 @@
 
 /** Every discovered component, by the route path it renders (`createSkillRoutes`). */
 const byComponent = new WeakMap<object, string>();
-/** Each runtime's own skills: component -> route path, for the agent the runtime runs. */
-const byRuntime = new WeakMap<object, Map<object, string>>();
+/** Each runtime's own skills, as the agent's discovery registered its routes. */
+const byRuntime = new WeakMap<object, RuntimeSkills>();
+
+/** The skills of the agent one runtime runs: every route path, in route order, and the
+ * component each renders. */
+export type RuntimeSkills = { paths: readonly string[]; components: ReadonlyMap<object, string> };
 
 /** Record that `component` (a skill module's `default`) renders the skill at `path`. */
 export function rememberSkillModule(component: Function, path: string): void {
@@ -24,16 +28,17 @@ export function skillPathOfComponent(component: Function): string | undefined {
   return byComponent.get(component);
 }
 
-/** Record the skills of the agent `runtime` runs, so a module resolves against that agent's
- * routes alone and not against a route of the same path in another agent. */
+/** Record the skills of the agent `runtime` runs, from its registered routes, so a test's skill
+ * resolves against that agent alone, without rendering anything. */
 export function rememberRuntimeSkills(runtime: object, routes: ReadonlyArray<{ path: string; Component: unknown }>): void {
-  byRuntime.set(runtime, new Map(routes.flatMap((route) => (typeof route.Component === "function" ? [[route.Component, route.path] as const] : []))));
+  byRuntime.set(runtime, {
+    paths: routes.map((route) => route.path),
+    components: new Map(routes.flatMap((route) => (typeof route.Component === "function" ? [[route.Component, route.path] as const] : []))),
+  });
 }
 
-/** The route path of the skill of `runtime`'s agent whose component is `component`; undefined
- * when that agent has no route rendering it, and null when nothing recorded the runtime's
- * skills (a runtime not built from a discovered agent). */
-export function runtimeSkillPath(runtime: object, component: Function): string | undefined | null {
-  const skills = byRuntime.get(runtime);
-  return skills === undefined ? null : skills.get(component);
+/** The skills of the agent `runtime` runs; undefined when nothing recorded them (a runtime not
+ * built from a discovered agent). */
+export function runtimeSkills(runtime: object): RuntimeSkills | undefined {
+  return byRuntime.get(runtime);
 }
