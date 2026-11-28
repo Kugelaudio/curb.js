@@ -1,7 +1,7 @@
 // TEST-ONLY: a real MCP server of an order system, run as a child process by the tests, on
 // streamable HTTP at 127.0.0.1 (the one transport Curb's MCP servers use). It prints
-// `listening <port>` once it is up and `request <method>` for every request it answers, so a
-// test can tell whether anything connected to it.
+// `listening <port>` once it is up and `request <method>` for every request it answers, with a
+// tool call's arguments, so a test can tell whether anything connected to it.
 import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -21,7 +21,8 @@ const http = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
-  process.stdout.write(`request ${req.method} ${body?.method ?? ""}\n`);
+  const args = body?.params?.arguments;
+  process.stdout.write(`request ${req.method} ${body?.method ?? ""}${args ? ` ${JSON.stringify(args)}` : ""}\n`);
   // Stateless: a server and transport of their own for every request.
   const server = ordersServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
