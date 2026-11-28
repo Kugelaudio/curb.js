@@ -22,10 +22,11 @@ export function hermeticHost(params: {
     return response;
   };
   return {
-    async createBundle() {
+    mcpSnapshots: true,
+    async createBundle(options) {
       // The agent's provider wants a key before a call takes the agent; no request reaches it.
       process.env.KUGELAUDIO_API_KEY ||= "hermetic-key";
-      const { runtime, session, definition } = await createVoiceAgentBundle(undefined, () => ({ llm, streamLlm }));
+      const { runtime, session, definition } = await createVoiceAgentBundle(undefined, () => ({ llm, streamLlm }), options);
       return { runtime, session, firstTurn: definition.firstTurn };
     },
     simulator: () => async (request) => ({ text: params.model?.(request.systemPrompt, request.stateSnapshot.join("\n")) ?? "", toolCalls: [] }),

@@ -11,7 +11,8 @@ import type { AgentSiteRuntime, ToolFake, UnfakedTool } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
-import { offerSnapshotMcpTools } from "../mcp/snapshot-file.js";
+import { getMcpManager } from "../mcp/manager.js";
+import { readMcpToolsSnapshot } from "../mcp/snapshot-file.js";
 import { missingMcpSnapshots, unfakedToolMessage, unfakedToolResult, unknownFakeProblems } from "./hermetic.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
 import { testNow } from "./reply-store.js";
@@ -125,9 +126,23 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
   const now = options.now === undefined ? null : clockAt(options.now);
 
   const host = options.host ?? projectHost();
-  // Before the agent is built: building it connects its MCP servers.
-  if (options.hermetic) offerSnapshotMcpTools();
-  const bundle = await takeBundle(host);
+  // A hermetic call's agent offers MCP tools from mcp.tools.json on a manager of its own: building
+  // it connects no server, and nothing it does reaches the calls beside or after it.
+  const mcpTools = options.hermetic ? readMcpToolsSnapshot() : undefined;
+  const notHermetic = (problem: string) =>
+    new Error(
+      `startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: ${problem}, so the call could reach an MCP server. ` +
+        "Fix: in the host's createBundle(options), pass options.mcpTools to the runtime (new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })), and set mcpSnapshots: true on the host.",
+    );
+  // Refused before the host builds anything: building an agent without the snapshot can already
+  // connect an inline <Mcp url>.
+  if (mcpTools && host.mcpSnapshots !== true) throw notHermetic("the host does not declare that it builds agents on mcp.tools.json (mcpSnapshots)");
+  const bundle = await takeBundle(host, mcpTools ? { mcpTools } : {});
+  // Declared is not done: the runtime must offer this snapshot, whatever the process's manager knows,
+  // or a skill opened later could register an inline server on the live manager and connect it.
+  if (mcpTools && bundle.runtime.mcpManager().offeredSnapshot() !== mcpTools) {
+    throw notHermetic("the host built an agent that does not offer MCP tools from mcp.tools.json");
+  }
   if (now) bundle.session.useClock(() => now);
   const started = performance.now();
   const startedAt = new Date().toISOString();
@@ -139,18 +154,27 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
   });
   const setupProblems = [
     ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
-    ...(options.hermetic ? missingMcpSnapshots() : []),
+    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
   ];
   if (setupProblems.length > 0) throw new Error(`startCall: ${setupProblems.join(" ")}`);
-  // A hermetic call stops at the first call of a tool without a fake: the tool does not run,
-  // the turn is cut off, and the call ends as an error.
-  let unfaked: { tool: string; turn: AbortController } | null = null;
+  // A hermetic call stops at the first call of a tool without a fake (the tool does not run), and
+  // when a skill it opens shows an MCP server mcp.tools.json lacks: the turn is cut off, and the
+  // call ends as an error.
+  let stopped: { message: string; turn: AbortController } | null = null;
   let turnControl = new AbortController();
-  const stopAtUnfaked: UnfakedTool = (tool) => {
-    unfaked ??= { tool, turn: turnControl };
+  const stop = (message: string) => {
+    stopped ??= { message, turn: turnControl };
     turnControl.abort();
+  };
+  const stopAtUnfaked: UnfakedTool = (tool) => {
+    stop(unfakedToolMessage(tool));
     return unfakedToolResult(tool);
   };
+  const stopAtMissingSnapshot = () => {
+    const [missing] = missingMcpSnapshots(runtime);
+    if (missing) stop(`hermetic: ${missing}`);
+  };
+  const stopWatchingSnapshots = options.hermetic ? runtime.subscribe(stopAtMissingSnapshot) : () => {};
   const fakes =
     fakesGiven || options.hermetic ? installFakes(runtime, fakesGiven ?? {}, options.hermetic ? stopAtUnfaked : undefined) : null;
   // A skill that opens without the info its meta.info requires fails the test; a real call only logs it.
@@ -209,7 +233,7 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
     if (!playedTurn) return null;
     const played = infoErrors.length > 0 ? { ...playedTurn, errors: [...playedTurn.errors, ...infoErrors.splice(0)] } : playedTurn;
     const turn = scenarioTurn(runtime, played, caller, number, fakes);
-    if (unfaked?.turn === turnControl) turn.errors.push({ kind: "failed", message: unfakedToolMessage(unfaked.tool) });
+    if (stopped?.turn === turnControl) turn.errors.push({ kind: "failed", message: stopped.message });
     turn.endedCall = hungUp;
     turns.push(turn);
     failure =
@@ -231,8 +255,8 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
     opening,
     turns,
     async say(text) {
-      if (hungUp || closed || unfaked) {
-        const why = hungUp ? ": the agent hung up (end_call)" : unfaked ? `: ${unfakedToolMessage(unfaked.tool)}` : "";
+      if (hungUp || closed || stopped) {
+        const why = hungUp ? ": the agent hung up (end_call)" : stopped ? `: ${stopped.message}` : "";
         throw new Error(`call.say: the call has ended${why}. Start another with startCall().`);
       }
       return (await take(() => playTurn(session, text, undefined, spoken, turnControl.signal), text, callerTurns() + 1))!;
@@ -245,14 +269,14 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
       return session.systemPromptFor(spoken);
     },
     get ended() {
-      return hungUp || closed || unfaked !== null;
+      return hungUp || closed || stopped !== null;
     },
     experiments,
     language: runtime.settings.language(),
     model,
     record() {
       // A hermetic stop ends the call as an error even after a later turn went well.
-      if (unfaked && failure === null) failure = { reason: `failed: ${unfakedToolMessage(unfaked.tool)}`, providerError: false };
+      if (stopped && failure === null) failure = { reason: `failed: ${stopped.message}`, providerError: false };
       const errored = failure !== null;
       return {
         format: "curb.conversation",
@@ -282,6 +306,7 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
       closed = true;
       stopNotingTools();
       stopNotingSkills();
+      stopWatchingSnapshots();
     },
   };
 }

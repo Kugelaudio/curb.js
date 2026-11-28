@@ -187,8 +187,14 @@ projectHost(): TestHost
 
 The host every function here runs on when given none: the project's agent, built the way a call
 builds it, and its LLM provider, with one rate limit for all their requests. A hermetic test passes
-a `host` of its own: `createBundle()` builds the agent, `simulator(llm, role, onUsage, model?)`
-returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared.
+a `host` of its own: `createBundle(options?)` builds the agent, `simulator(llm, role, onUsage, model?)`
+returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared. For a
+`hermetic` call, `options.mcpTools` holds the tools of `mcp.tools.json`: pass it on as
+`new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })`, so the agent offers them on an MCP
+connection of its own, and set `mcpSnapshots: true` on the host to say it does. A hermetic call
+refuses a host without `mcpSnapshots` before it builds an agent, and one whose agent does not
+offer the snapshot before turn 1 (`[CURB_TEST_HOST_NOT_HERMETIC]`), whether or not any MCP server
+is configured: a skill opened later could declare one inline.
 
 ## `simulatedCaller`
 
