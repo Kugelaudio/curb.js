@@ -51,17 +51,26 @@ type Checked =
   | { kind: "async" }
   | { kind: "threw" };
 
-/** One declared key's schema run on its value. A schema can throw (an async refinement or
- * transform does on a synchronous parse, a refinement can throw by itself): opening a skill
- * never stops for it, the key is reported instead. */
+/** One declared key's schema run on its value. It runs the way `safeParseAsync` does, so an async
+ * refinement or transform hands back its promise instead of zod's synchronous parser dropping it:
+ * that promise is settled here, so a refinement that rejects (a failed lookup) never becomes an
+ * unhandled rejection that ends the process, and the key is reported. A schema that throws by
+ * itself is reported too: opening a skill never stops for either. */
 function check(field: z.ZodType, value: unknown): Checked {
   try {
-    const parsed = field.safeParse(value);
-    return parsed.success ? { kind: "fits", data: parsed.data } : { kind: "misfit", issue: parsed.error.issues[0] };
-  } catch (error) {
-    return error instanceof z.core.$ZodAsyncError ? { kind: "async" } : { kind: "threw" };
+    const result = field._zod.run({ value, issues: [] }, { async: true });
+    if (result instanceof Promise) {
+      result.then(ignore, ignore);
+      return { kind: "async" };
+    }
+    if (result.issues.length > 0) return { kind: "misfit", issue: result.issues[0] as z.core.$ZodIssue };
+    return { kind: "fits", data: result.value };
+  } catch {
+    return { kind: "threw" };
   }
 }
+
+function ignore(): void {}
 
 /** The line a skill that opened without its info is reported with. */
 export function skillInfoMessage(path: string, problems: readonly SkillInfoProblem[]): string {

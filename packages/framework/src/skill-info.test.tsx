@@ -236,6 +236,41 @@ describe("a skill's declared info", () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it("settles an async refinement that rejects, so a failed lookup never goes unhandled", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    const lookups = vi.fn(async (_id: string): Promise<boolean> => {
+      throw new Error("order lookup failed");
+    });
+    const looked = { title: "Orders", info: z.object({ "order.id": z.string().refine(lookups) }) } satisfies SkillMeta;
+    function Orders() {
+      return <Text>{`Order: ${useAgentInfo(looked)["order.id"] ?? "none"}.`}</Text>;
+    }
+    try {
+      const runtime = new AgentSiteRuntime(
+        <Agent>
+          <agent-page path="/orders" title="Orders">
+            <Orders />
+          </agent-page>
+        </Agent>,
+        { skills: [{ path: "/orders", info: looked.info }] },
+      );
+      runtime.updateInfo({ "order.id": "A-1042" });
+
+      expect(() => runtime.loadSkill("/orders")).not.toThrow();
+      await new Promise((settle) => setTimeout(settle, 20));
+
+      expect(lookups).toHaveBeenCalled();
+      expect(text(runtime)).toContain("Order: none.");
+      expect(String(warn.mock.calls[0]?.join(" "))).toContain('"order.id" has an async refinement or transform');
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+
   it("checks nothing for a skill that declares no info", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const runtime = new AgentSiteRuntime(
