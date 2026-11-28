@@ -426,6 +426,8 @@ export class McpManager {
       // Nothing else holds this connection now: close it, so a server that refused (a failed
       // tools/list, a broken handshake) leaves no transport or process open.
       await transport.close().catch(() => undefined);
+      // A reconnect or disconnect while it closed is newer: its state stands.
+      if (!current()) return;
       this.setState(config.id, {
         status: "error",
         message: `Failed to connect MCP server "${config.id}": ${String(error)}`,

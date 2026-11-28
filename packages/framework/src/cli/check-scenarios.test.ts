@@ -1,5 +1,6 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -439,6 +440,41 @@ describe("MCP_TOOLS_STALE", () => {
     await manager.connectServer("refuses");
     expect(manager.resolve("refuses").status).toBe("error");
     expect(closed).toBe(true);
+  });
+
+  it("keeps a disconnect made while a refused connection closes", async () => {
+    const createServer = () => {
+      const server = new Server({ name: "refuses", version: "0.0.0" }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, () => {
+        throw new Error("no tools today");
+      });
+      return server as unknown as McpServer;
+    };
+    const original = InMemoryTransport.prototype.close;
+    let closing = () => {};
+    const closeStarted = new Promise<void>((resolve) => (closing = resolve));
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    const close = vi.spyOn(InMemoryTransport.prototype, "close").mockImplementation(async function (this: InMemoryTransport) {
+      if (first) {
+        first = false;
+        closing();
+        await released;
+      }
+      return original.call(this);
+    });
+    try {
+      const manager = new McpManager([{ id: "refuses", createServer }]);
+      const connecting = manager.connectServer("refuses");
+      await closeStarted;
+      await manager.disconnectServer("refuses");
+      release();
+      await connecting;
+      expect(manager.resolve("refuses").status).toBe("disconnected");
+    } finally {
+      close.mockRestore();
+    }
   });
 
   it("connects to nothing when the project has no mcp.tools.json", async () => {
