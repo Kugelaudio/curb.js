@@ -632,7 +632,9 @@ implements them.
   started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
   ([Agents and skills](./agents-and-skills.md)). Write `skills` in place or `as const`: a list of
   skill modules kept in a plain array no longer says which skills it holds, and is refused.
-- `fake(tool, result)` makes one entry of a list of `fakes`. `called`, `notCalled` and
+- `fake(tool, result)` makes one entry of a list of `fakes`. `scenario` takes that list
+  (`ScenarioInput`, with `ScenarioFakes`); the scenario it returns, a `ScenarioDefinition`, keeps
+  `fakes` an object of tool name to result. `called`, `notCalled` and
   `calledInOrder` take a tool's value as well as its name, and `expect` gets `opened(skill)` and
   `notOpened(skill?)`.
 

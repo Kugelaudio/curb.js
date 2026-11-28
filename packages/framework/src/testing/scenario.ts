@@ -101,6 +101,10 @@ export type ScenarioTool = { readonly name: string };
 /** One fake as `fake(tool, result)` makes it, for the list form of `fakes`. */
 export type ScenarioFakeEntry = { readonly tool: string; readonly result: ScenarioFake };
 
+/** The fakes `scenario()` and `startCall` take: an object of tool name to result, or a list of
+ * `fake(tool, result)`. */
+export type ScenarioFakes = Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[];
+
 /** A skill a scenario names: its module (`import * as Refund from "./refund/skill.js"`) or its
  * route path (`"/billing/refund"`). */
 export type ScenarioSkill = string | { readonly default: ComponentType<any>; readonly meta?: SkillMeta };
@@ -333,9 +337,8 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
    * `{ create_claim: { ok: true, message: "Claim created." } }`, or a function of the input
    * `onSubmit` would get that returns one. Only `onSubmit` is replaced: the tool checks the input
    * as on a real call (its schema's rules and transforms included), its success or error line
-   * follows the result, and a `confirm` tool still waits for the caller's yes. Or a list of
-   * `fake(tool, result)`. */
-  fakes?: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[];
+   * follows the result, and a `confirm` tool still waits for the caller's yes. */
+  fakes?: Readonly<Record<string, ScenarioFake>>;
   /** How often the scenario runs. Default: 1; `curb test --runs` overrides it. Each run is a
    * conversation of its own. */
   runs?: number;
@@ -365,6 +368,15 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
 
 /** A definition `scenario()` accepted. */
 export type Scenario = Readonly<ScenarioDefinition>;
+
+/** What {@link scenario} takes: a {@link ScenarioDefinition} whose `fakes` may also be a list of
+ * `fake(tool, result)`. The definition it returns keeps `fakes` an object of tool name to result. */
+export type ScenarioInput<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = Omit<
+  ScenarioDefinition<Skills>,
+  "fakes"
+> & {
+  fakes?: ScenarioFakes;
+};
 
 /** The caller turns a simulated conversation may take when the scenario sets no `maxTurns`. */
 export const DEFAULT_MAX_TURNS = 12;
@@ -412,11 +424,12 @@ const SCENARIO = Symbol.for("curb.scenario");
  * Throws when the definition cannot run, naming every field that is wrong and how to fix it.
  */
 export function scenario<const Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]>(
-  definition: ScenarioDefinition<Skills>,
+  definition: ScenarioInput<Skills>,
 ): Scenario {
   const problems = scenarioProblems(definition);
   if (problems.length > 0) throw new Error(`scenario(): ${problems.join(" ")}`);
-  // Skills only typed the definition's checks; what it returns names any skill.
+  // Skills only typed the definition's checks; what it returns names any skill, and its fakes
+  // passed the checks above, which take only the object form.
   const checked = definition as unknown as ScenarioDefinition;
   return Object.freeze(Object.defineProperty({ ...checked }, SCENARIO, { value: true }));
 }
@@ -437,9 +450,7 @@ export function toolName(tool: string | ScenarioTool): string {
 }
 
 /** Whether `fakes` is the list form, of `fake(tool, result)`. */
-export function isFakeList(
-  fakes: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[],
-): fakes is readonly ScenarioFakeEntry[] {
+export function isFakeList(fakes: ScenarioFakes): fakes is readonly ScenarioFakeEntry[] {
   return Array.isArray(fakes);
 }
 

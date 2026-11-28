@@ -13,6 +13,7 @@ import {
   type Scenario,
   type ScenarioDefinition,
   type ScenarioExpectContext,
+  type ScenarioInput,
   type ScenarioSkill,
   type StoredReply,
   type TestHost,
@@ -138,6 +139,19 @@ describe("the scenario contract", () => {
       const anySkills: ScenarioSkill[] = [Billing];
       void startCall({ start: { skills: paths } });
       void scenario({ turns: ["Hi"], start: { skills: anySkills } });
+    };
+    expectTypeOf(compiles).toBeFunction();
+  });
+
+  it("keeps reading fakes by tool name", () => {
+    const compiles = (definition: ScenarioDefinition, made: Scenario, tool: string) => {
+      // What a scenario holds keeps fakes an object of tool name to result.
+      void definition.fakes?.[tool];
+      void made.fakes?.[tool];
+      // What scenario() takes also takes the list form.
+      const input: ScenarioInput = { turns: ["Hi"], fakes: [fake(issueRefund, { ok: true })] };
+      void scenario(input);
+      void scenario({ turns: ["Hi"], fakes: { issue_refund: { ok: true } } });
     };
     expectTypeOf(compiles).toBeFunction();
   });

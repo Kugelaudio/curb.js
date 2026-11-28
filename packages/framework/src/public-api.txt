@@ -286,6 +286,8 @@
 ./testing ScenarioExpectContext
 ./testing ScenarioFake
 ./testing ScenarioFakeEntry
+./testing ScenarioFakes
+./testing ScenarioInput
 ./testing ScenarioRunResult
 ./testing ScenarioSkill
 ./testing ScenarioStart
