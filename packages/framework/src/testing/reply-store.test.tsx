@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../agent-session.js";
@@ -13,7 +13,7 @@ import { createAgentSession } from "../server/bootstrap.js";
 import { addTask, calls, says } from "../test-fixtures/tasks.js";
 import type { CallBundle, TestHost } from "./host.js";
 import { asRun, localReplyStore, remoteReplyStore, startCall, withReplyStore, type ReplyStore, type StoredReply } from "./index.js";
-import { canonicalJson, DEFAULT_TEST_NOW, defaultReplyStoreDir, remotePutRetries, replyKey, replyStoreStats, runReplies, testNow } from "./reply-store.js";
+import { canonicalJson, DEFAULT_TEST_NOW, defaultReplyStoreDir, localPublish, remotePutRetries, replyKey, replyStoreStats, runReplies, testNow } from "./reply-store.js";
 import { Throttle } from "./resilience.js";
 
 /** A store in memory that counts what it is asked. */
@@ -414,6 +414,73 @@ describe("localReplyStore", () => {
     await store.put.call(late, key, reply("Second."));
     expect(await store.get(key)).toEqual(reply("First."));
     expect(readdirSync(join(dir, "v1", "ab"))).toEqual([`${key}.json.gz`]);
+  });
+
+  const fileName = `${key}.json.gz`;
+  const textIn = (file: string) => gunzipSync(readFileSync(file)).toString("utf8");
+  /** A writer that looked before another published, found nothing, and wrote its own sample. */
+  const lateWriter = (store: ReplyStore) => {
+    let looked = false;
+    return { get: (at: string) => (looked ? store.get(at) : ((looked = true), Promise.resolve(null))) };
+  };
+
+  it("checks and replaces a damaged file under the key's lock, so another writer's repair stays", async () => {
+    const store = localReplyStore({ dir });
+    const file = join(dir, "v1", "ab", fileName);
+    await store.put(key, reply("First."));
+    writeFileSync(file, gzipSync("{"));
+    // Another writer holds the lock while it repairs the file.
+    writeFileSync(`${file}.lock`, "1");
+    const repairing = store.put(key, reply("Mine."));
+    await new Promise((done) => setTimeout(done, 60));
+    expect(textIn(file)).toBe("{");
+    writeFileSync(file, gzipSync(JSON.stringify(reply("Theirs."))));
+    rmSync(`${file}.lock`);
+    await repairing;
+    expect(await store.get(key)).toEqual(reply("Theirs."));
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
+  });
+
+  it("keeps the first writer's file on a file system without hard links, under the same lock", async () => {
+    vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code: "EPERM" }));
+    const store = localReplyStore({ dir });
+    const file = join(dir, "v1", "ab", fileName);
+    await store.put(key, reply("First."));
+    await store.put.call(lateWriter(store), key, reply("Second."));
+    expect(await store.get(key)).toEqual(reply("First."));
+
+    rmSync(file);
+    writeFileSync(`${file}.lock`, "1");
+    const writing = store.put(key, reply("Mine."));
+    await new Promise((done) => setTimeout(done, 60));
+    expect(readdirSync(join(dir, "v1", "ab")).filter((name) => name.endsWith(".json.gz"))).toEqual([]);
+    writeFileSync(file, gzipSync(JSON.stringify(reply("Theirs."))));
+    rmSync(`${file}.lock`);
+    await writing;
+    expect(await store.get(key)).toEqual(reply("Theirs."));
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
+    vi.restoreAllMocks();
+  });
+
+  it("takes over a lock left by a process that died, and stores nothing while a live one holds it", async () => {
+    vi.spyOn(localPublish, "link").mockRejectedValue(Object.assign(new Error("no hard links"), { code: "EPERM" }));
+    vi.spyOn(localPublish, "lockWaitMs", "get").mockReturnValue(50);
+    const store = localReplyStore({ dir });
+    const file = join(dir, "v1", "ab", fileName);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(`${file}.lock`, "1");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${file}.lock`, old, old);
+    await store.put(key, reply("First."));
+    expect(await store.get(key)).toEqual(reply("First."));
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([fileName]);
+
+    rmSync(file);
+    writeFileSync(`${file}.lock`, "1");
+    await expect(store.put(key, reply("Second."))).resolves.toBeUndefined();
+    expect(await store.get(key)).toBeNull();
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([`${fileName}.lock`]);
+    vi.restoreAllMocks();
   });
 
   it("answers nothing for a damaged file and replaces it, and refuses what is not a key", async () => {

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -465,25 +465,65 @@ function parsedReply(text: string, key: string): StoredReply | null {
   return value && value.v === FORMAT && value.key === key && isResponse(value.response) ? value : null;
 }
 
+/** How the local store publishes a file. Not exported from `curb/testing`: a test of this
+ * module takes the hard links away or shortens the waits. */
+export const localPublish = {
+  link: (existing: string, path: string): Promise<void> => link(existing, path),
+  /** How long a writer waits for another's lock on the same key before it stores nothing. */
+  lockWaitMs: 2000,
+  /** How old a lock is when the process that took it counts as gone. */
+  staleLockMs: 10_000,
+};
+
 /**
- * Puts the finished file `partial` at `file`, first writer wins: a hard link appears whole and
- * fails where `file` exists, so a valid file another process published stays. Only a file that
- * answers nothing (`valid` null: cut short, damaged) is replaced. Where the file system has no
- * hard links, it is renamed in place.
+ * Runs `inside` while holding `<file>.lock`, a file only one process can create: true once it
+ * ran, false when another writer held the lock past {@link localPublish}`.lockWaitMs`. A lock
+ * older than `staleLockMs` is left by a process that died, and is taken over.
+ */
+async function withLock(file: string, inside: () => Promise<void>): Promise<boolean> {
+  const lock = `${file}.lock`;
+  const giveUpAt = Date.now() + localPublish.lockWaitMs;
+  for (;;) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const since = await stat(lock).then((held) => Date.now() - held.mtimeMs, () => 0);
+      if (since > localPublish.staleLockMs) {
+        await rm(lock, { force: true });
+        continue;
+      }
+      if (Date.now() >= giveUpAt) return false;
+      await new Promise((done) => setTimeout(done, 10));
+    }
+  }
+  try {
+    await inside();
+    return true;
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/**
+ * Puts the finished file `partial` at `file`, first writer wins. Where `file` is missing, a hard
+ * link puts it there whole and fails if another writer was first. Every other case (a file there
+ * already, a file system without hard links) checks and replaces it under the key's lock: a
+ * valid file stays, and only one that answers nothing (`valid` null: missing, cut short,
+ * damaged) is replaced. A writer that cannot get the lock stores nothing.
  */
 async function publish(partial: string, file: string, valid: () => Promise<StoredReply | null>): Promise<void> {
   try {
-    await link(partial, file);
+    await localPublish.link(partial, file);
     return;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") {
-      if ((await valid()) !== null) return;
-    } else if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") {
-      throw error;
-    }
+    if (code !== "EEXIST" && code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") throw error;
   }
-  await rename(partial, file);
+  await withLock(file, async () => {
+    if ((await valid()) === null) await rename(partial, file);
+  });
 }
 
 /**
