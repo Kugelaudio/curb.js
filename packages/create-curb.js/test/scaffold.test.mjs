@@ -448,7 +448,7 @@ test("each template's simulated scenario runs three times and needs two of them,
 });
 
 /** Runs this package as npm installs it at `version`: no framework checkout beside it. */
-function scaffoldFromPublishedCopy(t, version, flags = []) {
+function scaffoldFromPublishedCopy(t, version, flags = [], read = (project) => readJson(join(project, "package.json"))) {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-published-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pkg = join(root, "create-curb.js");
@@ -465,7 +465,7 @@ function scaffoldFromPublishedCopy(t, version, flags = []) {
     { cwd: root, env: { PATH: process.env.PATH, HOME: root }, encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);
-  return readJson(join(project, "package.json"));
+  return read(project);
 }
 
 // `npm create curb.js` and `npm create curb.js@preview` differ only in the version npm picks.
@@ -479,6 +479,31 @@ for (const version of ["1.15.0", "1.16.0-preview.3"]) {
 test("--framework takes a bare version as a curb.js version, never npm's unrelated curb package", (t) => {
   const manifest = scaffoldFromPublishedCopy(t, "1.15.0", ["--framework", "1.14.1"]);
   assert.equal(manifest.dependencies.curb, "npm:curb.js@1.14.1");
+});
+
+const agentOf = (project) => readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
+
+test('a published copy starts its project on model "auto", which the curb.js it pins takes', (t) => {
+  assert.match(scaffoldFromPublishedCopy(t, "1.31.0", [], agentOf), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
+  assert.match(scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.31.0"], agentOf), /model: "auto"/);
+});
+
+test("a project pinned to another curb.js version starts on qwen3.8-27b, since that version may refuse auto", (t) => {
+  const agent = scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.29.0"], agentOf);
+  assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
+});
+
+test("--model auto with another curb.js version is refused, naming the models it can take", () => {
+  const root = mkdtempSync(join(tmpdir(), "create-curb-js-auto-"));
+  try {
+    const result = spawnSync(process.execPath, [bin, join(root, "app"), "--skip-install", "--skip-git", "--framework", "1.29.0", "--model", "auto"], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--model auto needs curb\.js .*npm:curb\.js@1\.29\.0 does not take it\. Choose one of: qwen3\.8-27b, mistral-medium-3\.5-128b\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("--framework passes a file: spec through", (t) => {

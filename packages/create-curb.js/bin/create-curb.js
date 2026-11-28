@@ -144,9 +144,9 @@ if (existsSync(targetDir) && readdirSync(targetDir).length > 0) {
 // else's package. A published copy pins its own version, so the two always match. (npm installs
 // file: directories as symlinks, so a repo-linked project behaves like a workspace member.)
 const CURB_ON_NPM = "npm:curb.js";
+const { version: ownVersion } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
 if (!frameworkSpec) {
-  const { version } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  frameworkSpec = repoCheckout ? `file:${localFramework}` : `${CURB_ON_NPM}@${version}`;
+  frameworkSpec = repoCheckout ? `file:${localFramework}` : `${CURB_ON_NPM}@${ownVersion}`;
 } else if (/^\d/.test(frameworkSpec)) {
   frameworkSpec = `${CURB_ON_NPM}@${frameworkSpec}`;
 } else if (/^https?:/i.test(frameworkSpec)) {
@@ -186,7 +186,10 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
 // KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = the one a
 // new project starts on). A new project starts on "auto", the model KugelAudio picks for the
 // account. It is written out, because `kugelaudio.llm()` without a model runs qwen3.8-27b.
-const KUGELAUDIO_LLM_MODELS = ["auto", "qwen3.8-27b", "mistral-medium-3.5-128b"];
+// "auto" is new in this release: a project pinned to another curb.js version (--framework)
+// starts on qwen3.8-27b, as starters did before, since an older version refuses "auto".
+const FRAMEWORK_TAKES_AUTO = frameworkSpec.startsWith("file:") || frameworkSpec === `${CURB_ON_NPM}@${ownVersion}`;
+const KUGELAUDIO_LLM_MODELS = [...(FRAMEWORK_TAKES_AUTO ? ["auto"] : []), "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";
 
@@ -294,6 +297,9 @@ function applyCliSelections() {
   }
   if (cli.tts) answers.tts = validate("tts", cli.tts, TTS_PROVIDERS);
   if (cli.model) answers.agentModel = cli.model;
+  if (answers.llm === "kugelaudio" && answers.agentModel === "auto" && !FRAMEWORK_TAKES_AUTO) {
+    fail(`--model auto needs curb.js ${ownVersion}; ${frameworkSpec} does not take it. Choose one of: ${KUGELAUDIO_LLM_MODELS.join(", ")}.`);
+  }
   if (answers.llm === "kugelaudio") validate("model", answers.agentModel, KUGELAUDIO_LLM_MODELS);
   if (cli.llmBaseUrl) answers.llmBaseUrl = cli.llmBaseUrl;
   if (cli.sttModel !== undefined && (answers.stt === "kugelaudio" || answers.stt === "azure")) {
