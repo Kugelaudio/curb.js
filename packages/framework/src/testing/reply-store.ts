@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -85,7 +85,8 @@ export function canonicalJson(value: unknown): string {
 function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : sorted(item)));
   if (value === null || typeof value !== "object") return value;
-  const out: Record<string, unknown> = {};
+  // No prototype: a "__proto__" key, valid JSON in a tool's input, stays a key of its own.
+  const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(value).sort()) {
     const item = (value as Record<string, unknown>)[key];
     if (item !== undefined && typeof item !== "function") out[key] = sorted(item);
@@ -181,13 +182,24 @@ function asJson(response: AgentRunResponse): unknown {
   return JSON.parse(JSON.stringify(kept));
 }
 
-function isResponse(value: unknown): value is AgentRunResponse {
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A tool call as the session reads it: a name, an input object, and an id and an error only
+ * as text. */
+function isToolCall(value: unknown): boolean {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AgentRunResponse).text === "string" &&
-    Array.isArray((value as AgentRunResponse).toolCalls)
+    isObject(value) &&
+    typeof value.name === "string" &&
+    isObject(value.input) &&
+    (value.id === undefined || typeof value.id === "string") &&
+    (value.error === undefined || typeof value.error === "string")
   );
+}
+
+/** A stored reply the session can play: text and well-formed tool calls. Anything else is a
+ * damaged entry, a miss that goes to the model. */
+function isResponse(value: unknown): value is AgentRunResponse {
+  return isObject(value) && typeof value.text === "string" && Array.isArray(value.toolCalls) && value.toolCalls.every(isToolCall);
 }
 
 /** A stored reply as the model client returns it: a fresh copy each time. */
@@ -232,8 +244,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   const stats: ReplyStoreStats = { hits: 0, misses: 0, liveTokens: 0, savedTokens: 0 };
   /** Replies of this process by key: what a store that failed to keep one still answers. */
   const answered = new Map<string, StoredReply>();
-  /** Requests on their way to a model, by key: an identical one waits for the same reply. */
-  const inFlight = new Map<string, Promise<StoredReply | null>>();
+  /** Requests being answered, by key: an identical one waits for the same reply. Each says
+   * whether its reply came from the model just now or from a store. */
+  const inFlight = new Map<string, Promise<{ reply: StoredReply; fromModel: boolean } | null>>();
   const failedStores = new Set<ReplyStore>();
   const failed = (store: ReplyStore, error: unknown) => {
     if (failedStores.has(store)) return;
@@ -267,7 +280,8 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   };
 
   const save = async (reply: StoredReply): Promise<void> => {
-    answered.set(reply.key, reply);
+    // The first reply to a key is the one this process answers it with, as the stores keep it.
+    if (!answered.has(reply.key)) answered.set(reply.key, reply);
     await Promise.all(
       layers.map(async (store) => {
         if (failedStores.has(store)) return;
@@ -289,31 +303,35 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   };
 
   /**
-   * The start of a request: a stored reply to `key`, or the right to ask the model for it. The
+   * The start of a request: a reply to `key` to play, or the right to ask the model for it. The
    * key is claimed before the store is read, so an identical request meanwhile waits for this
    * one's reply instead of asking too; when this one fails, the next asks. Once the call went
-   * live, no store is read.
+   * live, it reads no store and no reply this process kept: it shares only a reply the model is
+   * giving an identical request right now, and otherwise asks the model.
    */
   const begin = async (key: string, call: CallScope): Promise<{ found: StoredReply } | { settle: (reply: StoredReply | null) => void }> => {
     for (let waiting = inFlight.get(key); waiting; waiting = inFlight.get(key)) {
       const shared = await waiting.catch(() => null);
-      if (shared) return { found: shared };
+      if (shared && (shared.fromModel || !call.live)) return { found: shared.reply };
     }
-    let resolve: (reply: StoredReply | null) => void = () => {};
-    const pending = new Promise<StoredReply | null>((done) => (resolve = done));
+    let resolve: (settled: { reply: StoredReply; fromModel: boolean } | null) => void = () => {};
+    const pending = new Promise<{ reply: StoredReply; fromModel: boolean } | null>((done) => (resolve = done));
     inFlight.set(key, pending);
-    const settle = (reply: StoredReply | null) => {
+    const settle = (settled: { reply: StoredReply; fromModel: boolean } | null) => {
       if (inFlight.get(key) === pending) inFlight.delete(key);
-      resolve(reply);
+      resolve(settled);
     };
-    const found = call.live ? (answered.get(key) ?? null) : await lookup(key).catch(() => null);
-    if (found) {
-      settle(found);
-      return { found };
+    if (!call.live) {
+      const found = await lookup(key).catch(() => null);
+      // A call that went live while the store was read asks the model all the same.
+      if (found && !call.live) {
+        settle({ reply: found, fromModel: false });
+        return { found };
+      }
     }
     call.live = true;
     call.liveRequests += 1;
-    return { settle };
+    return { settle: (reply) => settle(reply && { reply, fromModel: true }) };
   };
 
   const hit = (found: StoredReply, call: CallScope) => {
@@ -439,6 +457,27 @@ function parsedReply(text: string, key: string): StoredReply | null {
 }
 
 /**
+ * Puts the finished file `partial` at `file`, first writer wins: a hard link appears whole and
+ * fails where `file` exists, so a valid file another process published stays. Only a file that
+ * answers nothing (`valid` null: cut short, damaged) is replaced. Where the file system has no
+ * hard links, it is renamed in place.
+ */
+async function publish(partial: string, file: string, valid: () => Promise<StoredReply | null>): Promise<void> {
+  try {
+    await link(partial, file);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      if ((await valid()) !== null) return;
+    } else if (code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "EXDEV") {
+      throw error;
+    }
+  }
+  await rename(partial, file);
+}
+
+/**
  * Stored replies as files under `dir`, one immutable gzip JSON file per key
  * (`<dir>/v1/<first two characters of the key>/<key>.json.gz`). Default dir:
  * `CURB_REPLY_STORE_DIR`, else `$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`,
@@ -470,7 +509,11 @@ export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
       // Written beside it, then renamed: a reader sees the whole file or none.
       const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.partial`;
       await writeFile(partial, gzipSync(JSON.stringify(reply)));
-      await rename(partial, file);
+      try {
+        await publish(partial, file, () => this.get(key));
+      } finally {
+        await rm(partial, { force: true });
+      }
     },
   };
 }

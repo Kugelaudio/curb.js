@@ -220,6 +220,42 @@ describe("withReplyStore", () => {
     expect(store.replies.size).toBe(1);
   });
 
+  it("asks the model for every request of a call gone live, even one another call had answered", async () => {
+    const store = memoryStore();
+    let answers = 0;
+    const inner = vi.fn(async () => says(`Answer ${++answers}.`));
+    const host: TestHost = { createBundle: () => Promise.reject(new Error("unused")), simulator: () => inner };
+    const wrapped = withReplyStore(host, store);
+    const judge = () => wrapped.simulator({ provider: "openai", kind: "llm", options: { model: "gpt-5.2" } }, "judge", () => {});
+    const ask = (line: string) => ({ systemPrompt: "Judge.", skillTitle: "", stateSnapshot: [line], tools: [], messages: [] });
+    await asRun(0, () => judge()(ask("Was the refund issued?")));
+    // This call misses on its first request, so its second goes to the model, answered before or not.
+    const live = await asRun(0, async () => {
+      const client = judge();
+      await client(ask("Was the order shipped?"));
+      const reply = await client(ask("Was the refund issued?"));
+      return { reply: reply.text, ...runReplies() };
+    });
+    expect(live).toEqual({ reply: "Answer 3.", stored: 0, live: 2 });
+    expect(inner).toHaveBeenCalledTimes(3);
+    // A call that is not live plays the first reply the request had.
+    expect((await asRun(0, () => judge()(ask("Was the refund issued?")))).text).toBe("Answer 1.");
+    expect(inner).toHaveBeenCalledTimes(3);
+  });
+
+  it("takes a stored reply with a damaged tool call as a miss, and asks the model", async () => {
+    const damaged = [[null], [{ name: 7, input: {} }], [{ name: "add_task" }], [{ name: "add_task", input: [] }], [{ name: "add_task", input: {}, id: 1 }]];
+    for (const toolCalls of damaged) {
+      const store = memoryStore();
+      const { host, seen } = countingHost({ stream: true, answer: () => says("Your order ships today.") });
+      const replyOf = async () => (await (await startCall({ host: withReplyStore(host, store) })).say("Where is my order?")).reply;
+      await replyOf();
+      for (const kept of store.replies.values()) kept.response = { text: "", toolCalls };
+      expect(await replyOf()).toBe("Your order ships today.");
+      expect(seen.agent).toHaveLength(2);
+    }
+  });
+
   it("keeps no error and no cut-off reply, and still keeps the reply of a test that then fails", async () => {
     const store = memoryStore();
     const answers: Array<AgentRunResponse | Error> = [new Error("overloaded"), { text: "Your refund is", toolCalls: [], cutOff: true }, says("Done.")];
@@ -270,6 +306,10 @@ describe("withReplyStore", () => {
     expect(replyKey({ ...parts, settings: { temperature: 0 } })).not.toBe(key);
     expect(replyKey({ ...parts, run: 1 })).not.toBe(key);
     expect(canonicalJson({ b: 1, a: [2, { d: undefined, c: 3 }] })).toBe('{"a":[2,{"c":3}],"b":1}');
+    // "__proto__" is a key like any other, as a tool's input may carry it.
+    const proto = JSON.parse('{"input":{"__proto__":{"refund":true}}}') as unknown;
+    expect(canonicalJson(proto)).toBe('{"input":{"__proto__":{"refund":true}}}');
+    expect(replyKey({ ...parts, messages: [proto] })).not.toBe(replyKey({ ...parts, messages: [{ input: {} }] }));
   });
 
   it("goes on with the model when every store fails, and says so once", async () => {
@@ -326,6 +366,17 @@ describe("localReplyStore", () => {
     await store.put(key, reply("Second."));
     const file = join(dir, "v1", "ab", `${key}.json.gz`);
     expect(JSON.parse(gunzipSync(readFileSync(file)).toString("utf8"))).toEqual(reply("First."));
+    expect(await store.get(key)).toEqual(reply("First."));
+    expect(readdirSync(join(dir, "v1", "ab"))).toEqual([`${key}.json.gz`]);
+  });
+
+  it("keeps the reply another process published first, and leaves no partial file", async () => {
+    const store = localReplyStore({ dir });
+    await store.put(key, reply("First."));
+    // A second process looked before the first published, found nothing, and wrote its own sample.
+    let looked = false;
+    const late = { get: (at: string) => (looked ? store.get(at) : ((looked = true), Promise.resolve(null))) };
+    await store.put.call(late, key, reply("Second."));
     expect(await store.get(key)).toEqual(reply("First."));
     expect(readdirSync(join(dir, "v1", "ab"))).toEqual([`${key}.json.gz`]);
   });
