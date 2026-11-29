@@ -12,13 +12,8 @@ import { experimentDeclarations } from "../experiments.js";
 import { isRemoteConfig, type McpAnyServerConfig } from "../mcp/config.js";
 import { getMcpManager } from "../mcp/manager.js";
 import type { McpToolInfo } from "../mcp/to-tool-definition.js";
-import {
-  diagnoseMcpToolsStale,
-  MCP_TOOLS_FILE,
-  readMcpToolsSnapshot,
-  snapshotToolNames,
-  type McpToolsSnapshot,
-} from "../mcp-tools-stale.js";
+import { MCP_TOOLS_FILE, parseMcpToolsSnapshot, type McpToolsSnapshot } from "../mcp/snapshot.js";
+import { diagnoseMcpToolsStale, snapshotToolNames } from "../mcp-tools-stale.js";
 import { resolveAgentDir } from "../project.node.js";
 import { diagnoseScenarios, writtenToolNames, type CheckedScenario } from "../scenario-diagnostics.js";
 import type { Env } from "../provider-keys.js";
@@ -131,10 +126,13 @@ function readProjectMcpSnapshot(root: string, notes: string[]): McpToolsSnapshot
     notes.push(`${MCP_TOOLS_FILE} could not be read (${(error as NodeJS.ErrnoException).code ?? String(error)}); it was not compared with the MCP servers.`);
     return null;
   }
-  const read = readMcpToolsSnapshot(text);
-  if ("snapshot" in read) return read.snapshot;
-  notes.push(`${read.problem}; it was not compared with the MCP servers. Run \`npx curb mcp snapshot\` to write it again.`);
-  return null;
+  try {
+    return parseMcpToolsSnapshot(text, MCP_TOOLS_FILE);
+  } catch (error) {
+    // KEEP-JUSTIFIED: a file that is not a snapshot is a note; the rest of the project is still checked.
+    notes.push(`${error instanceof Error ? error.message : String(error)}\nIt was not compared with the MCP servers.`);
+    return null;
+  }
 }
 
 /** SCENARIO_* for every scenario of the project. A file that does not load is a note: `curb test`

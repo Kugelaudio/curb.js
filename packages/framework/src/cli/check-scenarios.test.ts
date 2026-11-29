@@ -416,6 +416,23 @@ describe("MCP_TOOLS_STALE", () => {
     }
   }, 60_000);
 
+  it("notes an mcp.tools.json that is not a snapshot and checks the rest", async () => {
+    const project = createTestProject({ "src/agent/agent.tsx": AGENT, "mcp.tools.json": '{"servers":{}}' });
+    vi.stubEnv("AGENT_PROJECT_DIR", project);
+    try {
+      const listMcpTools = vi.fn(async () => ({}));
+      const report = await checkProject(project, { env: {}, typeCheck: noTypeCheck, listMcpTools });
+      expect(report.notes).toEqual([
+        '[MCP_TOOLS_INVALID] mcp.tools.json is not an MCP tools snapshot (format "curb.mcp-tools", version 1, servers).\n' +
+          "Fix: run `npx curb mcp snapshot` with the servers reachable to write it again.\nIt was not compared with the MCP servers.",
+      ]);
+      expect(listMcpTools).not.toHaveBeenCalled();
+      expect(summary(report.diagnostics, "INSTRUCTION_")).toHaveLength(1);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("does not open a server the agent sets enabled: false", async () => {
     configureMcp([]);
     const createServer = vi.fn(() => new McpServer({ name: "off", version: "0.0.0" }));
