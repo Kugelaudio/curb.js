@@ -170,6 +170,12 @@ class SilentLine extends tts.ChunkedStream {
   }
 }
 
+// LiveKit's real session runs in this file. A promise rejected without a reason fails the whole
+// run without naming a test file, so one from this file's worker says where it came from.
+process.on("unhandledRejection", (reason) => {
+  process.stderr.write(`[warm-consult-session.test] unhandled rejection: ${String(reason)}\n`);
+});
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("a consultation on the real voice session, over the media relay", () => {
@@ -246,11 +252,13 @@ describe("a consultation on the real voice session, over the media relay", () =>
     voice.ms = 2_000;
     const said = leg!.say("I have a caller with a question about an order, can you take the call now?");
     await relay.until("audio_flush");
-    void personSays("Yes, sure.");
+    const spoken = personSays("Yes, sure.");
     await relay.until("audio_clear");
     relay.say({ type: "playout_cleared", playedMs: 300 });
     // No `playout_done` is ever sent, so only the interruption can finish the line.
     await said;
     await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "turn", text: "Yes, sure." }));
+    // Nothing of this test is still sending audio when the leg closes.
+    await spoken;
   });
 });
