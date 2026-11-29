@@ -67,6 +67,20 @@ describe("warm transfer states", () => {
     });
   });
 
+  it("takes an answered result for the hand-off only after it asked the host to connect", () => {
+    expect(run({ type: "accepted" }, { type: "dial_result", outcome: "answered" })).toEqual({
+      state: { phase: "dialing" },
+      effects: [],
+    });
+    expect(run(...consulting, { type: "dial_result", outcome: "answered" })).toEqual({
+      state: { phase: "consulting", unclear: 0 },
+      effects: [],
+    });
+    expect(run(...consulting, decide("yes"), { type: "dial_result", outcome: "answered" }).state).toEqual({
+      phase: "handed_off",
+    });
+  });
+
   it("gives up on a person who never arrives, and on a consultation room it cannot join", () => {
     expect(run({ type: "accepted" }, { type: "dial_timeout" }).effects).toEqual([
       {

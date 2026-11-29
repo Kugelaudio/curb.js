@@ -245,6 +245,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     reading: ConsultReading | null;
     /** The room ended before anyone answered: what ends the transfer if the host's result does not. */
     roomGone: WarmEvent | null;
+    /** The transfer has its outcome: a consultation room joined from now on is left at once. */
+    over: boolean;
   } = {
     leg: null,
     asking: null,
@@ -253,6 +255,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     endingSeq: -1,
     reading: null,
     roomGone: null,
+    over: false,
   };
   let legClosed = false;
   const closeLeg = () => {
@@ -343,7 +346,17 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     early.clear();
 
     host.openConsult({ url: consult.url, token: consult.token }, id).then(
-      (opened) => inbox.push({ kind: "leg", leg: opened }),
+      (opened) => {
+        // The transfer ended while the room was still being joined: nobody will use it, and
+        // nothing reads the inbox any more.
+        if (live.over || legClosed) {
+          void opened.close();
+          return;
+        }
+        // Kept at once, so the end of the transfer closes it even if it never gets to this input.
+        live.leg = opened;
+        inbox.push({ kind: "leg", leg: opened });
+      },
       (error: unknown) => inbox.push({ kind: "leg_failed", message: errorText(error) }),
     );
     const ringSeconds = request.ringTimeoutSeconds ?? DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS;
@@ -480,9 +493,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       const input = await inbox.next();
       switch (input.kind) {
         case "leg":
-          live.leg = input.leg;
-          // The consultation ended before the room was joined: leave it at once.
-          if (legClosed || warmSettled(state)) {
+          // The consultation ended meanwhile, and closed the leg with it.
+          if (legClosed) break;
+          if (warmSettled(state)) {
             closeLeg();
             break;
           }
@@ -552,6 +565,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         case "result":
           if (input.outcome === "failed" && input.dialStatus)
             log(`[curb] warm transfer ${id}: the dial failed (dial status ${input.dialStatus})`);
+          if (input.outcome === "answered" && (state.phase === "dialing" || state.phase === "consulting"))
+            log(`[curb] warm transfer ${id}: the host reported "answered" before the agent asked it to connect; ignored`);
           apply({ type: "dial_result", outcome: input.outcome });
           break;
         case "caller_left":
@@ -634,6 +649,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       ...(outcome === "failed" && reason ? { message: failureMessage(reason) } : {}),
     };
   } finally {
+    live.over = true;
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     stopHold();

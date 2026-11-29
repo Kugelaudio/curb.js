@@ -426,12 +426,14 @@ the host never receives it.
 | Host to agent, as the reply | `call.transfer.accepted` | `{ transferId, consult: { url, token } }`: the consultation room's ticket, the same kind a call's own join takes |
 | Host to agent, as the reply | `call.transfer.refused` | `{ code, message }`; `consult_unavailable` when the host cannot open a consultation room |
 | Agent to host | `call.transfer.decide` | `{ transferId, decision }`, with `decision` one of `connect`, `decline`, `no_answer`, `failed`; sent once, when the consultation is over |
-| Host to agent | `call.transfer.result` | `{ transferId, outcome, dialStatus }`, with `outcome` one of `answered`, `declined`, `no_answer`, `busy`, `failed` |
+| Host to agent | `call.transfer.result` | `{ transferId, outcome, dialStatus }`, with `outcome` one of `answered`, `declined`, `no_answer`, `busy`, `failed`. `answered` means the target is in the call's room, after `connect`; the agent ignores one sent before, such as for the target picking up the consultation dial |
 
 On acceptance, dial the target into the consultation room. The agent joins it with the ticket
 within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, move the target
 into the call's room: their arrival there hands the call to them and the agent leaves the
-consultation. On any other decision, hang the target up. A `call.transfer.result` the host sends
+consultation. The agent waits 30 s for that arrival; after it, the transfer ended `failed` and the
+agent is talking to the caller again, so a target that cannot be moved in that time is hung up,
+never put through late. On any other decision, hang the target up. A `call.transfer.result` the host sends
 before a decision (nobody answered, the line was busy) ends the consultation with that outcome.
 The room and the messages are separate channels, so the room may end first: when it ends, or
 cannot be joined, before the target answers, the agent waits up to 15 s for that result and

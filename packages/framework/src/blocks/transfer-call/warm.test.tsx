@@ -26,7 +26,10 @@ type Reading = { decision: string; say?: string } | Error;
 
 /** The voice host's side, recording into `log`. The model answers each reading from `readings`,
  * after `askMs`; each line plays for `sayMs`. */
-function fakeHost(readings: Reading[] = [], options: { join?: "fail"; askMs?: number; sayMs?: number } = {}) {
+function fakeHost(
+  readings: Reading[] = [],
+  options: { join?: "fail"; joinMs?: number; askMs?: number; sayMs?: number } = {},
+) {
   const log: string[] = [];
   const requests: AgentRunRequest[] = [];
   const callerLeft = new Set<() => void>();
@@ -65,6 +68,7 @@ function fakeHost(readings: Reading[] = [], options: { join?: "fail"; askMs?: nu
     openConsult: async (ticket, transferId) => {
       log.push(`join ${ticket.url} ${transferId}`);
       if (options.join === "fail") throw new Error("the room refused the token");
+      if (options.joinMs) await new Promise((resolve) => setTimeout(resolve, options.joinMs));
       return leg;
     },
     ask: async (request, signal): Promise<AgentRunResponse> => {
@@ -407,6 +411,37 @@ describe("warm transfer", () => {
     await expect(outcome).resolves.toMatchObject({ outcome: "failed", transferId: "t-1" });
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
     expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "error" });
+  });
+
+  it("leaves a consultation room it finished joining after the transfer had ended", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([], { joinMs: 5_000 });
+    const { outcome } = start(call, fake);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The line is busy while the agent is still joining the room.
+    await call.result({ transferId: "t-1", outcome: "busy", dialStatus: "BUSY" });
+    await expect(outcome).resolves.toMatchObject({ outcome: "busy" });
+    expect(fake.log).not.toContain("leave consultation");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fake.log.filter((line) => line === "leave consultation")).toHaveLength(1);
+  });
+
+  it("does not take the host's report that the person picked up for the hand-off", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "no", say: "Thank you, goodbye." }]);
+    const { outcome, lines } = start(call, fake);
+    await untilJoined(fake);
+    await call.result({ transferId: "t-1", outcome: "answered" });
+    fake.joined();
+    await call.result({ transferId: "t-1", outcome: "answered" });
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("No, not now.");
+    // The consultation went on, and the caller is back with the agent.
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(fake.log.at(-1)).toBe("resume");
+    expect(lines.filter((line) => line.includes('reported "answered" before the agent asked it to connect'))).toHaveLength(2);
   });
 
   it("ends the person's call when the caller hangs up during the consultation", async () => {
