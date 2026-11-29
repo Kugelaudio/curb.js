@@ -55,8 +55,9 @@ export function withTokenLimit(host: TestHost, max: number, reason: () => string
   };
   const limited: TestHost = {
     ...host,
-    async createBundle() {
-      const bundle = await host.createBundle();
+    async createBundle(options) {
+      // Passed on: they carry the MCP snapshot a hermetic call builds on.
+      const bundle = await host.createBundle(options);
       bundles.push(() => total(bundle.tokens?.()));
       let refusedHere = 0;
       const refuse = () => void (refusedHere += 1);

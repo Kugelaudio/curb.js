@@ -573,11 +573,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
   const host = hostOf();
   if (run.dry) return dryRun(session, host, selected, baseline);
   const before = host.throttle?.stats();
-  const choice = {
-    ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }),
-    ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
-    ...(run.hermetic ? { hermetic: true } : {}),
-  };
+  const choice = runChoice(run);
   const printed = inOrder(run.json ? () => {} : out, selected.length);
   const reports: ScenarioReport[] = [];
   const settingsOf: Array<SavedScenarioSettings | undefined> = [];
@@ -705,6 +701,15 @@ function affectedFirst<T extends { name: string; file: string }>(root: string, e
   return [...entries].sort((a, b) => first(a) - first(b));
 }
 
+/** What every run of `curb test` plays with, a real run or `--dry`: the models it names, and `--hermetic`. */
+function runChoice(run: TestArgs): { callerModel?: string; judgeModel?: string; hermetic?: true } {
+  return {
+    ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }),
+    ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
+    ...(run.hermetic ? { hermetic: true as const } : {}),
+  };
+}
+
 /**
  * `curb test --dry`: play every run with no model to ask (the token limit is 0), so each goes as
  * far as the reply store answers it, and list per scenario "stored" or where it would go live
@@ -712,7 +717,7 @@ function affectedFirst<T extends { name: string; file: string }>(root: string, e
  */
 async function dryRun(session: TestSession, host: TestHost, selected: readonly LoadedScenario[], baseline: ReturnType<typeof repliesBaseline>): Promise<number> {
   const { run, out } = session;
-  const choice = { ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }), ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }) };
+  const choice = runChoice(run);
   const jobs = selected.flatMap((entry, index) => ("scenario" in entry ? Array.from({ length: scenarioSettings({ scenario: entry.scenario, name: entry.name, file: entry.file, runs: run.runs }).runs }, (_, at) => ({ index, at })) : []));
   const conversationsOf: SavedConversation[][] = selected.map(() => []);
   await inParallel(

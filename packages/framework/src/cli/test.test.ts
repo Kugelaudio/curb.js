@@ -20,6 +20,7 @@ import { createTestProject } from "./test-project.js";
 import { modelFor, modelLabel, simulationLlm } from "../testing/host.js";
 import { parseTestArgs, testCommand, type ScenarioReport, type TestHost } from "./test.js";
 import { typeCheckProject } from "./typecheck.js";
+import type { ReplyStore, StoredReply } from "../testing/index.js";
 
 const SPOKEN_RULES = "## Spoken-reply rules (test)";
 
@@ -430,6 +431,46 @@ export default scenario({ name: "sends the list", turns: ["Send my list to sam@e
 
     expect((await run([], project({ "src/agent/sends.scenario.ts": plain }), host())).printed).toContain("[tool send_summary ok]");
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("keeps --dry --hermetic hermetic: a stored reply's call of a tool without a fake does not run it", async () => {
+    const SENDS = `import { scenario } from "curb/testing";
+export default scenario({ name: "sends the list", turns: ["Send my list to sam@example.com.", "Thanks."] });
+`;
+    const send = vi.fn(async () => ({ ok: true, message: "Sent." }));
+    const host = (): TestHost => ({
+      mcpSnapshots: true,
+      async createBundle(options) {
+        return tasksBundle(steps([calls(sendSummary("sam@example.com")), tasksSay("Sent it."), tasksSay("Bye.")]), send, options);
+      },
+      simulator: () => unused,
+    });
+    const replies = new Map<string, StoredReply>();
+    const store: ReplyStore = {
+      async get(key) {
+        return replies.get(key) ?? null;
+      },
+      async put(key, reply) {
+        replies.set(key, reply);
+      },
+    };
+    const play = async (args: string[]) => {
+      const out: string[] = [];
+      const code = await testCommand(args, root, { host: host(), stores: [store], out: (text) => void out.push(text), env: {} });
+      return { code, printed: out.join("") };
+    };
+    const root = project({ "src/agent/sends.scenario.ts": SENDS });
+    // A real run keeps the agent's replies, the one that calls send_summary among them.
+    expect((await play([])).printed).toContain("[tool send_summary ok]");
+    expect(send).toHaveBeenCalledOnce();
+
+    const dry = await play(["--dry", "--hermetic"]);
+    expect(dry.printed).toContain("Dry run, no model called");
+    expect(send).toHaveBeenCalledOnce();
+
+    // Without --hermetic the stored reply runs the tool for real, so the flag is what stopped it.
+    await play(["--dry"]);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("passes a hermetic scenario with an MCP tool with the network off, its tools read from mcp.tools.json", async () => {
