@@ -164,11 +164,6 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   runtime.setEndCallRequest(() => {
     hungUp = true;
   });
-  const setupProblems = [
-    ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
-    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
-  ];
-  if (setupProblems.length > 0) throw new Error(`startCall: ${setupProblems.join(" ")}`);
   // A hermetic call stops at the first call of a tool without a fake (the tool does not run), and
   // when a skill it opens shows an MCP server mcp.tools.json lacks: the turn is cut off, and the
   // call ends as an error.
@@ -232,14 +227,18 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
   };
   const stopNotingSkills = runtime.subscribe(noteSkill);
-  // start.info and start.skills can show an inline server mcp.tools.json lacks. The watcher would
-  // only abort a turn not yet taken, so the call is refused here, before the opening plays.
-  const missingAtStart = options.hermetic ? missingMcpSnapshots(runtime) : [];
-  if (missingAtStart.length > 0) {
+  // Checked once start.info is set and start.skills are open, before the opening plays: a started
+  // skill can show a tool whose name comes from the info, or an inline server mcp.tools.json
+  // lacks. The watcher would only abort a turn not yet taken.
+  const setupProblems = [
+    ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
+    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
+  ];
+  if (setupProblems.length > 0) {
     stopNotingTools();
     stopWatchingSnapshots();
     stopNotingSkills();
-    throw new Error(`startCall: ${missingAtStart.join(" ")}`);
+    throw new Error(`startCall: ${setupProblems.join(" ")}`);
   }
   // false: typed text, as a host's `user_text` without a live call. On an agent with `s2s`
   // every turn goes to the back office, whose turns carry no spoken rules.

@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { AgentSession } from "../agent-session.js";
-import { Agent, AgentSiteRuntime, GlobalTools, Instruction, Mcp, Skill, Skills } from "../index.js";
+import { Agent, AgentSiteRuntime, GlobalTools, Instruction, Mcp, Skill, Skills, Tool, useAgentInfo } from "../index.js";
 import { agentAppElement, type AgentRoute } from "../routing.js";
 import { rememberRuntimeSkills } from "../skill-modules.js";
 import { configureMcp, getMcpManager, preloadMcpTools } from "../mcp/manager.js";
@@ -53,6 +53,40 @@ describe("fakes for tools the agent does not have", () => {
     const call = await startCall({ host, fakes: { send_summary: { ok: true } } });
     await call.say("Hi");
     expect(call.record().unusedFakes).toEqual(["send_summary"]);
+  });
+
+  it("count the tools of the skills the call starts in, with start.info set, even a tool named from that info", async () => {
+    project();
+    // The tool's name comes from the call info, so neither a fresh copy of the agent nor its code shows it.
+    const Refunds = () => {
+      const region = useAgentInfo((info) => info["order.region"] as string | undefined) ?? "none";
+      return <Tool name={`refund_${region}`} description="Refund the order." onCall={() => ({ ok: false, message: "real tool ran" })} />;
+    };
+    const routes: AgentRoute[] = [{ path: "/refunds", Component: Refunds, meta: { title: "Refunds", description: "Refunds." } }];
+    const App = () => (
+      <Agent>
+        <Skills>
+          <Skill path="/refunds">Refunds</Skill>
+        </Skills>
+      </Agent>
+    );
+    const host: TestHost = {
+      async createBundle() {
+        const runtime = new AgentSiteRuntime(({ path, loadedPaths }) => agentAppElement(App, { path, loadedPaths, routes }), {
+          skills: routes.map((route) => ({ path: route.path })),
+        });
+        rememberRuntimeSkills(runtime, routes);
+        const llm = steps([calls({ name: "refund_eu", input: {} }), says("Refunded.")]);
+        return { runtime, session: new AgentSession(runtime, llm) };
+      },
+      simulator: () => async () => says(""),
+    };
+
+    const call = await startCall({ host, start: { skills: ["/refunds"], info: { "order.region": "eu" } }, fakes: { refund_eu: { ok: true } } });
+    const turn = await call.say("Refund my order, please.");
+    expect(turn.errors).toEqual([]);
+    expect(turn.toolCalls).toMatchObject([{ name: "refund_eu", ok: true }]);
+    expect(call.record().unusedFakes).toEqual([]);
   });
 });
 
