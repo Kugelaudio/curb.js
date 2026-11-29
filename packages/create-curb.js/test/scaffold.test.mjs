@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
+const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
 const templates = fileURLToPath(new URL("../templates", import.meta.url));
 const template = join(templates, "default");
 const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena" };
@@ -40,7 +41,9 @@ function scaffold(t, flags = []) {
 function run(cwd, args) {
   return spawnSync(
     process.execPath,
-    [bin, ...args, "--skip-install", "--skip-git", "--framework", "file:/unused"],
+    // Unless the test pins one, the framework beside this copy, as a repo checkout pins it:
+    // nothing is installed.
+    [bin, ...args, "--skip-install", "--skip-git", ...(args.includes("--framework") ? [] : ["--framework", `file:${localFramework}`])],
     // No provider keys: the test must not write a developer's real keys to disk.
     { cwd, env: { PATH: process.env.PATH, HOME: cwd }, encoding: "utf8" },
   );
@@ -162,7 +165,7 @@ for (const stdin of ["closed", "tty-less pipe"]) {
     const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const project = join(root, "app");
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", "file:/unused"], {
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", `file:${localFramework}`], {
       cwd: root,
       env: { PATH: process.env.PATH, HOME: root },
       encoding: "utf8",
@@ -491,6 +494,14 @@ test('a published copy starts its project on model "auto", which the curb.js it 
 test("a project pinned to another curb.js version starts on qwen3.8-27b, since that version may refuse auto", (t) => {
   const agent = scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.29.0"], agentOf);
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
+});
+
+test("a project pinned by file: to a curb.js other than the one beside this copy starts on qwen3.8-27b", (t) => {
+  const older = mkdtempSync(join(tmpdir(), "create-curb-js-older-curb-"));
+  t.after(() => rmSync(older, { recursive: true, force: true }));
+  const project = scaffold(t, ["--framework", `file:${older}`]);
+  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
+  assert.doesNotMatch(readFileSync(join(project, "AGENTS.md"), "utf8"), /model: "auto"/);
 });
 
 test("--model auto with another curb.js version is refused, naming the models it can take", () => {

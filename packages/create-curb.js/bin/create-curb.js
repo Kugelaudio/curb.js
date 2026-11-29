@@ -12,6 +12,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -186,9 +187,19 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
 // KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = the one a
 // new project starts on). A new project starts on "auto", the model KugelAudio picks for the
 // account. It is written out, because `kugelaudio.llm()` without a model runs qwen3.8-27b.
-// "auto" is new in this release: a project pinned to another curb.js version (--framework)
-// starts on qwen3.8-27b, as starters did before, since an older version refuses "auto".
-const FRAMEWORK_TAKES_AUTO = frameworkSpec.startsWith("file:") || frameworkSpec === `${CURB_ON_NPM}@${ownVersion}`;
+// "auto" is new in this release: a project pinned to any other curb.js (another version, or a
+// file: path that is not the framework beside this copy) starts on qwen3.8-27b, as starters
+// did before, since an older one refuses "auto".
+const sameDirectory = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false; // a path that does not exist is not the framework beside this copy
+  }
+};
+const FRAMEWORK_TAKES_AUTO =
+  frameworkSpec === `${CURB_ON_NPM}@${ownVersion}` ||
+  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(resolve(frameworkSpec.slice("file:".length)), localFramework));
 const KUGELAUDIO_LLM_MODELS = [...(FRAMEWORK_TAKES_AUTO ? ["auto"] : []), "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";

@@ -6,7 +6,7 @@ interruptions. You edit `src/agent/` and `context/`; components come from `"curb
 providers from `"curb/providers"`. The project starts as Juno, a demo assistant: replace
 her prompt, skills and tools with the user's agent and delete what it does not need.
 
-The agent runs on KugelAudio: its EU-hosted LLM (`kugelaudio.llm({ model: "auto" })`), Kugel Ear and Kugel TTS.
+The agent runs on KugelAudio: its EU-hosted LLM (`kugelaudio.llm()`), Kugel Ear and Kugel TTS.
 Sign in with `npx curb login` in this folder: it opens the browser once to sign in, and
 every curb command here then runs on that login (`--no-open` only prints the link, for a
 machine without a browser). Run it in the background and read its output unpiped: `| tail` or
