@@ -16,7 +16,7 @@ KugelAudio's EU-hosted LLM, part of hosted agents.
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
-| `model` | one of `KUGELAUDIO_LLM_MODELS` | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The model |
+| `model` | one of `KUGELAUDIO_LLM_MODELS` | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The model; `"auto"` sends no model name, so KugelAudio runs the one it picks for the account |
 | `temperature` | `number`, 0 to 2 | the service's default for the model | Lower answers vary less between runs; 0 picks the likeliest word every time |
 | `topP` | `number`, above 0 up to 1 | the service's default | Samples only from the likeliest words whose probabilities add up to `topP` |
 | `seed` | `number`, a safe integer (`Number.isSafeInteger`) | the service's default | A fixed seed makes answers to identical requests more repeatable; it is not a guarantee |
@@ -62,7 +62,7 @@ Kugel Ear 1.
 | Version | Changes |
 |---|---|
 | Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |
-| Unreleased | `kugelaudio.llm()` takes `temperature`, `topP` and `seed` |
+| Unreleased | `kugelaudio.llm()` takes `temperature`, `topP` and `seed`, and `model: "auto"`, which sends no model name so KugelAudio runs the model it picks for the account; a new project starts on `model: "auto"`, and `kugelaudio.llm()` without `model` still runs `qwen3.8-27b` |
 | v1.11.9 | `kugelaudio.llm()` added |
 | v1.4.33 | `kugelaudio.stt()` added |
 | v1.2.6 | `kugelaudio.tts()` introduced |

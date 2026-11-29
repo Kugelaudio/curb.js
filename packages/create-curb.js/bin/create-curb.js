@@ -12,11 +12,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pc from "picocolors";
@@ -40,7 +42,7 @@ Options:
   --stt <provider>     kugelaudio | azure | deepgram | elevenlabs | openai   (default kugelaudio)
   --llm <provider>     kugelaudio | anthropic | openai | openai-compatible   (default kugelaudio)
   --tts <provider>     kugelaudio | cartesia | elevenlabs | openai (default kugelaudio)
-  --model <id>         LLM model id (default qwen3.8-27b on KugelAudio)
+  --model <id>         LLM model id (default auto on KugelAudio: the model KugelAudio picks for the account)
   --stt-model <id>     STT model id (deepgram, elevenlabs, or openai only)
   --tts-model <id>     TTS model id (provider default otherwise)
   --llm-base-url <url> Endpoint for --llm openai-compatible
@@ -144,9 +146,9 @@ if (existsSync(targetDir) && readdirSync(targetDir).length > 0) {
 // else's package. A published copy pins its own version, so the two always match. (npm installs
 // file: directories as symlinks, so a repo-linked project behaves like a workspace member.)
 const CURB_ON_NPM = "npm:curb.js";
+const { version: ownVersion } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
 if (!frameworkSpec) {
-  const { version } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
-  frameworkSpec = repoCheckout ? `file:${localFramework}` : `${CURB_ON_NPM}@${version}`;
+  frameworkSpec = repoCheckout ? `file:${localFramework}` : `${CURB_ON_NPM}@${ownVersion}`;
 } else if (/^\d/.test(frameworkSpec)) {
   frameworkSpec = `${CURB_ON_NPM}@${frameworkSpec}`;
 } else if (/^https?:/i.test(frameworkSpec)) {
@@ -183,8 +185,30 @@ const DEFAULT_TTS_MODEL = {
 };
 const defaultSttModel = (provider) => DEFAULT_STT_MODEL[provider] ?? null;
 const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
-// KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = default).
-const KUGELAUDIO_LLM_MODELS = ["qwen3.8-27b", "mistral-medium-3.5-128b"];
+// KugelAudio's EU-hosted LLMs, the models `kugelaudio.llm({ model })` takes (first = the one a
+// new project starts on). A new project starts on "auto", the model KugelAudio picks for the
+// account. It is written out, because `kugelaudio.llm()` without a model runs qwen3.8-27b.
+// "auto" is new in this release: a project pinned to any other curb.js (another version, or a
+// file: path that is not the framework beside this copy) starts on qwen3.8-27b, as starters
+// did before, since an older one refuses "auto".
+/** The directory npm installs a file: spec from: `~` is the home directory, and a relative path is
+ * read from the project's package.json. */
+function fileSpecPath(spec) {
+  const path = spec.slice("file:".length);
+  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
+  return resolve(targetDir, path);
+}
+const sameDirectory = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false; // a path that does not exist is not the framework beside this copy
+  }
+};
+const FRAMEWORK_TAKES_AUTO =
+  frameworkSpec === `${CURB_ON_NPM}@${ownVersion}` ||
+  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(fileSpecPath(frameworkSpec), localFramework));
+const KUGELAUDIO_LLM_MODELS = [...(FRAMEWORK_TAKES_AUTO ? ["auto"] : []), "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";
 
@@ -259,7 +283,7 @@ function providerSource(a) {
     llm = `openaiCompatible({ baseURL: ${q(a.llmBaseUrl || DEFAULT_LLM_BASE_URL)}, model: ${q(a.agentModel)} })`;
   } else if (a.llm === "kugelaudio") {
     factories.add("kugelaudio");
-    llm = `kugelaudio.llm(${options({ model: changed(a.agentModel, KUGELAUDIO_LLM_MODEL) })})`;
+    llm = `kugelaudio.llm(${options({ model: a.agentModel })})`;
   } else {
     factories.add(a.llm);
     llm = `${a.llm}(${q(a.agentModel)})`;
@@ -292,6 +316,9 @@ function applyCliSelections() {
   }
   if (cli.tts) answers.tts = validate("tts", cli.tts, TTS_PROVIDERS);
   if (cli.model) answers.agentModel = cli.model;
+  if (answers.llm === "kugelaudio" && answers.agentModel === "auto" && !FRAMEWORK_TAKES_AUTO) {
+    fail(`--model auto needs curb.js ${ownVersion}; ${frameworkSpec} does not take it. Choose one of: ${KUGELAUDIO_LLM_MODELS.join(", ")}.`);
+  }
   if (answers.llm === "kugelaudio") validate("model", answers.agentModel, KUGELAUDIO_LLM_MODELS);
   if (cli.llmBaseUrl) answers.llmBaseUrl = cli.llmBaseUrl;
   if (cli.sttModel !== undefined && (answers.stt === "kugelaudio" || answers.stt === "azure")) {
@@ -373,7 +400,7 @@ writeFileSync(readmePath, readFileSync(readmePath, "utf8").replaceAll("{{APP_NAM
 // is replaced whole, so a provider other than the defaults imports its own factory.
 const TEMPLATE_PROVIDER_IMPORT = 'import { kugelaudio } from "curb/providers";';
 const TEMPLATE_AGENT_TAG =
-  '<Agent llm={kugelaudio.llm()} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>';
+  '<Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>';
 const agentPath = join(targetDir, "src/agent/agent.tsx");
 const templateAgent = readFileSync(agentPath, "utf8");
 if (!templateAgent.includes(TEMPLATE_PROVIDER_IMPORT) || !templateAgent.includes(TEMPLATE_AGENT_TAG)) {

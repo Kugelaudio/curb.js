@@ -14,7 +14,7 @@ tree.
 
 | Factory | Options | Key (env) |
 |---|---|---|
-| `kugelaudio.llm(...)` | `model`: `"qwen3.8-27b"` (default) or `"mistral-medium-3.5-128b"`; `temperature`, `topP`, `seed` | `KUGELAUDIO_API_KEY` |
+| `kugelaudio.llm(...)` | `model`: `"qwen3.8-27b"` (default), `"mistral-medium-3.5-128b"` or `"auto"` (no model name is sent: KugelAudio runs the model it picks for the account); `temperature`, `topP`, `seed` | `KUGELAUDIO_API_KEY` |
 | `anthropic(model)` | | `ANTHROPIC_API_KEY` |
 | `openai(model)` | | `OPENAI_API_KEY` |
 | `openaiCompatible({ baseURL, model, ... })` | `reasoningEffort`, `temperature`, `topP`, `body` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`, else none |
