@@ -515,6 +515,126 @@ describe("warm transfer", () => {
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
   });
 
+  it("ends the person's call when the caller hangs up while it rings", async () => {
+    const call = phoneCall();
+    const fake = fakeHost();
+    const { outcome, events } = start(call, fake);
+    await untilJoined(fake);
+    fake.callerLeaves();
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("hung up") });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "caller_left" });
+  });
+
+  it("puts nobody through when the caller hangs up while the closing line plays", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes", say: "Putting them through." }], { sayMs: 1_000 });
+    const { outcome, events } = start(call, fake, REQUEST, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(1_500);
+    fake.says("Yes, sure.");
+    // The closing line plays from 1.5 s to 2.5 s; the caller leaves in the middle of it.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(call.decisions()).toEqual([]);
+    fake.callerLeaves();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("hung up") });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "caller_left" });
+  });
+
+  it("takes the host's word that the person is with the caller", async () => {
+    const call = phoneCall();
+    const fake = fakeHost();
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    await call.result({ transferId: "t-1", outcome: "answered" });
+    await expect(outcome).resolves.toEqual({ outcome: "answered", transferId: "t-1" });
+    expect(call.decisions()).toEqual([]);
+    // Handed off: the agent leaves the consultation and stays quiet on the call.
+    expect(fake.log.slice(-2)).toEqual(["hold stopped", "leave consultation"]);
+    expect(fake.log).not.toContain("resume");
+  });
+
+  it("reads a failed or declined dial as the host reports it", async () => {
+    const failed = phoneCall();
+    const first = fakeHost();
+    const failing = start(failed, first);
+    await untilJoined(first);
+    await failed.result({ transferId: "t-1", outcome: "failed", dialStatus: "CONGESTION" });
+    await expect(failing.outcome).resolves.toEqual({ outcome: "failed", transferId: "t-1", message: "The transfer call failed." });
+    expect(failing.lines.some((line) => line.includes("dial status CONGESTION"))).toBe(true);
+    expect(failing.events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "dial_failed" });
+
+    const declined = phoneCall();
+    const second = fakeHost();
+    const declining = start(declined, second);
+    await untilJoined(second);
+    await declined.result({ transferId: "t-1", outcome: "declined" });
+    await expect(declining.outcome).resolves.toEqual({ outcome: "declined", transferId: "t-1" });
+    expect(failed.decisions()).toEqual([]);
+    expect(declined.decisions()).toEqual([]);
+  });
+
+  it("gives up on a person who never arrives, with no result from the host either", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost();
+    const { outcome, events } = start(call, fake, { ...REQUEST, ringTimeoutSeconds: 10 });
+    // The ring time and the margin a result may take after it.
+    await vi.advanceTimersByTimeAsync(39_990);
+    expect(call.decisions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(outcome).resolves.toEqual({ outcome: "no_answer", transferId: "t-1" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
+    expect(events.at(-1)).toEqual({ kind: "ended", transferId: "t-1", decision: "no_answer", reason: "dial_no_answer" });
+  });
+
+  it("returns to the caller when the host reports the person gone after their yes", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes" }]);
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Yes.");
+    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    await call.result({ transferId: "t-1", outcome: "no_answer" });
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("did not put them through") });
+    expect(fake.log.at(-1)).toBe("resume");
+  });
+
+  it("hangs up on a mailbox without a word", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "voicemail", say: "Never said." }]);
+    const { outcome, events } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("You have reached the mailbox of the sales team. Leave a message after the tone.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "no_answer", reason: "voicemail" });
+    expect(fake.log).not.toContain("say Never said.");
+  });
+
+  it("reads a person who hangs up during the consultation as declined", async () => {
+    const call = phoneCall();
+    const fake = fakeHost();
+    const { outcome, events } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.target({ type: "left" });
+    await expect(outcome).resolves.toEqual({ outcome: "declined", transferId: "t-1" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "decline", reason: "target_left" });
+  });
+
   it("fails when the agent cannot join the consultation room, and when the model fails", async () => {
     const call = phoneCall();
     const failing = start(call, fakeHost([], { join: "fail" }));
