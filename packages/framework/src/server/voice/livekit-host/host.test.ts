@@ -1,55 +1,5 @@
-import { EventEmitter } from "node:events";
-import { voice } from "@livekit/agents";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { waitForCurrentReply, watchFirstAgentAudio, type PlayingReply } from "./host.js";
-
-/**
- * The moment a caller first hears the agent.
- *
- * LiveKit moves the agent to `speaking` when the audio output reports its first frame
- * captured for playout, which is the first agent frame published into the room. That is
- * the number the warm-runner latency budget is measured against, so it is reported once
- * per call and never again: a second report would move the measurement to a later reply.
- */
-
-const STATE = voice.AgentSessionEventTypes.AgentStateChanged;
-
-describe("watchFirstAgentAudio", () => {
-  it("reports the first agent audio once, on the monotonic clock", () => {
-    const session = new EventEmitter();
-    const seen: number[] = [];
-    let clock = 100;
-    watchFirstAgentAudio(session, (at) => seen.push(at), () => clock);
-
-    session.emit(STATE, { type: "agent_state_changed", oldState: "initializing", newState: "listening" });
-    expect(seen).toEqual([]);
-
-    clock = 250;
-    session.emit(STATE, { type: "agent_state_changed", oldState: "thinking", newState: "speaking" });
-    clock = 900;
-    session.emit(STATE, { type: "agent_state_changed", oldState: "speaking", newState: "listening" });
-    session.emit(STATE, { type: "agent_state_changed", oldState: "thinking", newState: "speaking" });
-
-    expect(seen).toEqual([250]);
-    // Unsubscribed after it fired, so a long call does not keep a dead listener per reply.
-    expect(session.listenerCount(STATE)).toBe(0);
-  });
-
-  it("never lets a failing observer reach the call", () => {
-    const session = new EventEmitter();
-    watchFirstAgentAudio(
-      session,
-      () => {
-        throw new Error("the journal is gone");
-      },
-      () => 1,
-    );
-    // Telemetry about the call must not end the call.
-    expect(() =>
-      session.emit(STATE, { type: "agent_state_changed", oldState: "thinking", newState: "speaking" }),
-    ).not.toThrow();
-  });
-});
+import { waitForCurrentReply, type PlayingReply } from "./host.js";
 
 /**
  * A host's stop with a grace: the agent finishes the reply it is speaking, then leaves.

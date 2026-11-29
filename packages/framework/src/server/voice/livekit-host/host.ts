@@ -70,6 +70,7 @@ import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
+import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
 import {
   TRANSFER_ENDED_PROMPT,
   callerSide,
@@ -132,7 +133,8 @@ export type LivekitVoiceStartOptions = VoiceSessionStartOptions & {
   /** STT/TTS already built for THIS call, connecting while the room was. If the
    * conversation's settings differ by the time the session starts, the call swaps at once. */
   providers?: VoiceProviders;
-  /** Called once, on the monotonic clock, when the first agent audio frame is published. */
+  /** Called once, on the monotonic clock, when the first agent audio frame is published
+   * (`first-audio.ts`, which also writes `curb.agent_audio_started` to the call's record). */
   onFirstAudio?: (monotonicMs: number) => void;
 };
 
@@ -143,48 +145,6 @@ export function loadSileroVad(): Promise<VAD> {
     minSilenceDuration: 0.2,
     activationThreshold: 0.55,
   });
-}
-
-/** The subset of `voice.AgentSession` the first-audio watch needs, so it is testable. */
-type AgentStateSource = {
-  on(
-    event: typeof voice.AgentSessionEventTypes.AgentStateChanged,
-    listener: (event: { newState: string }) => void,
-  ): unknown;
-  off(
-    event: typeof voice.AgentSessionEventTypes.AgentStateChanged,
-    listener: (event: { newState: string }) => void,
-  ): unknown;
-};
-
-/**
- * Call `onFirstAudio` once, when the agent first reaches `speaking`.
- *
- * LiveKit sets `speaking` when the audio output reports its first frame captured for
- * playout, i.e. the first agent frame published into the room. That is the moment a
- * caller can first hear the agent, and the end of the warm-runner latency budget.
- */
-export function watchFirstAgentAudio(
-  session: AgentStateSource,
-  onFirstAudio: (monotonicMs: number) => void,
-  now: () => number = () => performance.now(),
-): void {
-  const event = voice.AgentSessionEventTypes.AgentStateChanged;
-  const listener = (change: { newState: string }) => {
-    if (change.newState !== "speaking") return;
-    session.off(event, listener);
-    try {
-      onFirstAudio(now());
-    } catch (error) {
-      // KEEP-JUSTIFIED: latency telemetry must not terminate a person's call. The failure
-      // is loud in the runner log, and the record is simply absent rather than invented.
-      logError(
-        "voice",
-        `could not report first agent audio: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  };
-  session.on(event, listener);
 }
 
 /** The reply being spoken, as a graceful close sees it. LiveKit's `SpeechHandle` fits. */
@@ -472,7 +432,13 @@ async function startCascadedCall(
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
     if (event.newState === "speaking") silence.cancel();
   });
-  if (options.onFirstAudio) watchFirstAgentAudio(session, options.onFirstAudio);
+  // The opening line's reply, so the first-audio record can say whether the greeting was heard.
+  let openingReply: StartedReply | null = null;
+  watchFirstAgentAudio(session, {
+    reporter: options.reporter,
+    onFirstAudio: options.onFirstAudio,
+    isOpening: (reply) => reply === openingReply,
+  });
 
   // The caller's info, then the greeting or the fixed first line. The agent may be in the room
   // before its caller (`curb dev`, a hosted runner) or after (a dispatched worker), so both wait
@@ -495,12 +461,12 @@ async function startCascadedCall(
       }
     },
     openConversation: () => bundle.session.open(),
-    generateReply: (reply) => agentSession.generateReply(reply),
+    generateReply: (reply) => (openingReply = agentSession.generateReply(reply)),
     // The fixed line never reaches llmNode, which reports the model's turns: it is reported here.
     // Its audio clip and a cut-off reconcile like any reply's (ConversationItemAdded below).
     say: (text, sayOptions) => {
       options.reporter?.turn({ speaker: "agent", text, final: true });
-      return agentSession.say(text, sayOptions);
+      return (openingReply = agentSession.say(text, sayOptions));
     },
   });
   // Runs inside the call's room events (rtc-node's, on LiveKit), where a throw would escape

@@ -14,6 +14,7 @@ import type { AgentSiteRuntime } from "../../../runtime.js";
 import { fallbackReplies } from "../../../llm/localized.js";
 import { logError, logInfo } from "../../log.js";
 import { createCallOpening, runOpeningStep, type GreetingReply } from "../livekit-host/call-opening.js";
+import { watchFirstAgentAudio, type StartedReply } from "../livekit-host/first-audio.js";
 import { createCallerWatchdog, EMPTY_ROOM_GRACE_MS } from "../livekit-host/caller-watchdog.js";
 import { ConversationClips } from "../livekit-host/clip-store.js";
 import type { VoiceAgentStartOptions } from "../livekit-host/host.js";
@@ -103,6 +104,13 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, () => silence.cancel());
   session.on(voice.AgentSessionEventTypes.AgentStateChanged, ({ newState }) => {
     if (newState === "speaking") silence.cancel();
+  });
+  // The opening line's reply, so the first-audio record can say whether the greeting was heard.
+  let openingReply: StartedReply | null = null;
+  watchFirstAgentAudio(session, {
+    reporter: options.reporter,
+    onFirstAudio: options.onFirstAudio,
+    isOpening: (reply) => reply === openingReply,
   });
 
   /** The model was asked to say the agent's fixed first line, which the conversation and the record
@@ -223,13 +231,13 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     },
     openConversation: () => bundle.session.open(),
     generateReply: () => {
-      session.generateReply({ instructions: OPEN_NOW });
+      openingReply = session.generateReply({ instructions: OPEN_NOW });
       return MODEL_SPEAKS;
     },
     say: (line) => {
       record.agentSaid(line);
       openingAsked = true;
-      session.generateReply({ instructions: openWith(line) });
+      openingReply = session.generateReply({ instructions: openWith(line) });
       return MODEL_SPEAKS;
     },
   });
