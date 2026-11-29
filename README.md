@@ -5,8 +5,8 @@
       <img alt="Curb" src=".github/assets/logo-on-light.svg" width="220">
     </picture>
   </h1>
-  <p><strong>Voice agents your coding agent can build and improve.</strong></p>
-  <p>Describe the agent you want. Your coding agent builds it, talks to it, and improves it. Run it on your own servers, or let KugelAudio host it.</p>
+  <p><strong>Voice agents, ready for production.</strong></p>
+  <p>Knowledge and behavior orchestration for voice agents.</p>
   <p><sub>
     <a href="#quickstart">Quickstart</a> ·
     <a href="#hosting">Hosting</a> ·

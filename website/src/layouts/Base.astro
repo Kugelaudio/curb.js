@@ -1,5 +1,5 @@
 ---
-import '@fontsource-variable/geist/wght.css'
+import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/geist-mono/wght.css'
 import '../styles/site.css'
 import Header from '../components/Header.astro'
@@ -24,17 +24,22 @@ const image = new URL(OG_IMAGE_PATH, Astro.site)
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <!-- GitHub Pages sends no custom headers, so frame-ancestors, which a meta tag cannot carry, is lost. -->
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
-    />
+    <!-- GitHub Pages sends no custom headers, so frame-ancestors, which a meta tag cannot carry, is lost.
+         Built pages only: the dev server injects its styles inline, which this policy refuses. -->
+    {import.meta.env.PROD && (
+      <meta
+        http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+      />
+    )}
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <meta name="keywords" content={keywords(pageKeywords)} />
     {noindex && <meta name="robots" content="noindex" />}
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)" />
+    <script is:inline src="/theme.js"></script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />

@@ -1,77 +1,60 @@
 ---
-import { Code } from 'astro:components'
-import { getEntry } from 'astro:content'
 import Base from '../layouts/Base.astro'
-import Copy from '../components/Copy.astro'
-import RequestStory from '../components/RequestStory.astro'
+import Arrow from '../components/Arrow.astro'
 import Deploy from '../components/diagrams/Deploy.astro'
-import Gate from '../components/diagrams/Gate.astro'
-import Pipeline from '../components/diagrams/Pipeline.astro'
-import Skills from '../components/diagrams/Skills.astro'
-import { agentPrompt, CREATE_COMMAND } from '../agent-prompt'
-import { codeClasses, curbCodeTheme } from '../code-theme'
-import { codeBlock, plainSkill, requestBlock, stateSteps } from '../requests'
-import { SITE_DESCRIPTION, SITE_HEADLINE, SITE_LEDE_HTML, SITE_TITLE, homeStructuredData } from '../seo'
+import Scene from '../components/Scene.astro'
+import { agentPrompt } from '../agent-prompt'
+import { SITE_DESCRIPTION, SITE_HEADLINE, SITE_TITLE, homeStructuredData } from '../seo'
 
-const page = await getEntry('guide', 'what-the-model-receives')
-if (!page?.body) throw new Error('The agent guide has no what-the-model-receives.md')
-const skill = plainSkill(codeBlock(page.body, 'src/agent/report-claim/skill.tsx, with a switch'))
-const callSteps = stateSteps(requestBlock(page.body, 'states'))
+// The hero sets the headline in two lines, broken at its comma.
+const headlineLines = SITE_HEADLINE.replace(', ', ',\n').split('\n')
+if (headlineLines.length !== 2) throw new Error('The headline no longer has the comma the hero breaks it at')
 
-const curbTest = `$ npx curb test
-
---- opens a claim for a burst pipe
-caller: A pipe burst at home last night
-agent:  Your claim is open.
-  pass  called open_claim
-
---- asks what happened before opening a claim
-caller: I need to report some damage
-agent:  What happened, and when?
-  pass  did not call open_claim
-
---- answers a question without opening a claim
-caller: Is water damage covered?
-agent:  Water damage is covered.
-  pass  did not call open_claim
-
-3 of 3 scenario(s) passed in 0.6s.`
-
-const stack = [
-  { slot: 'LLM', names: ['KugelAudio', 'Anthropic', 'OpenAI', 'Any OpenAI-compatible endpoint'] },
-  { slot: 'Speech to text', names: ['KugelAudio', 'OpenAI', 'Azure', 'Deepgram', 'ElevenLabs'] },
-  { slot: 'Text to speech', names: ['KugelAudio', 'OpenAI', 'ElevenLabs', 'Cartesia'] },
-  { slot: 'Tools', names: ['Your APIs', 'Any MCP server'] },
+const rows = [
+  {
+    id: 'coding-agent',
+    title: 'Coding agent first',
+    kind: 'Built to be written by one',
+    text: 'Your coding agent writes the agent, solves what Curb flags, and calls it by itself.',
+    href: '/docs/installation/',
+    link: 'Get started',
+  },
+  {
+    id: 'local',
+    title: 'Develop locally',
+    kind: 'On your own machine',
+    text: 'Run your agent on your own machine and call it right from your browser.',
+    href: '/docs/installation/',
+    link: 'Get started',
+  },
+  {
+    id: 'testing',
+    title: 'Automated testing',
+    kind: 'After every change',
+    text: 'Simulated callers and saved calls play after every change, so you know it got better.',
+    href: '/docs/installation/',
+    link: 'Get started',
+  },
 ]
 
-const examples = [
-  { href: '/docs/human-handoff/', title: 'Human handoff', text: 'Put the caller through to a person, with a callback when nobody answers.' },
-  { href: '/docs/complex-handoffs/', title: 'Complex handoffs', text: 'Hand over by code, to a skill with its own voice, or to a person with a note.' },
-  { href: '/docs/voice-sessions/#change-how-a-call-runs', title: 'Changing the orchestration', text: 'Who speaks first, the order of a conversation, what needs a yes.' },
-  { href: '/docs/mid-call-changes/', title: 'Changing the pipeline', text: 'Switch language, voice or model during a call.' },
-]
-
-const features = [
-  { href: '/docs/confirmations/', title: 'Confirmations', text: 'The agent asks first, and only the caller’s yes runs the tool.' },
-  { href: '/docs/procedures/', title: 'Step-by-step procedures', text: 'The model gets one step at a time, and the last tool appears only at the end.' },
-  { href: '/docs/human-handoff/', title: 'Human handoff', text: 'Transfer to a person, with a fallback when nobody answers.' },
-  { href: '/docs/mid-call-changes/', title: 'Mid-call changes', text: 'Switch voice, language or model during a call.' },
-  { href: '/docs/testing/', title: 'Conversation tests', text: 'Keep a whole call as a test and run it from the terminal.' },
-  { href: '/docs/hosting/', title: 'Self-hosting', text: 'Run your project on your own servers, with your own LiveKit.' },
-]
+const ACCESS_EMAIL = 'hello@elbic.com'
+const ACCESS_MAILTO = `mailto:${ACCESS_EMAIL}?subject=Hosting%20on%20elbic`
 
 const foundation = [
-  { href: 'https://react.dev', title: 'React', text: 'A real React renderer. Components, state and hooks work as you know them, with context as the target.' },
-  { href: 'https://docs.livekit.io/agents/', title: 'LiveKit Agents', text: 'Rooms, audio and the voice session underneath every call.' },
-  { href: 'https://zod.dev', title: 'TypeScript and Zod', text: 'Typed tools, with inputs validated before your code runs.' },
+  {
+    title: 'React',
+    kind: 'Describes the agent',
+    text: 'Knowledge and behavior are React components, with state and hooks.',
+  },
+  {
+    title: 'LiveKit',
+    kind: 'Carries the call',
+    text: 'Audio, turn-taking and interruptions run on LiveKit Agents.',
+  },
 ]
 
-const steps = [
-  { id: 'create', title: 'Create', command: 'npm create curb.js .', text: 'In an empty folder. Keep the defaults and the agent runs on KugelAudio with one sign-in.' },
-  { id: 'login', title: 'Sign in', command: 'npx curb login', text: 'Opens your browser once. There is no key to copy.' },
-  { id: 'dev', title: 'Talk to it', command: 'npm run dev', text: 'Type to your agent, or start a call, and watch what the model has.' },
-  { id: 'test', title: 'Test it', command: 'npx curb test', text: 'Runs whole conversations from the terminal, with no microphone.' },
-]
+const wave = '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"></path>'
+const check = '<path d="m4 8.5 2.5 2.5L12 5.5"></path>'
 ---
 
 <Base
@@ -81,141 +64,126 @@ const steps = [
   pageKeywords={['Curb', 'Curb framework', 'React framework for voice agents']}
   structuredData={homeStructuredData(Astro.site!, SITE_DESCRIPTION)}
 >
-  <main id="main">
-    <section class="hero">
-      <h1>{SITE_HEADLINE}</h1>
-      <p class="lede" set:html={SITE_LEDE_HTML} />
-      <div class="hero-actions">
-        <Copy command={CREATE_COMMAND} />
-        <button type="button" class="copy copy-prompt" data-copy={agentPrompt(Astro.site!)} hidden>Copy prompt for coding agents</button>
+  <main id="main" class="home">
+    <section class="intro" aria-labelledby="hero-title">
+      <h1 id="hero-title">{headlineLines[0]}<br />{headlineLines[1]}</h1>
+      <p class="lede">{SITE_DESCRIPTION}</p>
+      <div class="intro-actions">
+        <a class="button button-arrow" href="/docs/installation/">Start building<Arrow /></a>
+        <button type="button" class="button button-quiet copy-prompt" data-copy={agentPrompt(Astro.site!)} hidden>Copy prompt for coding agents</button>
       </div>
     </section>
 
-    <figure class="shot">
-      <div class="shot-stage">
-        <div class="shot-window">
-          <div class="shot-bar" aria-hidden="true"><span></span><span></span><span></span><p>localhost:4000</p></div>
-          <img
-            src="/preview.webp"
-            width="2640"
-            height="1600"
-            fetchpriority="high"
-            alt="The Curb preview: a caller reports a burst pipe to an insurance agent, which opens the Report a claim skill, checks the policy and opens the claim, and on the right the context panel lists the skill in use and its tools."
-          />
-        </div>
-      </div>
-    </figure>
+    <Scene />
 
-    <section class="block">
-      <h2>Dynamic prompting</h2>
-      <p class="block-lede">Your prompt is React, so it follows your state. At every moment of the call, the model gets only the instruction and tools that fit.</p>
-      <RequestStory skill={skill} steps={callSteps} />
-    </section>
-
-    <section class="block">
-      <h2>Everything you need to build a voice agent</h2>
-      <div class="diagrams">
-        <a href="/docs/state/">
-          <Gate />
-          <h3>Conditional tools <span aria-hidden="true">→</span></h3>
-          <p>A tool your code does not render is not in the request, so the model cannot call it.</p>
-        </a>
-        <a href="/docs/skill-lifecycle/">
-          <Skills />
-          <h3>Skills <span aria-hidden="true">→</span></h3>
-          <p>Each job gets its own instructions and tools, and the model opens it when the call needs it.</p>
-        </a>
-        <a href="/docs/voice-sessions/">
-          <Pipeline />
-          <h3>Voice pipeline included <span aria-hidden="true">→</span></h3>
-          <p>Speech to text, text to speech, turn-taking and interruptions are built in.</p>
-        </a>
-      </div>
-      <div class="links">
-        {features.map((feature) => (
-          <a href={feature.href}>
-            <h3>{feature.title} <span aria-hidden="true">→</span></h3>
-            <p>{feature.text}</p>
-          </a>
+    <section class="steps" aria-labelledby="steps-title">
+      <header class="section-head">
+        <h2 id="steps-title">Build voice agents quickly.</h2>
+        <p>Curb handles the hard parts, so you get to a working agent fast.</p>
+      </header>
+      <div class="rows">
+        {rows.map((row, index) => (
+          <article class="row" data-flip={index % 2 === 1 ? '' : undefined} id={row.id}>
+            <div class="row-copy">
+              <h3>{row.title}</h3>
+              <p class="row-kind">{row.kind}</p>
+              <p class="row-text">{row.text}</p>
+              <a class="button button-arrow" href={row.href}>{row.link}<Arrow /></a>
+            </div>
+            <div class:list={['stage', 'row-stage', index === 0 ? 'ground-b' : index === 1 ? 'ground-c' : 'ground-d']}>
+              {row.id === 'coding-agent' && (
+                <div class="float-card float-wide">
+                  <span class="float-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10h-9l-4.5 3.5v-3.5h-1.5z"></path></svg>To your coding agent</span>
+                  <p>Build a receptionist for a dental practice. It books, moves and cancels appointments.</p>
+                  <ul class="float-checks float-divided">
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Agent written</li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>2 problems found and solved</li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Called it, ready for you</li>
+                  </ul>
+                </div>
+              )}
+              {row.id === 'local' && (
+                <div class="float-card float-wide">
+                  <span class="float-label"><span class="live-dot"></span>localhost:4000</span>
+                  <ul class="float-checks">
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Runs on your machine</li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Call it in your browser</li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>See what the model has</li>
+                  </ul>
+                </div>
+              )}
+              {row.id === 'testing' && (
+                <div class="float-card float-wide">
+                  <span class="float-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3.5L7 20z"></path></svg>Saved calls, played again<span class="scene-tag float-better">Better</span></span>
+                  <ul class="float-checks">
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Moves an appointment<span>5 of 5</span></li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Checks the date of birth first<span>5 of 5</span></li>
+                    <li><svg viewBox="0 0 16 16" aria-hidden="true" set:html={check}></svg>Transfers to a person<span>5 of 5</span></li>
+                  </ul>
+                </div>
+              )}
+            </div>
+          </article>
         ))}
       </div>
     </section>
 
-    <section class="block loop">
-      <div>
-        <h2>Automated testing</h2>
-        <p class="block-lede">
-          Write a call down once and run it after every change, with no microphone. When a real call goes wrong, your coding agent
-          finds the cause, fixes it and keeps the call as a test.
-        </p>
-        <p class="note"><a href="/docs/testing/">How testing works</a></p>
+    <section class="panel-wrap" aria-labelledby="live-title">
+      <div class="panel" data-theme="ink">
+        <div class="panel-grid">
+          <div class="panel-copy">
+            <p class="panel-kind">Hosting</p>
+            <h2 id="live-title">Push, and it’s live.</h2>
+            <p class="panel-lede">Attach a phone number and host your agent on elbic (formerly KugelAudio). Push to update it. Or host it yourself.</p>
+            <p class="hosting-actions">
+              <a class="button button-arrow" href={ACCESS_MAILTO} data-access-open>Ask for access<Arrow /></a>
+              <a href="/docs/hosting/">Self-hosting guide</a>
+            </p>
+          </div>
+          <div class="panel-stage"><Deploy /></div>
+        </div>
+        <p class="panel-note"><strong>Switched on for your organization on request.</strong> Hosted deploys accept a project that installs Curb from npm.</p>
       </div>
-      <figure data-playback>
-        <Code code={curbTest} lang="text" theme={curbCodeTheme} transformers={[codeClasses]} />
-        <figcaption>A shortened <code>curb test</code> run on the quickstart agent, with a test model standing in for the LLM.</figcaption>
-      </figure>
     </section>
 
-    <section class="block">
-      <h2>Built on a foundation you know</h2>
-      <div class="foundation">
+    <section class="stack" aria-labelledby="stack-title">
+      <header class="section-head">
+        <h2 id="stack-title">Built on mature frameworks.</h2>
+        <p>Curb builds on React and LiveKit, so the parts underneath are already proven in production.</p>
+      </header>
+      <div class="built-on">
         {foundation.map((item) => (
-          <a href={item.href}>
-            <h3>{item.title} <span aria-hidden="true">→</span></h3>
-            <p>{item.text}</p>
-          </a>
+          <article>
+            <h3>{item.title}</h3>
+            <p class="row-kind">{item.kind}</p>
+            <p class="built-on-text">{item.text}</p>
+          </article>
         ))}
       </div>
     </section>
 
-    <section class="block">
-      <h2>Works with your stack</h2>
-      <p class="block-lede">Every part of the pipeline is a prop. Run it all on KugelAudio with one <span class="nowrap">sign-in</span>, or swap one part at a time.</p>
-      <dl class="stack-table">
-        {stack.map((row) => (
-          <div>
-            <dt>{row.slot}</dt>
-            <dd>{row.names.map((name) => <span>{name}</span>)}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-
-    <section class="block">
-      <h2>Push, and it’s live</h2>
-      <p class="block-lede">Connect a GitHub repository to KugelAudio, and every push that passes its checks goes live. Or run Curb on your own servers.</p>
-      <Deploy />
-      <div class="hosting">
-        <p class="note"><strong>Switched on for your organization on request.</strong> Hosted deploys accept a project that installs Curb from npm.</p>
-        <p class="hosting-actions">
-          <a class="button button-quiet" href="mailto:hello@kugelaudio.com?subject=Hosting%20on%20KugelAudio">Ask for access</a>
-          <a href="/docs/hosting/">Self-hosting guide</a>
-        </p>
-      </div>
-    </section>
-
-    <section class="block start">
-      <div class="start-copy" data-tabs>
-        <h2>Get started in seconds</h2>
-        <div class="tabs" role="tablist" aria-label="Getting started" hidden>
-          {steps.map((step) => <button type="button" role="tab" id={`tab-${step.id}`} aria-controls={`step-${step.id}`}>{step.title}</button>)}
+    <section class="close-wrap" aria-labelledby="close-title">
+      <div class="close-card ground-a">
+        <h2 id="close-title">Start building.</h2>
+        <p>Describe the agent you want, and let your coding agent build it.</p>
+        <div class="close-actions">
+          <a class="button button-arrow" href="/docs/installation/">Start building<Arrow /></a>
+          <a class="button button-quiet" href="/docs/examples/">See examples</a>
         </div>
-        {steps.map((step) => (
-          <div role="tabpanel" id={`step-${step.id}`} aria-labelledby={`tab-${step.id}`} class="start-panel">
-            <Copy command={step.command} />
-            <p>{step.text}</p>
-          </div>
-        ))}
-        <p class="start-next"><a class="button" href="/docs/installation/">Start building</a></p>
-      </div>
-      <div class="start-examples">
-        {examples.map((example) => (
-          <a href={example.href}>
-            <h3>{example.title}</h3>
-            <p>{example.text}</p>
-          </a>
-        ))}
       </div>
     </section>
   </main>
+
+  <dialog class="access" data-access aria-labelledby="access-title">
+    <button type="button" class="access-close" data-access-close aria-label="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg>
+    </button>
+    <h2 id="access-title">Ask for access</h2>
+    <p>Write to us, and we switch hosting on for your organization.</p>
+    <div class="access-email">
+      <span class="access-address">{ACCESS_EMAIL}</span>
+      <button type="button" class="copy" data-copy={ACCESS_EMAIL} hidden>Copy</button>
+    </div>
+    <a class="button button-arrow" href={ACCESS_MAILTO}>Open your mail app<Arrow /></a>
+  </dialog>
 </Base>

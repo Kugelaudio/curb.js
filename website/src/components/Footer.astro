@@ -1,16 +1,59 @@
 ---
+import Arrow from './Arrow.astro'
 import Logo from './Logo.astro'
+import { SITE_HEADLINE } from '../seo'
+
+const columns = [
+  {
+    title: 'Docs',
+    links: [
+      { href: '/docs/', label: 'Overview' },
+      { href: '/docs/examples/', label: 'Examples' },
+      { href: '/docs/api-reference/', label: 'API reference' },
+    ],
+  },
+  {
+    title: 'Guides',
+    links: [
+      { href: '/docs/installation/', label: 'Get started' },
+      { href: '/docs/coding-agents/', label: 'Coding agents' },
+      { href: '/docs/testing/', label: 'Testing' },
+      { href: '/docs/hosting/', label: 'Hosting' },
+    ],
+  },
+  {
+    title: 'Project',
+    links: [
+      { href: 'https://github.com/Kugelaudio/curb.js', label: 'GitHub' },
+      { href: 'https://elbic.com', label: 'elbic', note: '(formerly KugelAudio)' },
+      { label: 'hello@elbic.com' },
+    ],
+  },
+]
 ---
 
-<footer class="site-footer">
+<footer class="site-footer" data-theme="ink">
   <div class="site-footer-inner">
-    <a class="footer-logo" href="/" aria-label="Curb home"><Logo /></a>
-    <p class="footer-status">
-      <strong>Curb is in pre-release.</strong> APIs may still move. Hosted agents on KugelAudio are switched on on request.
-    </p>
-    <nav aria-label="Footer">
-      <a href="/docs/">Docs</a>
-      <a href="https://kugelaudio.com">KugelAudio</a>
-    </nav>
+    <div class="footer-top">
+      <div class="footer-brand">
+        <a class="footer-logo" href="/" aria-label="Curb home"><Logo /><span>Curb</span></a>
+        <p class="footer-tagline">{SITE_HEADLINE}</p>
+        <a class="button button-arrow" href="/docs/installation/">Start building<Arrow /></a>
+      </div>
+      <nav class="footer-cols" aria-label="Footer">
+        {columns.map((column) => (
+          <div>
+            <p>{column.title}</p>
+            {column.links.map((link) =>
+              'href' in link ? (
+                <a href={link.href}>{link.label}{'note' in link && <span class="footer-note"> {link.note}</span>}</a>
+              ) : (
+                <span class="footer-address">{link.label}</span>
+              ),
+            )}
+          </div>
+        ))}
+      </nav>
+    </div>
   </div>
 </footer>
