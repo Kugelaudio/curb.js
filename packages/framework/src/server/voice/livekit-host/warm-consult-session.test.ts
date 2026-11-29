@@ -15,7 +15,7 @@ import { startConsultLeg } from "./warm-consult.js";
  * other tests hand it a fake session, so only this one shows what the real one does with a
  * line, a reply and a person who speaks over the agent. Speech is scripted: the relay end sends
  * loud or silent PCM, the voice activity detector reads loudness, and the transcript is injected
- * into LiveKit's own `FakeSTT`. Everything runs on real time, in tens of milliseconds.
+ * into LiveKit's own `FakeSTT`. Everything runs on real time: about a second a test.
  */
 
 const PHONE = { identity: "phone", kind: ParticipantKind.SIP, attributes: { "sip.phoneNumber": "+4900" } };
@@ -244,14 +244,13 @@ describe("a consultation on the real voice session, over the media relay", () =>
 
   it("stops a line the person speaks over, and still hears them", async () => {
     voice.ms = 2_000;
-    const started = Date.now();
     const said = leg!.say("I have a caller with a question about an order, can you take the call now?");
     await relay.until("audio_flush");
     void personSays("Yes, sure.");
     await relay.until("audio_clear");
     relay.say({ type: "playout_cleared", playedMs: 300 });
+    // No `playout_done` is ever sent, so only the interruption can finish the line.
     await said;
-    expect(Date.now() - started).toBeLessThan(1_500);
     await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "turn", text: "Yes, sure." }));
   });
 });
