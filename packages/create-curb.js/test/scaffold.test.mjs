@@ -504,6 +504,26 @@ test("a project pinned by file: to a curb.js other than the one beside this copy
   assert.doesNotMatch(readFileSync(join(project, "AGENTS.md"), "utf8"), /model: "auto"/);
 });
 
+test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "create-curb-js-relative-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const model = (cwd, project, spec) => {
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+      cwd,
+      env: { PATH: process.env.PATH, HOME: root },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
+  };
+  // From the framework's parent directory "file:framework" is the framework beside this copy;
+  // from the new project it is a path that holds no curb.js.
+  const parent = dirname(localFramework);
+  assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
+  const project = join(root, "near");
+  assert.equal(model(root, project, `file:${relative(project, localFramework)}`), "auto");
+});
+
 test("--model auto with another curb.js version is refused, naming the models it can take", () => {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-auto-"));
   try {

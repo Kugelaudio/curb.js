@@ -199,7 +199,8 @@ const sameDirectory = (a, b) => {
 };
 const FRAMEWORK_TAKES_AUTO =
   frameworkSpec === `${CURB_ON_NPM}@${ownVersion}` ||
-  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(resolve(frameworkSpec.slice("file:".length)), localFramework));
+  // npm installs a relative file: spec from the project's package.json, so it is read from there.
+  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(resolve(targetDir, frameworkSpec.slice("file:".length)), localFramework));
 const KUGELAUDIO_LLM_MODELS = [...(FRAMEWORK_TAKES_AUTO ? ["auto"] : []), "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";
