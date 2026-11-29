@@ -9,6 +9,7 @@ import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
+import { runtimeSkills, skillPathsOfComponent, type RuntimeSkills } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
@@ -16,12 +17,14 @@ import type { ConversationRecord, EndState, RecordedTool } from "./record.js";
 import {
   fakedToolProblem,
   fakesByName,
+  skillPathOf,
+  startProblems as startShapeProblems,
   toolResultProblem,
   type ScenarioCallOptions,
-  type ScenarioSkill,
   type ScenarioConfirmation,
   type ScenarioFake,
   type ScenarioFakes,
+  type ScenarioSkill,
   type ScenarioToolCall,
   type ScenarioTurn,
   type ScenarioTurnError,
@@ -118,14 +121,19 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   } catch (error) {
     throw new Error(`startCall: ${(error as Error).message}`);
   }
-  const notYet = (["start", "spoken", "hermetic", "now"] as const).filter((option) => options[option] !== undefined);
+  const notYet = (["hermetic", "now"] as const).filter((option) => options[option] !== undefined);
   if (notYet.length > 0) throw new Error(`startCall: ${notYet.join(", ")} is not implemented yet in this version of curb.`);
   const fakeProblems = Object.entries(fakesGiven ?? {}).flatMap(([tool, fake]) => {
     const problem = fakedToolProblem(tool) ?? (typeof fake === "function" ? undefined : toolResultProblem(fake));
     return problem ? [`fakes.${tool}: ${problem}.`] : [];
   });
   const clientProblems = Object.entries(options.client ?? {}).flatMap(([key, value]) => clientInfoProblem(key, value) ?? []);
-  if (fakeProblems.length + clientProblems.length > 0) throw new Error(`startCall: ${[...fakeProblems, ...clientProblems].join(" ")}`);
+  const startProblems = [
+    ...(options.start === undefined ? [] : startShapeProblems(options.start)),
+    ...(options.spoken === undefined || typeof options.spoken === "boolean" ? [] : [`spoken must be true or false; got ${JSON.stringify(options.spoken)}.`]),
+  ];
+  const problems = [...fakeProblems, ...clientProblems, ...startProblems];
+  if (problems.length > 0) throw new Error(`startCall: ${problems.join(" ")}`);
 
   const host = options.host ?? projectHost();
   const bundle = await takeBundle(host);
@@ -169,8 +177,21 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   });
   if (variantProblems.length > 0) throw new Error(`startCall: ${variantProblems.join(" ")}`);
   const experiments = { ...assignExperiments(declared, `call:${randomUUID()}`, options.client ?? {}), ...pins };
-  const callInfo = { ...clientInfo(options.client ?? {}), ...experimentInfo(experiments) };
+  // `start.info` is set with them, as a host's `set_info` sets it, before any skill opens.
+  const callInfo = { ...clientInfo(options.client ?? {}), ...experimentInfo(experiments), ...options.start?.info };
   if (Object.keys(callInfo).length > 0) session.updateInfo(callInfo);
+
+  // Every skill the call has open at some point: the started ones, then each the agent opens.
+  // A plain array is refused by its type alone; at run time it is a list like any other.
+  const startedSkills = openStartSkills(runtime, (options.start?.skills ?? []) as readonly ScenarioSkill[]);
+  const opened = [...startedSkills];
+  const noteSkill = () => {
+    for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
+  };
+  const stopNotingSkills = runtime.subscribe(noteSkill);
+  // false: typed text, as a host's `user_text` without a live call. On an agent with `s2s`
+  // every turn goes to the back office, whose turns carry no spoken rules.
+  const spoken = options.spoken !== false && !runtime.settings.s2s();
 
   const turns: ScenarioTurn[] = [];
   /** The last turn's errors, and whether the agent's LLM provider failed it, not the agent. */
@@ -193,7 +214,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
           };
     return turn;
   };
-  const opening = await take(() => playOpening(session, bundle.firstTurn), null, 0);
+  const opening = await take(() => playOpening(session, bundle.firstTurn, spoken), null, 0);
   const callerTurns = () => turns.filter((turn) => turn.caller !== null).length;
   const endState = () => endStateOf(runtime);
   const model = host.models?.(runtime.settings.current().llm).agent ?? null;
@@ -205,15 +226,14 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
       if (hungUp || closed) {
         throw new Error(`call.say: the call has ended${hungUp ? ": the agent hung up (end_call)" : ""}. Start another with startCall().`);
       }
-      // On an agent with `s2s` this text goes to the back office, whose turns carry no spoken rules.
-      return (await take(() => playTurn(session, text, undefined, !runtime.settings.s2s()), text, callerTurns() + 1))!;
+      return (await take(() => playTurn(session, text, undefined, spoken), text, callerTurns() + 1))!;
     },
     state: <T,>(store: string) => expectContext(turns, endState()).state<T>(store),
     get context() {
       return endState()?.context ?? [];
     },
     get systemPrompt() {
-      return session.systemPromptFor(!runtime.settings.s2s());
+      return session.systemPromptFor(spoken);
     },
     get ended() {
       return hungUp || closed;
@@ -242,6 +262,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
           caller: null,
         },
         endState: endState(),
+        ...(opened.length > 0 ? { skills: { started: [...startedSkills], opened: [...opened] } } : {}),
         unusedFakes: fakes?.unused() ?? [],
         usage: runUsage({ agent: bundle.tokens?.() ?? null, caller: null, judge: null }),
       };
@@ -249,9 +270,88 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     close() {
       closed = true;
       stopNotingTools();
+      stopNotingSkills();
     },
   };
 }
+
+/**
+ * Open `skills` on `runtime` in order, as a host's `read_skill` opens them, before the call's
+ * first turn: the model starts inside the last one, with its tools, and no `read_skill` call is
+ * in the transcript. Returns their route paths. Throws, naming each, when one is no skill of the
+ * agent, or when more are given than the agent keeps loaded at once.
+ */
+function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSkill[]): string[] {
+  if (skills.length === 0) return [];
+  // The agent's routes as its discovery registered them: nothing is rendered to find them.
+  const own = runtimeSkills(runtime);
+  if (own === undefined) {
+    throw new Error(
+      "startCall: start.skills needs the agent as curb builds it (projectHost(), or a host on createVoiceAgentBundle): " +
+        "this host's runtime was not built from a discovered agent, so which skills it has is unknown.",
+    );
+  }
+  const known = own.paths;
+  const problems: string[] = [];
+  const paths = skills.flatMap((skill, index) => {
+    const path = typeof skill === "string" ? routePathOf(skill, index, problems) : modulePathOf(skill, own, index, problems);
+    if (path === undefined) return [];
+    if (!known.includes(path)) {
+      problems.push(`start.skills[${index}]: "${path}" is not one of the agent's skills (it has ${listed(known)}).`);
+      return [];
+    }
+    return [path];
+  });
+  if (problems.length > 0) throw new Error(`startCall: ${problems.join(" ")}`);
+  for (const path of paths) runtime.loadSkill(path);
+  const loaded = runtime.snapshot().context.loadedSkills.map((skill) => skill.path);
+  const evicted = paths.filter((path) => !loaded.includes(path));
+  if (evicted.length > 0) {
+    throw new Error(
+      `startCall: start.skills opens ${paths.length} skills, and the agent keeps ${loaded.length} loaded at once, so ${listed(evicted)} closed again. ` +
+        "Start with fewer skills, or raise defineAgent({ maxLoadedSkills }).",
+    );
+  }
+  return [...new Set(paths)];
+}
+
+/** A route path a test gives, checked for its form; undefined, with the problem noted, when it is
+ * no route path. */
+function routePathOf(skill: string, index: number, problems: string[]): string | undefined {
+  try {
+    return skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** The path of the selected agent's own skill a module renders, resolved against that agent's
+ * routes alone. What other discovered agents hold only shapes the problem when there is none. */
+function modulePathOf(skill: Exclude<ScenarioSkill, string>, own: RuntimeSkills, index: number, problems: string[]): string | undefined {
+  const paths = own.components.get(skill.default) ?? [];
+  if (paths.length === 1) return paths[0];
+  const at = `start.skills[${index}]: the skill module${moduleTitle(skill)}`;
+  if (paths.length > 1) {
+    problems.push(`${at} renders several of this agent's skills (${listed(paths)}); give the route path of the one you mean.`);
+    return undefined;
+  }
+  const elsewhere = skillPathsOfComponent(skill.default);
+  if (elsewhere.length > 0) {
+    problems.push(
+      `${at} is the skill ${listed(elsewhere)} of another agent, not of this one. Import the module from this agent's own skill.tsx, or give its route path.`,
+    );
+    return undefined;
+  }
+  try {
+    skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return undefined;
+}
+
+const moduleTitle = (skill: Exclude<ScenarioSkill, string>) => (skill.meta?.title ? ` "${skill.meta.title}"` : "");
 
 const listed = (names: readonly string[]) => (names.length > 0 ? names.map((item) => `"${item}"`).join(", ") : "none");
 
@@ -361,11 +461,12 @@ export function installFakes(runtime: AgentSiteRuntime, fakes: Readonly<Record<s
 export async function playOpening(
   session: AgentSession,
   firstTurn: AgentFirstTurn | undefined,
+  spoken = true,
 ): Promise<PlayedTurn | null> {
   if (firstTurn === "agent") {
     // The prompt a call opens with; loaded only here, its module brings in LiveKit's runtime.
     const { AGENT_FIRST_TURN_PROMPT } = await import("../server/voice/livekit-host/call-opening.js");
-    return playTurn(session, AGENT_FIRST_TURN_PROMPT, "synthetic");
+    return playTurn(session, AGENT_FIRST_TURN_PROMPT, "synthetic", spoken);
   }
   const before = session.messages.length;
   let line: string | null;
