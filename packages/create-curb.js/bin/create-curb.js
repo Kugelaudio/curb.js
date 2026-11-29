@@ -18,6 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pc from "picocolors";
@@ -190,6 +191,13 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
 // "auto" is new in this release: a project pinned to any other curb.js (another version, or a
 // file: path that is not the framework beside this copy) starts on qwen3.8-27b, as starters
 // did before, since an older one refuses "auto".
+/** The directory npm installs a file: spec from: `~` is the home directory, and a relative path is
+ * read from the project's package.json. */
+function fileSpecPath(spec) {
+  const path = spec.slice("file:".length);
+  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
+  return resolve(targetDir, path);
+}
 const sameDirectory = (a, b) => {
   try {
     return realpathSync(a) === realpathSync(b);
@@ -199,8 +207,7 @@ const sameDirectory = (a, b) => {
 };
 const FRAMEWORK_TAKES_AUTO =
   frameworkSpec === `${CURB_ON_NPM}@${ownVersion}` ||
-  // npm installs a relative file: spec from the project's package.json, so it is read from there.
-  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(resolve(targetDir, frameworkSpec.slice("file:".length)), localFramework));
+  (repoCheckout && frameworkSpec.startsWith("file:") && sameDirectory(fileSpecPath(frameworkSpec), localFramework));
 const KUGELAUDIO_LLM_MODELS = [...(FRAMEWORK_TAKES_AUTO ? ["auto"] : []), "qwen3.8-27b", "mistral-medium-3.5-128b"];
 const KUGELAUDIO_LLM_MODEL = KUGELAUDIO_LLM_MODELS[0];
 const DEFAULT_LLM_BASE_URL = "http://127.0.0.1:11434/v1";

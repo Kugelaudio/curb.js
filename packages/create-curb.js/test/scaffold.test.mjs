@@ -524,6 +524,24 @@ test("a relative file: pin is read from the new project, where npm installs it, 
   assert.equal(model(root, project, `file:${relative(project, localFramework)}`), "auto");
 });
 
+test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  symlinkSync(localFramework, join(home, "curb"));
+  const model = (spec) => {
+    const project = join(home, "projects", spec.replace(/\W/g, "-"));
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+      cwd: home,
+      env: { PATH: process.env.PATH, HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
+  };
+  assert.equal(model("file:~/curb"), "auto");
+  assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
+});
+
 test("--model auto with another curb.js version is refused, naming the models it can take", () => {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-auto-"));
   try {
