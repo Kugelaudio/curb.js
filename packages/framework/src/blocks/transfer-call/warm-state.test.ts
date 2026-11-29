@@ -223,6 +223,22 @@ describe("warm transfer states", () => {
     expect(run(...consulting, { type: "consult_timeout", replyPending: false })).toEqual(timedOut);
   });
 
+  it("asks again once when the model is too slow to read a reply, and never counts that as unclear", () => {
+    const slow = run(...consulting, { type: "reading_timeout" });
+    expect(slow).toEqual({ state: { phase: "consulting", unclear: 0, slow: true }, effects: [{ type: "ask_again" }] });
+    // Still the first attempt, and a real unclear reply is still asked again.
+    expect(decisionAttempt(slow.state)).toBe(1);
+    expect(step(slow.state, decide("unclear")).effects).toEqual([{ type: "ask_again" }]);
+    // A second slow reading is the model's failure, not the person's no.
+    expect(step(slow.state, { type: "reading_timeout" })).toEqual({
+      state: { phase: "ended", outcome: "failed", reason: "error" },
+      effects: [{ type: "end_consult", decision: "failed", reason: "error", send: true, farewell: false }],
+    });
+    // Past the consultation time nothing is asked again.
+    const late = run(...consulting, { type: "consult_timeout", replyPending: true });
+    expect(step(late.state, { type: "reading_timeout" }).state).toMatchObject({ outcome: "no_answer", reason: "consult_timeout" });
+  });
+
   it("reads a person who hangs up during the consultation as declined", () => {
     expect(run(...consulting, { type: "target_left" }).effects).toEqual([
       {

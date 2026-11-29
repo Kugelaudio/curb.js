@@ -113,7 +113,7 @@ export interface WarmTiming {
   /** From the person's pickup: how long until the consultation time starts even though the brief
    * has not finished playing. The time otherwise starts when it has. */
   briefMs: number;
-  /** How long the model may take over one reply before it counts as unclear. */
+  /** How long the model may take over one reply before the agent asks again. */
   readingMs: number;
   /** After `connect`: how long the host may take to put the person through. */
   connectMs: number;
@@ -691,10 +691,12 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         case "read_timeout": {
           if (live.asking?.seq !== input.seq) break;
           const asking = live.asking;
-          log(`[curb] warm transfer ${id}: reading the reply took longer than ${timing.readingMs} ms; read as unclear`);
+          log(`[curb] warm transfer ${id}: reading the reply took longer than ${timing.readingMs} ms`);
           asking.controller.abort();
           live.asking = null;
-          decided(null, asking);
+          live.reading = null;
+          live.replyAt = null;
+          apply({ type: "reading_timeout" });
           break;
         }
         case "decide_failed":

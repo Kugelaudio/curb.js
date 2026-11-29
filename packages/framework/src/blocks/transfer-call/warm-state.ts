@@ -61,6 +61,8 @@ export type WarmEvent =
   | { type: "dial_result"; outcome: WarmDialResult }
   /** The model's reading of one reply of the person. */
   | { type: "decision"; decision: ConsultDecision }
+  /** The model did not read a reply in time. Its own delay, never the person's answer. */
+  | { type: "reading_timeout" }
   /** The consultation time ran out. `replyPending`: a reply of the person heard before it ran out
    * is not decided yet (the model is reading it, or it waits for the agent's line to finish). The
    * same event again ends the grace that pending reply got. */
@@ -79,8 +81,9 @@ export type WarmState =
   | { phase: "requesting" }
   | { phase: "dialing" }
   /** `unclear`: how many replies so far were unclear. `overtime`: the consultation time ran out
-   * while a reply was being read; that reading is the last. */
-  | { phase: "consulting"; unclear: number; overtime?: true }
+   * while a reply was being read; that reading is the last. `slow`: the model was too slow to
+   * read a reply once already. */
+  | { phase: "consulting"; unclear: number; overtime?: true; slow?: true }
   | { phase: "connecting" }
   | { phase: "handed_off" }
   | {
@@ -241,6 +244,12 @@ export function step(state: WarmState, event: WarmEvent): WarmStep {
               });
           }
           return stay(state);
+        case "reading_timeout":
+          // Asked again once, as after an unclear reply, but never counted as one: two slow
+          // readings must not end as the person declining.
+          if (state.overtime) return end("no_answer", "no_answer", "consult_timeout");
+          if (state.slow) return end("failed", "failed", "error");
+          return { state: { ...state, slow: true }, effects: [{ type: "ask_again" }] };
         case "consult_timeout":
           if (event.replyPending && !state.overtime)
             return { state: { ...state, overtime: true }, effects: [{ type: "grace" }] };
