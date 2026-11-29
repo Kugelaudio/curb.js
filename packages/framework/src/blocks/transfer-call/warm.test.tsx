@@ -12,6 +12,7 @@ import {
   type ConsultLeg,
   type ConsultTargetEvent,
   type WarmRequest,
+  type WarmTiming,
   type WarmTransferHost,
 } from "./warm.js";
 
@@ -25,8 +26,11 @@ const BRIEF = "Hello, this is the booking assistant. I have a caller about a dam
 type Reading = { decision: string; say?: string } | Error;
 
 /** The voice host's side, recording into `log`. The model answers each reading from `readings`,
- * after `askMs`; each line plays for `sayMs`. */
-function fakeHost(readings: Reading[] = [], options: { join?: "fail"; askMs?: number; sayMs?: number } = {}) {
+ * after `askMs` (a function gets which request it is, from 1); each line plays for `sayMs`. */
+function fakeHost(
+  readings: Reading[] = [],
+  options: { join?: "fail"; askMs?: number | ((request: number) => number); sayMs?: number } = {},
+) {
   const log: string[] = [];
   const requests: AgentRunRequest[] = [];
   const callerLeft = new Set<() => void>();
@@ -69,9 +73,10 @@ function fakeHost(readings: Reading[] = [], options: { join?: "fail"; askMs?: nu
     },
     ask: async (request, signal): Promise<AgentRunResponse> => {
       requests.push(request);
-      if (options.askMs) {
+      const askMs = typeof options.askMs === "function" ? options.askMs(requests.length) : options.askMs;
+      if (askMs) {
         await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, options.askMs);
+          const timer = setTimeout(resolve, askMs);
           signal?.addEventListener("abort", () => {
             clearTimeout(timer);
             log.push("reading aborted");
@@ -147,7 +152,7 @@ function start(
   call: ReturnType<typeof phoneCall>,
   fake: ReturnType<typeof fakeHost>,
   request: WarmRequest = REQUEST,
-  timing: Partial<typeof TIMING> = {},
+  timing: Partial<WarmTiming> = {},
 ) {
   const { trace, events } = fakeTrace();
   const lines: string[] = [];
@@ -276,7 +281,7 @@ describe("warm transfer", () => {
     vi.useFakeTimers();
     const call = phoneCall();
     const fake = fakeHost();
-    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
+    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(10_000);
@@ -305,15 +310,100 @@ describe("warm transfer", () => {
   it("reads a reply heard in time once its own line has played, even past the consultation time", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "yes" }], { askMs: 2_000, sayMs: 9_000 });
-    const { outcome } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
+    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }, { decision: "yes" }], {
+      askMs: 2_000,
+      sayMs: 9_000,
+    });
+    const { outcome, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
-    await vi.advanceTimersByTimeAsync(8_000);
-    // The brief is still playing (until 9 s); the reading starts once it has.
+    // The brief plays until 9 s, so the time runs out at 19 s.
+    await vi.advanceTimersByTimeAsync(9_500);
+    fake.says("What?");
+    // Read as unclear at 11.5 s; the question asked again plays until 20.5 s.
+    await vi.advanceTimersByTimeAsync(8_500);
     fake.says("Yes, put them through.");
-    await vi.advanceTimersByTimeAsync(3_100);
+    await vi.advanceTimersByTimeAsync(4_500);
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    expect(lines.some((line) => line.includes("ran out while a reply waited for the agent's line"))).toBe(true);
+    fake.handOff();
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("counts the consultation time from the end of the brief", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([], { sayMs: 9_000 });
+    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    // The brief alone takes 9 s of a 10 s consultation time: the person still gets all 10.
+    await vi.advanceTimersByTimeAsync(18_990);
+    expect(call.decisions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
+    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 19_000 });
+  });
+
+  it("starts the consultation time anyway when the brief does not finish", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([], { sayMs: 600_000 });
+    const { outcome, events, lines } = start(
+      call,
+      fake,
+      { ...REQUEST, consultTimeoutSeconds: 10 },
+      { greetingMs: 0, briefMs: 30_000 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(39_990);
+    expect(call.decisions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
+    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 40_000 });
+    expect(lines.some((line) => line.includes("the brief had not finished after 30000 ms"))).toBe(true);
+  });
+
+  it("reads a reply the model takes too long over as unclear, and asks again", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    // The first reading never comes back; the second is immediate.
+    const fake = fakeHost([{ decision: "yes" }], { askMs: (request) => (request === 1 ? 600_000 : 0) });
+    const { outcome, events, lines } = start(call, fake, REQUEST, { greetingMs: 0, readingMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("Yes, sure.");
+    await vi.advanceTimersByTimeAsync(9_990);
+    expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fake.log).toContain("reading aborted");
+    expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2);
+    expect(lines.some((line) => line.includes("took longer than 10000 ms"))).toBe(true);
+    fake.says("Yes, put them through.");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    expect(events.filter((event) => event.kind === "decision")).toMatchObject([
+      { decision: "unclear", attempt: 1, readMs: 10_000 },
+      { decision: "yes", attempt: 2 },
+    ]);
+    fake.handOff();
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("says how long a reply waited for the agent's line and how long its reading took", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes" }], { askMs: 2_000, sayMs: 3_000 });
+    const { outcome, events } = start(call, fake, REQUEST, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Said over the brief, which plays until 3 s; read from then until 5 s.
+    fake.says("Yes, go ahead.");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "yes", waitedMs: 2_000, readMs: 2_000 });
     fake.handOff();
     await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
   });
@@ -322,7 +412,12 @@ describe("warm transfer", () => {
     vi.useFakeTimers();
     const call = phoneCall();
     const fake = fakeHost([{ decision: "yes" }], { askMs: 30_000 });
-    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
+    const { outcome, events } = start(
+      call,
+      fake,
+      { ...REQUEST, consultTimeoutSeconds: 10 },
+      { greetingMs: 0, readingMs: 60_000 },
+    );
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(8_000);

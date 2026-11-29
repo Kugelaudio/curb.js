@@ -162,7 +162,7 @@ record writes none of them.
 | `curb.transfer_consult_started` | a warm transfer's target is being dialed into its consultation room | `{transferId}` |
 | `curb.transfer_consult_answered` | the target joined the consultation room | `{transferId}`; `durationMs` is how long it rang |
 | `curb.transfer_consult_turn` | one line of the consultation | `{transferId, speaker: "agent" \| "target", text}`; the target's lines are never caller turns |
-| `curb.transfer_consult_decision` | the model read one reply of the target | `{transferId, decision: "yes" \| "no" \| "unclear" \| "voicemail", attempt: 1 \| 2}` |
+| `curb.transfer_consult_decision` | the model read one reply of the target | `{transferId, decision: "yes" \| "no" \| "unclear" \| "voicemail", attempt: 1 \| 2, readMs, waitedMs}`; `readMs` is how long the model took to read the reply, `waitedMs` how long the reply had waited before that (for the agent's line to finish, or for newer words) |
 | `curb.transfer_consult_ended` | the consultation is over | `{transferId, decision: "connect" \| "decline" \| "no_answer" \| "failed", reason}`; `reason` is `confirmed`, `declined`, `unclear_twice`, `voicemail`, `consult_timeout`, `target_left`, `dial_no_answer`, `dial_busy`, `dial_failed`, `join_failed`, `error` or `caller_left`; `durationMs` is how long it ran since the target answered, absent when nobody did |
 | `curb.transfer_handed_off` | the transfer target is on the line and the agent stays quiet | `{}` |
 | `curb.transfer_resumed`, `curb.transfer_ended_call` | the target left: the agent has the call back, or the transfer ended the call | `{}` |
@@ -433,6 +433,9 @@ within 15 s, or ends the transfer `failed`; it never logs the token. On `connect
 into the call's room: their arrival there hands the call to them and the agent leaves the
 consultation. On any other decision, hang the target up. A `call.transfer.result` the host sends
 before a decision (nobody answered, the line was busy) ends the consultation with that outcome.
+The agent decides within `consultTimeoutSeconds` of its brief having played. Counted from the
+target's answer, that is at most 30 s more for the brief and 10 s for reading the last reply,
+plus one closing line, so a limit of your own on the consultation should allow for them.
 The room and the messages are separate channels, so the room may end first: when it ends, or
 cannot be joined, before the target answers, the agent waits up to 15 s for that result and
 uses it, and only without one ends the transfer `failed`.

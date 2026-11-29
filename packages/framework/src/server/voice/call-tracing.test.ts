@@ -80,6 +80,40 @@ describe("a traced call", () => {
     expect(JSON.stringify(root!.events)).not.toContain("Anna");
   });
 
+  it("writes a warm transfer's decision with its timings in the record and on the span, never what was said", async () => {
+    const call = bundle();
+    const event = vi.fn();
+    const reporter = { turn: vi.fn(), event, finish: vi.fn(async () => {}), undelivered: 0 };
+    let closed = () => {};
+    await traceCall({ bundle: call, reporter, onClosed: () => {} }, async (options) => {
+      closed = options.onClosed!;
+      return handle();
+    });
+
+    const callTrace = callTraceOf(call.runtime.info)!;
+    callTrace.consult({ kind: "turn", transferId: "t-1", speaker: "target", text: "Yes, put Anna through." });
+    callTrace.consult({ kind: "decision", transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400 });
+    closed();
+
+    expect(event.mock.calls).toEqual([
+      ["transfer_consult_turn", { transferId: "t-1", speaker: "target", text: "Yes, put Anna through." }, undefined],
+      ["transfer_consult_decision", { transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400 }, undefined],
+    ]);
+    const [root] = exporter.getFinishedSpans();
+    expect(root!.events.map((span) => [span.name, span.attributes])).toEqual([
+      [
+        "consult_decision",
+        {
+          "curb.transfer.decision": "yes",
+          "curb.transfer.attempt": 1,
+          "curb.transfer.read_ms": 1800,
+          "curb.transfer.waited_ms": 400,
+        },
+      ],
+    ]);
+    expect(JSON.stringify(root!.events)).not.toContain("Anna");
+  });
+
   it("spans the session from before it starts until it has closed", async () => {
     const call = bundle();
     call.runtime.updateInfo({ "call.direction": "inbound" });

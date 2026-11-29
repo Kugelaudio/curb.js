@@ -100,7 +100,8 @@ export function warmTransferHostOf(info: AgentInfoStore): WarmTransferHost | und
   return warmHostByRuntime.get(info);
 }
 
-/** How long a consultation may run from the person's answer when the request names nothing. */
+/** How long the person has to answer, once the agent's brief has played, when the request names
+ * nothing. */
 export const DEFAULT_CONSULT_TIMEOUT_SECONDS = 45;
 export const MIN_CONSULT_TIMEOUT_SECONDS = 10;
 export const MAX_CONSULT_TIMEOUT_SECONDS = 120;
@@ -109,6 +110,11 @@ export const MAX_CONSULT_TIMEOUT_SECONDS = 120;
 export interface WarmTiming {
   /** How long the agent waits for the person's greeting before it says the brief. */
   greetingMs: number;
+  /** From the person's pickup: how long until the consultation time starts even though the brief
+   * has not finished playing. The time otherwise starts when it has. */
+  briefMs: number;
+  /** How long the model may take over one reply before it counts as unclear. */
+  readingMs: number;
   /** After `connect`: how long the host may take to put the person through. */
   connectMs: number;
   /** After the end: how long a late `call.transfer.result` is still taken. */
@@ -122,6 +128,8 @@ export interface WarmTiming {
 
 const TIMING: WarmTiming = {
   greetingMs: 2_500,
+  briefMs: 30_000,
+  readingMs: 10_000,
   connectMs: 30_000,
   lingerMs: 15_000,
   graceMs: 10_000,
@@ -159,8 +167,9 @@ type Input =
   | { kind: "result"; outcome: WarmDialResult; dialStatus?: string }
   | { kind: "caller_left" }
   | { kind: "handed_off" }
-  | { kind: "timer"; which: "dial" | "consult" | "connect" | "greeting" | "room_gone" }
+  | { kind: "timer"; which: "dial" | "consult" | "connect" | "greeting" | "brief" | "room_gone" }
   | { kind: "decided"; seq: number; reading: ConsultReading | null }
+  | { kind: "read_timeout"; seq: number }
   | { kind: "decide_failed"; seq: number; message: string }
   | { kind: "said"; seq: number; failed?: string };
 
@@ -237,12 +246,21 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   // What the closures below change, kept on one object so every read sees the latest.
   const live: {
     leg: ConsultLeg | null;
-    asking: { seq: number; controller: AbortController; at: number } | null;
+    /** The reading under way: when it started, and how long the reply had waited by then. */
+    asking: {
+      seq: number;
+      controller: AbortController;
+      at: number;
+      waitedMs: number;
+      timer: ReturnType<typeof setTimeout>;
+    } | null;
     speaking: { seq: number; controller: AbortController } | null;
     /** An ended consultation waiting for its closing line to play before the host hears it. */
     ending: Extract<WarmEffect, { type: "end_consult" }> | null;
     endingSeq: number;
     reading: ConsultReading | null;
+    /** When the earliest reply of the person that no decision covers yet was heard. */
+    replyAt: number | null;
     /** The room ended before anyone answered: what ends the transfer if the host's result does not. */
     roomGone: WarmEvent | null;
   } = {
@@ -252,6 +270,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     ending: null,
     endingSeq: -1,
     reading: null,
+    replyAt: null,
     roomGone: null,
   };
   let legClosed = false;
@@ -353,6 +372,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     });
     let consultTimer: ReturnType<typeof setTimeout> | null = null;
     let greetingTimer: ReturnType<typeof setTimeout> | null = null;
+    let briefTimer: ReturnType<typeof setTimeout> | null = null;
+    let clockStarted = false;
     let roomGoneTimer: ReturnType<typeof setTimeout> | null = null;
 
     const turns: ConsultTurn[] = [];
@@ -383,11 +404,34 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       );
       return said;
     };
+    /** The consultation time: how long the person has to answer. It starts once the brief has
+     * played, so the agent's own words never use it up. */
+    const startClock = () => {
+      if (clockStarted || state.phase !== "consulting") return;
+      clockStarted = true;
+      cancel(briefTimer);
+      briefTimer = null;
+      const consultSeconds = request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS;
+      consultTimer = after(consultSeconds * 1000, { kind: "timer", which: "consult" });
+    };
+    const stopAsking = () => {
+      if (!live.asking) return;
+      live.asking.controller.abort();
+      cancel(live.asking.timer);
+      live.asking = null;
+    };
     const askModel = () => {
-      live.asking?.controller.abort();
+      stopAsking();
       const asked = ++seq;
       const controller = new AbortController();
-      live.asking = { seq: asked, controller, at: Date.now() };
+      const at = Date.now();
+      live.asking = {
+        seq: asked,
+        controller,
+        at,
+        waitedMs: at - (live.replyAt ?? at),
+        timer: after(timing.readingMs, { kind: "read_timeout", seq: asked }),
+      };
       unheard = 0;
       host.ask(consultDecisionRequest(turns), controller.signal).then(
         (response) =>
@@ -439,6 +483,22 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       log(`[curb] warm transfer ${id}: ${what} while the phone still rang; waiting up to ${timing.resultWaitMs} ms for the host's result`);
       roomGoneTimer = after(timing.resultWaitMs, { kind: "timer", which: "room_gone" });
     };
+    /** The model's reading of the person's reply, or null when it gave none in time. */
+    const decided = (reading: ConsultReading | null, asking: { at: number; waitedMs: number }) => {
+      live.reading = reading;
+      live.replyAt = null;
+      const decision = reading?.decision ?? "unclear";
+      if (state.phase !== "consulting") return;
+      trace?.consult({
+        kind: "decision",
+        transferId: id,
+        decision,
+        attempt: decisionAttempt(state),
+        readMs: Date.now() - asking.at,
+        waitedMs: asking.waitedMs,
+      });
+      apply({ type: "decision", decision });
+    };
     const apply = (event: WarmEvent) => {
       const next = step(state, event);
       state = next.state;
@@ -459,10 +519,10 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         cancel(dialTimer);
         cancel(consultTimer);
         cancel(greetingTimer);
+        cancel(briefTimer);
         cancel(roomGoneTimer);
-        dialTimer = consultTimer = greetingTimer = roomGoneTimer = null;
-        live.asking?.controller.abort();
-        live.asking = null;
+        dialTimer = consultTimer = greetingTimer = briefTimer = roomGoneTimer = null;
+        stopAsking();
         const farewell = effect.farewell ? live.reading?.say : undefined;
         if (farewell && live.leg) {
           live.ending = effect;
@@ -505,11 +565,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
               durationMs: answeredAt - startedAt,
             });
             apply({ type: "target_joined" });
-            const consultSeconds = request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS;
-            consultTimer = after(consultSeconds * 1000, {
-              kind: "timer",
-              which: "consult",
-            });
+            briefTimer = after(timing.briefMs, { kind: "timer", which: "brief" });
             greetingTimer = after(timing.greetingMs, {
               kind: "timer",
               which: "greeting",
@@ -535,6 +591,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
               break;
             }
             unheard += 1;
+            live.replyAt ??= Date.now();
             if (state.phase === "consulting" && state.overtime) {
               // Past the time, the reading under way is the last: words after it never restart it.
               if (!live.asking && !live.speaking) askModel();
@@ -567,6 +624,12 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
               stage = "briefing";
               sayToTarget(request.brief);
             }
+          } else if (input.which === "brief") {
+            briefTimer = null;
+            if (state.phase === "consulting") {
+              log(`[curb] warm transfer ${id}: the brief had not finished after ${timing.briefMs} ms; the consultation time starts now`);
+              startClock();
+            }
           } else if (input.which === "room_gone") {
             roomGoneTimer = null;
             if (live.roomGone && state.phase === "dialing") {
@@ -596,26 +659,32 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
             apply({ type: "error" });
             break;
           }
-          if (stage === "briefing") stage = "listening";
+          if (stage === "briefing") {
+            stage = "listening";
+            startClock();
+          }
           if (unheard > 0 && !live.asking && state.phase === "consulting") askModel();
           break;
         case "decided": {
           if (live.asking?.seq !== input.seq) break;
+          const asking = live.asking;
+          cancel(asking.timer);
           live.asking = null;
-          live.reading = input.reading;
-          const decision = input.reading?.decision ?? "unclear";
-          if (state.phase !== "consulting") break;
-          trace?.consult({
-            kind: "decision",
-            transferId: id,
-            decision,
-            attempt: decisionAttempt(state),
-          });
-          apply({ type: "decision", decision });
+          decided(input.reading, asking);
+          break;
+        }
+        case "read_timeout": {
+          if (live.asking?.seq !== input.seq) break;
+          const asking = live.asking;
+          log(`[curb] warm transfer ${id}: reading the reply took longer than ${timing.readingMs} ms; read as unclear`);
+          asking.controller.abort();
+          live.asking = null;
+          decided(null, asking);
           break;
         }
         case "decide_failed":
           if (live.asking?.seq !== input.seq) break;
+          cancel(live.asking.timer);
           live.asking = null;
           log(`[curb] warm transfer ${id}: the model could not read the reply: ${input.message}`);
           apply({ type: "error" });

@@ -144,6 +144,8 @@ export function startCallTrace(
       if (event.kind === "decision") {
         attributes["curb.transfer.decision"] = event.decision;
         attributes["curb.transfer.attempt"] = event.attempt;
+        attributes["curb.transfer.read_ms"] = event.readMs;
+        attributes["curb.transfer.waited_ms"] = event.waitedMs;
       }
       if (event.kind === "ended") {
         attributes["curb.transfer.decision"] = event.decision;

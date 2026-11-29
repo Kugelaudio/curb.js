@@ -30,13 +30,15 @@ export type TransferTrace = {
  * One step of a warm transfer's consultation with the person at the transfer number, as the
  * call's record shows it (`curb.transfer_consult_<kind>`). `durationMs`: for `answered`, how long
  * it rang since `started`; for `ended`, how long the consultation ran since `answered`, absent
- * when nobody answered. What was said (`turn`) goes to the observer only, never onto a span.
+ * when nobody answered. A `decision` says how long the model took to read the reply (`readMs`)
+ * and how long the reply had waited before that, for the agent's line to finish or for newer
+ * words (`waitedMs`). What was said (`turn`) goes to the observer only, never onto a span.
  */
 export type ConsultTraceEvent =
   | { kind: "started"; transferId: string }
   | { kind: "answered"; transferId: string; durationMs: number }
   | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string }
-  | { kind: "decision"; transferId: string; decision: string; attempt: 1 | 2 }
+  | { kind: "decision"; transferId: string; decision: string; attempt: 1 | 2; readMs: number; waitedMs: number }
   | { kind: "ended"; transferId: string; decision: string; reason: string; durationMs?: number };
 
 export type CallTrace = {
