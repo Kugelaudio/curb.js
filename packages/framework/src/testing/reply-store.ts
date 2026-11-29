@@ -399,8 +399,10 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
 
   const wrapped: TestHost = {
     ...host,
-    async createBundle(): Promise<CallBundle> {
-      const bundle = await host.createBundle();
+    async createBundle(options) {
+      // The options carry the MCP snapshot a hermetic call builds on: dropping them would build on
+      // the live manager, which may connect a server.
+      const bundle = await host.createBundle(options);
       bundle.session.useClock(() => testNow());
       const own: CallScope = { run: 0, live: false, stored: 0, liveRequests: 0 };
       const keyOf = (request: AgentRunRequest): Keyed => {

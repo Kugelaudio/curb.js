@@ -7,6 +7,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../agent-session.js";
 import { Agent, AgentSiteRuntime, Text } from "../index.js";
+import { formatMcpToolsSnapshot, MCP_TOOLS_FILE, mcpToolsSnapshot, type McpToolsSnapshot } from "../mcp/snapshot.js";
 import { serializeLlmInput } from "../llm/serialize-input.js";
 import type { AgentRunRequest, AgentRunResponse } from "../llm/types.js";
 import { createAgentSession } from "../server/bootstrap.js";
@@ -359,6 +360,37 @@ describe("withReplyStore", () => {
       ["note: the reply store failed (disk gone); the test goes on with the other stores, else with the model."],
     ]);
     notes.mockRestore();
+  });
+
+  it("builds a hermetic call's agent on the project's MCP snapshot, as the host it wraps would", async () => {
+    const root = mkdtempSync(join(tmpdir(), "curb-reply-store-mcp-"));
+    try {
+      const snapshot = mcpToolsSnapshot({ orders: [{ name: "find_order", description: "Find an order by its id.", inputSchema: { type: "object" } }] });
+      writeFileSync(join(root, MCP_TOOLS_FILE), formatMcpToolsSnapshot(snapshot));
+      vi.stubEnv("AGENT_PROJECT_DIR", root);
+      const given: Array<{ mcpTools?: McpToolsSnapshot } | undefined> = [];
+      const { host: counting, seen } = countingHost({});
+      const host: TestHost = {
+        ...counting,
+        mcpSnapshots: true,
+        async createBundle(options) {
+          given.push(options);
+          const runtime = new AgentSiteRuntime(<Agent><Text>Help with the order.</Text></Agent>, { mcpTools: options?.mcpTools });
+          return { runtime, session: new AgentSession(runtime, async (request) => (seen.agent.push(request), says("Okay."))) };
+        },
+      };
+      const store = memoryStore();
+      for (let run = 0; run < 2; run += 1) {
+        const call = await startCall({ host: withReplyStore(host, store), hermetic: true });
+        expect((await call.say("Where is my order?")).reply).toBe("Okay.");
+        await call.close?.();
+      }
+
+      expect(given.map((options) => options?.mcpTools?.servers)).toEqual([snapshot.servers, snapshot.servers]);
+      expect(seen.agent).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
