@@ -203,9 +203,10 @@ What happens:
    or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
    room that fails is `failed`. That time is the person's: it starts once the agent's brief has
    played, so the brief never uses it up, and a reply given in time is still read, for up to
-   10 s more, and counts if it is a yes, a no or a mailbox. A reply the model takes longer than
-   10 s to read counts as unclear. The tool tells the model what the person said, so it can
-   tell the caller and offer a callback.
+   10 s more, and counts if it is a yes, a no or a mailbox. When the model takes longer than
+   10 s to read a reply, the agent asks once more; that delay is the model's, never the
+   person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
+   the model what the person said, so it can tell the caller and offer a callback.
 
 If the caller hangs up during the consultation, the person's leg ends too. The result carries
 `targetReply`, what the person said, as heard. A warm transfer needs a voice call on a host that

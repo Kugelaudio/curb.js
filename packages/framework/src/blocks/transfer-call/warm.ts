@@ -108,7 +108,7 @@ export interface WarmTiming {
   /** From the person's pickup: how long until the consultation time starts even though the brief
    * has not finished playing. The time otherwise starts when it has. */
   briefMs: number;
-  /** How long the model may take over one reply before it counts as unclear. */
+  /** How long the model may take over one reply before the agent asks again. */
   readingMs: number;
   /** After `connect`: how long the host may take to put the person through. */
   connectMs: number;
@@ -214,6 +214,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     unclear: number;
     /** The consultation time ran out while a reply was being read; that reading is the last. */
     overtime: boolean;
+    /** The model was too slow to read a reply once already. */
+    slow: boolean;
     /** Replies of the person no reading covers yet, and when the earliest of them was heard. */
     unheard: number;
     replyAt: number | null;
@@ -229,12 +231,15 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     roomGone: "join_failed" | "error" | null;
     answeredAt: number | null;
     gotResult: boolean;
+    /** The transfer has its outcome: a consultation room joined from now on is left at once. */
+    over: boolean;
   } = {
     phase: "dialing",
     ended: null,
     stage: "greeting",
     unclear: 0,
     overtime: false,
+    slow: false,
     unheard: 0,
     replyAt: null,
     leg: null,
@@ -246,6 +251,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     roomGone: null,
     answeredAt: null,
     gotResult: false,
+    over: false,
   };
   const waits: Record<"dial" | "consult" | "greeting" | "brief" | "roomGone", Timer | null> = {
     dial: null,
@@ -322,9 +328,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       timer: after(timing.readingMs, () => {
         const asking = mine();
         if (!asking) return;
-        log(`[curb] warm transfer ${transferId}: reading the reply took longer than ${timing.readingMs} ms; read as unclear`);
+        log(`[curb] warm transfer ${transferId}: reading the reply took longer than ${timing.readingMs} ms`);
         asking.controller.abort();
-        decided(null, asking);
+        tooSlow();
       }),
     };
     now.unheard = 0;
@@ -515,7 +521,21 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     }
     if (now.unheard > 0 && !now.asking && now.phase === "consulting") read();
   };
-  /** The model's reading of the person's reply, or null when it gave none in time. */
+  /** The model did not read a reply in time: its own delay, never the person's answer. Asked
+   * again once, as after an unclear reply, but never counted as one, so two slow readings cannot
+   * end as the person declining. */
+  const tooSlow = () => {
+    now.reading = null;
+    now.replyAt = null;
+    if (now.phase !== "consulting") return;
+    if (now.overtime) end("no_answer", "no_answer", "consult_timeout");
+    else if (now.slow) end("failed", "failed", "error");
+    else {
+      now.slow = true;
+      say(request.brief);
+    }
+  };
+  /** The model's reading of the person's reply, or null when it decided nothing. */
   const decided = (reading: ConsultReading | null, asking: { at: number; waitedMs: number }) => {
     now.reading = reading;
     now.replyAt = null;
@@ -551,8 +571,12 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     if (outcome === "failed" && typeof result.dialStatus === "string")
       log(`[curb] warm transfer ${transferId}: the dial failed (dial status ${result.dialStatus})`);
     if (settled()) return;
-    if (outcome === "answered") now.phase = "handed_off";
-    else if (now.phase === "connecting") fellThrough("connect_failed");
+    if (outcome === "answered") {
+      // The hand-off, which only follows `connect`: before it, it can only be a host reporting
+      // that the person picked up, and nobody is with the caller.
+      if (now.phase === "connecting") now.phase = "handed_off";
+      else log(`[curb] warm transfer ${transferId}: the host reported "answered" before the agent asked it to connect; ignored`);
+    } else if (now.phase === "connecting") fellThrough("connect_failed");
     // The host ended the person's leg itself: nothing to decide, only to record.
     else {
       const [ended, decision, reason] = DIAL_ENDS[outcome];
@@ -614,13 +638,22 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       post(() => dialResult(result));
     });
     host.openConsult({ url: consult.url, token: consult.token }, id).then(
-      (leg) =>
+      (leg) => {
+        // The transfer ended while the room was still being joined: nobody will use it, and
+        // nothing reads the queue any more.
+        if (now.over || now.legClosed) {
+          void leg.close();
+          return;
+        }
+        // Kept at once, so the end of the transfer closes it even if the loop never gets here.
+        now.leg = leg;
         post(() => {
-          now.leg = leg;
-          // The consultation ended before the room was joined: leave it at once.
-          if (now.legClosed || settled()) closeLeg();
+          // The consultation ended meanwhile, and closed the leg with it.
+          if (now.legClosed) return;
+          if (settled()) closeLeg();
           else unsubscribers.push(leg.onTarget((event) => post(() => onTarget(event))));
-        }),
+        });
+      },
       (error: unknown) =>
         post(() => {
           log(`[curb] warm transfer ${id}: could not join the consultation room: ${errorText(error)}`);
@@ -648,6 +681,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       ...(ended?.outcome === "failed" ? { message: failureMessage(ended.reason) } : {}),
     };
   } finally {
+    now.over = true;
     const answered = now.phase === "handed_off";
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
