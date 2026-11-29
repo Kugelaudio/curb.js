@@ -37,7 +37,7 @@ itself.
 ## `startCall`
 
 ```ts
-startCall(options?: { fakes?, client?, experiments?, host? }): Promise<Call>
+startCall(options?: { fakes?, client?, experiments?, hermetic?, host? }): Promise<Call>
 ```
 
 ```ts
@@ -61,9 +61,10 @@ Conversation recording is off, and the framework's own log lines go to stderr.
 
 | Option | What it does |
 |---|---|
-| `fakes` | Tools that must not run for real, as in a scenario |
+| `fakes` | Tools that must not run for real, as in a scenario. A fake for a tool the agent does not have rejects before turn 1 (`[CURB_TEST_UNKNOWN_FAKE]`) |
 | `client` | Page info the call starts with |
 | `experiments` | The variant per experiment, `{ greeting: "casual" }`, or a function of the agent's experiments (`[{ name, variants: [{ name, weight }] }]`) that returns them. An experiment left out draws its variant as a call would |
+| `hermetic` | `true`: a call of a tool without a fake ends the call as an error before the tool runs (the turn reports it, `say` rejects after it), and MCP tools come from `mcp.tools.json` ([hermetic runs](./testing.md#hermetic-runs)) |
 | `start` | `{ skills, info }`: call info set and skills opened before the opening and turn 1, as in a scenario ([Starting inside a skill](./testing.md#starting-inside-a-skill)). A skill that is not one of the agent's, or more skills than the agent keeps loaded, is refused |
 | `spoken` | `false` plays every turn as typed text, without the spoken-reply rules, as a host's `user_text` does without a live call. Default: `true` |
 | `host` | What the agent runs on. Default: [`projectHost()`](#projecthost) |
@@ -186,8 +187,14 @@ projectHost(): TestHost
 
 The host every function here runs on when given none: the project's agent, built the way a call
 builds it, and its LLM provider, with one rate limit for all their requests. A hermetic test passes
-a `host` of its own: `createBundle()` builds the agent, `simulator(llm, role, onUsage, model?)`
-returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared.
+a `host` of its own: `createBundle(options?)` builds the agent, `simulator(llm, role, onUsage, model?)`
+returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared. For a
+`hermetic` call, `options.mcpTools` holds the tools of `mcp.tools.json`: pass it on as
+`new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })`, so the agent offers them on an MCP
+connection of its own, and set `mcpSnapshots: true` on the host to say it does. A hermetic call
+refuses a host without `mcpSnapshots` before it builds an agent, and one whose agent does not
+offer the snapshot before turn 1 (`[CURB_TEST_HOST_NOT_HERMETIC]`), whether or not any MCP server
+is configured: a skill opened later could declare one inline.
 
 ## `simulatedCaller`
 
@@ -491,7 +498,8 @@ export default scenario({
 | `maxTurns` | `number` | 12 for a simulated caller | The most caller turns, at most 100 for a simulated caller |
 | `client` | object | | Page info the call starts with |
 | `experiments` | object | | The variant, by experiment name. An experiment left out is covered by repeated runs |
-| `fakes` | list or object | | Tools that must not run for real: a list of [`fake(tool, result)`](#fake), or an object of tool name to result. A result is what its calls get, or a function of the input that returns one. A tool without a fake runs for real on every run, so fake one that sends, books or charges |
+| `fakes` | list or object | | Tools that must not run for real: a list of [`fake(tool, result)`](#fake), or an object of tool name to result. A result is what its calls get, or a function of the input that returns one. A tool without a fake runs for real on every run, so fake one that sends, books or charges. A fake for a tool the agent does not have is an error before turn 1 |
+| `hermetic` | `boolean` | false | `true`: a call of a tool without a fake ends the run as an error before the tool runs, and MCP tools come from `mcp.tools.json` without contacting a server ([hermetic runs](./testing.md#hermetic-runs)). `curb test --hermetic` sets it for every scenario |
 | `runs` | `number` | 1 | How often the scenario runs, 1 to 100. `curb test --runs` overrides it. Its tools without a fake run that many times |
 | `minPassRate` | `number` | 1 | The share of completed runs that must pass, above 0 and at most 1 |
 | `expectations` | `string[]` | | Sentences about the call that a judge answers with yes, no or unknown. A no fails the run. At most 12 |
@@ -709,9 +717,9 @@ two functions.
 These are declared in `curb/testing` so their types can be used, and throw until a later version
 implements them.
 
-- `scenario` and `startCall` take `hermetic: true` (a tool call without a fake is an error).
-  `start` and `spoken` work now: see [Starting inside a skill](./testing.md#starting-inside-a-skill),
-  and `now` sets the date and time the agent sees. `start.info` must carry the keys
+- `scenario` and `startCall`: `hermetic` works now (see above), `now` sets the date and time the
+  agent sees, and `start` and `spoken` work now: see
+  [Starting inside a skill](./testing.md#starting-inside-a-skill). `start.info` must carry the keys
   the started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
   ([Agents and skills](./agents-and-skills.md)). Write `skills` in place or `as const`: a list of
   skill modules kept in a plain array no longer says which skills it holds, and is refused.
@@ -724,6 +732,7 @@ implements them.
 
 | Version | Changes |
 |---|---|
+| v1.30.0 | `hermetic` works on `scenario` and `startCall`. A fake for a tool the agent does not have is an error before turn 1, no longer a note |
 | v1.30.0 | `fake` added; `fakes` takes a list of `fake(tool, result)`. `called`, `notCalled` and `calledInOrder` take a tool's value. A skill that opens without the info its `meta.info` requires fails the turn (`SKILL_INFO_MISSING`) |
 | v1.30.0 | `withReplyStore`, `localReplyStore`, `remoteReplyStore` and `asRun` work, and `curb test` keeps replies in a local store; `now` on `scenario` and `startCall` sets the agent's clock |
 | v1.30.0 | Declared: `start`, `spoken`, `hermetic` and `now` on `scenario` and `startCall`, `fake`, `opened`, `notOpened`, tool values in `called`, `notCalled` and `calledInOrder`, and `withReplyStore`, `localReplyStore`, `remoteReplyStore`, `ReplyStore` and `StoredReply` |

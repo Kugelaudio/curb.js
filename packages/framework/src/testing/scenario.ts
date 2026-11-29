@@ -401,6 +401,7 @@ const FIELDS = [
   "client",
   "experiments",
   "fakes",
+  "hermetic",
   "runs",
   "minPassRate",
   "expectations",
@@ -536,6 +537,9 @@ function scenarioProblems(definition: unknown): string[] {
   }
   if (definition.now !== undefined && (typeof definition.now !== "string" || Number.isNaN(new Date(definition.now).getTime()))) {
     problems.push(`now must be an ISO date-time such as "2026-10-30T15:00:00Z"; got ${preview(definition.now)}.`);
+  }
+  if (definition.hermetic !== undefined && typeof definition.hermetic !== "boolean") {
+    problems.push(`hermetic must be true or false; got ${preview(definition.hermetic)}.`);
   }
   if (runs !== undefined) {
     const problem = runsProblem(runs);

@@ -52,6 +52,11 @@ export type AiSdkAgentOptions = {
 /** The model fields of an AI SDK call: the model, its sampling and its provider options. */
 type ModelCall = Pick<Parameters<typeof streamText>[0], "model" | "providerOptions" | "temperature" | "topP" | "seed">;
 
+/** A Chat Completions body without its `model`. */
+function withoutModel({ model: _model, ...body }: Record<string, unknown>): Record<string, unknown> {
+  return body;
+}
+
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
 function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall {
@@ -68,6 +73,8 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
           apiKey: config.apiKey,
           includeUsage: streamUsage,
           fetch: keepAliveFetch,
+          // "auto" names no model, so KugelAudio runs the one it picks for the account.
+          ...(modelName === "auto" ? { transformRequestBody: withoutModel } : {}),
         })(modelName),
         temperature: config.temperature,
         topP: config.topP,

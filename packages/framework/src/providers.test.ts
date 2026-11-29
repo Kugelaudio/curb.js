@@ -93,7 +93,7 @@ describe("curb/providers factories", () => {
     expect(diagnostic.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
     expect(diagnostic.message).toBe('kugelaudio.llm() got model "gpt-5.2", which KugelAudio does not serve.');
     expect(diagnostic.fix).toBe(
-      'Use one of "qwen3.8-27b", "mistral-medium-3.5-128b", or leave model unset for "qwen3.8-27b".',
+      'Use one of "qwen3.8-27b", "mistral-medium-3.5-128b", "auto", or leave model unset for "qwen3.8-27b".',
     );
   });
 });

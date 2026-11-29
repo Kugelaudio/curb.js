@@ -144,6 +144,17 @@ describe("live settings updates", () => {
     ]);
   });
 
+  it('reports and switches model "auto", the model KugelAudio picks for the account, as a model of its own', () => {
+    const settings = settingsWith({ host: ["llm"] }, kugelaudio.llm({ model: "auto", temperature: 0.7 }));
+    expect(settings.update("host", { tts: {} }).llm).toEqual({ provider: "kugelaudio", model: "auto" });
+    settings.update("host", { llm: { provider: "kugelaudio", model: "qwen3.8-27b" } });
+    expect(settings.current().llm).toStrictEqual(kugelaudio.llm({ model: "qwen3.8-27b", temperature: 0.7 }));
+    expect(settings.update("host", { llm: { provider: "kugelaudio", model: "auto" } }).llm).toEqual({
+      provider: "kugelaudio",
+      model: "auto",
+    });
+  });
+
   it("reports the voice that speaks: a Kugel TTS without one speaks its language's default", () => {
     const settings = new SessionSettings({ debug: vi.fn() });
     settings.setAdjustable({ host: ["tts.voice"] });
