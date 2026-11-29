@@ -3,18 +3,22 @@ import {
   asRun,
   converse,
   inParallel,
+  runReplies,
   scriptedCaller,
   simulatedCaller,
   startCall,
   testModel,
   type Call,
+  type ConversationReplies,
+  type RunReplies,
   type Scenario,
   type ScenarioTurn,
   type TestHost,
 } from "../../testing/index.js";
 import { aggregateScenario, scenarioRun, type ScenarioResult, type ScenarioRun } from "./aggregate.js";
-import { acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
+import { ACROSS_RUNS, acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
 import type { ExperimentDeclaration, SavedConversation, SavedScenarioSettings } from "./types.js";
+import type { TurnEnd } from "./replies.js";
 import { runUsage } from "./usage.js";
 import type { RunUsage } from "./types.js";
 
@@ -98,6 +102,8 @@ export type ScenarioRunParams = {
  * turn reports an error; then assessed. A tool without a fake runs for real, unless the run is
  * hermetic (the scenario's `hermetic` or `--hermetic`): then calling it ends the run as an error. `onCall` hears the
  * call when it starts, `onDeclared` the agent's experiments, `onTurn` each turn as it ends.
+ * `replies`, on a host with a reply store, makes the conversation's `replies` from what the store
+ * answered in the run and how many requests it had made when each turn ended.
  */
 export async function playRun(
   params: ScenarioRunParams & {
@@ -105,6 +111,7 @@ export async function playRun(
     onTurn?: (turn: ScenarioTurn) => void;
     onCall?: (call: Call) => void;
     onDeclared?: (declared: readonly ExperimentDeclaration[]) => void;
+    replies?: (replies: RunReplies, ends: readonly TurnEnd[]) => ConversationReplies;
   },
 ): Promise<SavedConversation> {
   // Every model request of the run is keyed by it: `runs: 3` keeps three samples of each.
@@ -135,9 +142,13 @@ async function playRunAs(params: Parameters<typeof playRun>[0]): Promise<SavedCo
       : scenario.caller
         ? simulatedCaller(scenario.caller, { model: callerModel })
         : scriptedCaller(scenario.turns!);
+  const ends: TurnEnd[] = [];
   const played = await converse(call, caller, {
     ...(scenario.maxTurns === undefined ? {} : { maxTurns: scenario.maxTurns }),
-    ...(params.onTurn ? { onTurn: params.onTurn } : {}),
+    onTurn: (turn) => {
+      ends.push({ turn: turn.turn, requests: runReplies()?.requests.length ?? 0 });
+      params.onTurn?.(turn);
+    },
   });
   const { format, version, source: _call, ...rest } = played;
   const record = {
@@ -149,7 +160,8 @@ async function playRunAs(params: Parameters<typeof playRun>[0]): Promise<SavedCo
   } as Omit<SavedConversation, "assessment">;
   const assessment = await assessConversation({ record, settings: assessmentSettings(scenario), judge: judgeModel });
   const usage = runUsage({ agent: played.usage?.agent ?? null, caller: callerModel.usage(), judge: judgeModel.usage() });
-  return { ...record, usage, assessment };
+  const replies = params.replies && runReplies();
+  return { ...record, usage, assessment, ...(params.replies && replies ? { replies: params.replies(replies, ends) } : {}) };
 }
 
 /**
@@ -215,15 +227,41 @@ export async function runScenario(
  * when the scenario is in the project and has them), on a judge model of their own, then
  * `aggregateScenario`.
  */
+/** How many requests of a scenario's checks across runs the reply store answered, and how many
+ * went to a model. */
+export type AcrossRunsReplies = { stored: number; live: number };
+
 export async function summarizeScenario(
-  params: Parameters<typeof aggregateScenario>[0] & { scenario: Scenario | null; host: TestHost; judgeModel?: string },
+  params: Parameters<typeof aggregateScenario>[0] & {
+    scenario: Scenario | null;
+    host: TestHost;
+    judgeModel?: string;
+    /** Plays the checks across runs, with the first model request it refused (`--max-tokens`). */
+    guard?: <T>(play: () => Promise<T>) => Promise<{ value: T; refused: string | null }>;
+    /** Told what the reply store answered for the checks across runs, once they were played. */
+    onAcrossRunsReplies?: (replies: AcrossRunsReplies) => void;
+  },
 ): Promise<ScenarioResult> {
-  const { scenario, host, judgeModel, ...rest } = params;
-  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null } | undefined;
+  const { scenario, host, judgeModel, guard, onAcrossRunsReplies, ...rest } = params;
+  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null; error?: string } | undefined;
   if (scenario?.expectRuns) {
     const judge = await testModel({ host, role: "judge", ...(judgeModel === undefined ? {} : { model: judgeModel }) });
-    const checks = await acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
-    if (checks) acrossRuns = { checks, usage: runUsage({ agent: null, caller: null, judge: judge.usage() }) };
+    // One run scope for all of them, keyed as run 0 as outside any: the store counts their
+    // requests, and the first it lacks sends the rest to the model, as it always did.
+    const play = () =>
+      asRun(0, async () => {
+        try {
+          return await acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
+        } finally {
+          const replies = runReplies();
+          if (replies) onAcrossRunsReplies?.({ stored: replies.stored, live: replies.live });
+        }
+      });
+    const { value: checks, refused } = guard ? await guard(play) : { value: await play(), refused: null };
+    const usage = runUsage({ agent: null, caller: null, judge: judge.usage() });
+    // A refused request says nothing about the agent: the checks it was for are not judged.
+    if (refused !== null) acrossRuns = { checks: [{ name: `${ACROSS_RUNS}not made`, pass: false, notJudged: true, detail: refused }], usage, error: refused };
+    else if (checks) acrossRuns = { checks, usage };
   }
   return aggregateScenario({ ...rest, ...(acrossRuns ? { acrossRuns } : {}) });
 }

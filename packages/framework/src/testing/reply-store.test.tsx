@@ -186,7 +186,14 @@ describe("withReplyStore", () => {
     });
     expect(seen.agent).toHaveLength(4);
     expect(store.gets - gets).toBe(1);
-    expect(replies).toEqual({ stored: 0, live: 2 });
+    expect(replies).toMatchObject({ stored: 0, live: 2 });
+    // Each request, in order, with who asked, whether it went live, and a digest of each part.
+    expect(replies!.requests.map((request) => [request.role, request.live, request.messages.length])).toEqual([
+      ["agent", true, 1],
+      ["agent", true, 3],
+    ]);
+    expect(Object.keys(replies!.requests[0]!.parts)).toEqual(["model", "settings", "system", "tools", "context"]);
+    expect(replies!.requests[0]!.parts.system).toMatch(/^[0-9a-f]{12}$/);
   });
 
   it("keeps one sample per run: each run of a test has replies of its own", async () => {
@@ -237,7 +244,8 @@ describe("withReplyStore", () => {
       const reply = await client(ask("Was the refund issued?"));
       return { reply: reply.text, ...runReplies() };
     });
-    expect(live).toEqual({ reply: "Answer 3.", stored: 0, live: 2 });
+    expect(live).toMatchObject({ reply: "Answer 3.", stored: 0, live: 2 });
+    expect(live.requests?.map((request) => request.live)).toEqual([true, true]);
     expect(inner).toHaveBeenCalledTimes(3);
     // A call that is not live plays the first reply the request had.
     expect((await asRun(0, () => judge()(ask("Was the refund issued?")))).text).toBe("Answer 1.");
@@ -274,8 +282,11 @@ describe("withReplyStore", () => {
     const waiter = play(leaderOver);
     release();
     // One model call for the shared opening; then each call asks the model for its follow-up.
-    expect(await leader).toEqual({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
-    expect(await waiter).toEqual({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
+    expect(await leader).toMatchObject({ opening: "Answer 2.", followUp: "Answer 3.", stored: 0, live: 2 });
+    expect(await waiter).toMatchObject({ opening: "Answer 2.", followUp: "Answer 4.", stored: 0, live: 2 });
+    // The opening the waiter shared is live in both traces, as the counts say.
+    expect((await leader).requests?.map((request) => request.live)).toEqual([true, true]);
+    expect((await waiter).requests?.map((request) => request.live)).toEqual([true, true]);
     expect(inner).toHaveBeenCalledTimes(4);
   });
 
