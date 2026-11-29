@@ -105,6 +105,11 @@ export const DEFAULT_CONSULT_TIMEOUT_SECONDS = 45;
 export const MIN_CONSULT_TIMEOUT_SECONDS = 10;
 export const MAX_CONSULT_TIMEOUT_SECONDS = 120;
 
+/** After `connect`: how long the agent waits for the host to put the person through before it
+ * takes the caller back. Longer than a host needs to give up on moving them and hang them up, so
+ * nobody is put through while the agent is talking to the caller again. */
+export const CONNECT_WAIT_MS = 45_000;
+
 /** The waits a warm transfer keeps, in milliseconds. Tests shorten them. */
 export interface WarmTiming {
   /** How long the agent waits for the person's greeting before it says the brief. */
@@ -122,7 +127,7 @@ export interface WarmTiming {
 
 const TIMING: WarmTiming = {
   greetingMs: 2_500,
-  connectMs: 30_000,
+  connectMs: CONNECT_WAIT_MS,
   lingerMs: 15_000,
   graceMs: 10_000,
   resultWaitMs: 15_000,
