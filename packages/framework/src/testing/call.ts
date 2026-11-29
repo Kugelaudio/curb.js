@@ -232,6 +232,15 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
   };
   const stopNotingSkills = runtime.subscribe(noteSkill);
+  // start.info and start.skills can show an inline server mcp.tools.json lacks. The watcher would
+  // only abort a turn not yet taken, so the call is refused here, before the opening plays.
+  const missingAtStart = options.hermetic ? missingMcpSnapshots(runtime) : [];
+  if (missingAtStart.length > 0) {
+    stopNotingTools();
+    stopWatchingSnapshots();
+    stopNotingSkills();
+    throw new Error(`startCall: ${missingAtStart.join(" ")}`);
+  }
   // false: typed text, as a host's `user_text` without a live call. On an agent with `s2s`
   // every turn goes to the back office, whose turns carry no spoken rules.
   const spoken = options.spoken !== false && !runtime.settings.s2s();
