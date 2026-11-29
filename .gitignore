@@ -10,3 +10,6 @@ node_modules
 # MCP OAuth token stores — NEVER commit (contain live access tokens)
 .mcp-auth/
 
+
+# create-curb.js template-check.test.mjs scaffolds here and removes it after.
+.template-check-*/

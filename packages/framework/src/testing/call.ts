@@ -9,6 +9,7 @@ import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake, UnfakedTool } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
+import { runtimeSkills, skillPathsOfComponent, type RuntimeSkills } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
 import { getMcpManager } from "../mcp/manager.js";
@@ -26,7 +27,7 @@ import {
   type ScenarioCallOptions,
   type ScenarioConfirmation,
   type ScenarioFake,
-  type ScenarioFakeEntry,
+  type ScenarioFakes,
   type ScenarioSkill,
   type ScenarioToolCall,
   type ScenarioTurn,
@@ -85,11 +86,13 @@ export type CallExperiments =
   | Readonly<Record<string, string>>
   | ((declared: readonly ExperimentDeclaration[]) => Readonly<Record<string, string>>);
 
-export type StartCallOptions = ScenarioCallOptions & {
+/** `Skills` is what `start.skills` starts, so `start.info` must carry what their `meta.info`
+ * requires; `startCall` infers it. */
+export type StartCallOptions<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = ScenarioCallOptions<Skills> & {
   /** Tools that must not run for real, by name, each with the result its calls get, or a
    * function of the validated input that returns one. Only `onSubmit` is replaced: the input is
    * checked as on a real call, and a `confirm` tool still waits for the caller's yes. */
-  fakes?: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[];
+  fakes?: Readonly<Record<string, ScenarioFake>>;
   /** Page info the call starts with, as the page an agent is embedded in sends it. */
   client?: Readonly<Record<string, string>>;
   /** The variant the call gets in the agent's experiments. */
@@ -98,13 +101,24 @@ export type StartCallOptions = ScenarioCallOptions & {
   host?: TestHost;
 };
 
+/** What {@link startCall} takes: {@link StartCallOptions} whose `fakes` may also be a list of
+ * `fake(tool, result)`. */
+export type StartCallInput<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = Omit<
+  StartCallOptions<Skills>,
+  "fakes"
+> & {
+  fakes?: ScenarioFakes;
+};
+
 /**
  * Start a call of the project's agent: a fresh agent built the way a call builds it, the fakes
  * in place and the page info and variants on the call, then the agent's opening when it speaks
  * first. Without a host, the project is prepared first (see `projectHost`). Throws when a fake,
  * the page info or a variant is one the agent cannot take.
  */
-export async function startCall(options: StartCallOptions = {}): Promise<Call> {
+export async function startCall<const Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]>(
+  options: StartCallInput<Skills> = {},
+): Promise<Call> {
   let fakesGiven: Readonly<Record<string, ScenarioFake>> | undefined;
   try {
     fakesGiven = options.fakes === undefined ? undefined : fakesByName(options.fakes);
@@ -152,11 +166,6 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
   runtime.setEndCallRequest(() => {
     hungUp = true;
   });
-  const setupProblems = [
-    ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
-    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
-  ];
-  if (setupProblems.length > 0) throw new Error(`startCall: ${setupProblems.join(" ")}`);
   // A hermetic call stops at the first call of a tool without a fake (the tool does not run), and
   // when a skill it opens shows an MCP server mcp.tools.json lacks: the turn is cut off, and the
   // call ends as an error.
@@ -213,12 +222,26 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
   if (Object.keys(callInfo).length > 0) session.updateInfo(callInfo);
 
   // Every skill the call has open at some point: the started ones, then each the agent opens.
-  const startedSkills = openStartSkills(runtime, options.start?.skills ?? []);
+  // A plain array is refused by its type alone; at run time it is a list like any other.
+  const startedSkills = openStartSkills(runtime, (options.start?.skills ?? []) as readonly ScenarioSkill[]);
   const opened = [...startedSkills];
   const noteSkill = () => {
     for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
   };
   const stopNotingSkills = runtime.subscribe(noteSkill);
+  // Checked once start.info is set and start.skills are open, before the opening plays: a started
+  // skill can show a tool whose name comes from the info, or an inline server mcp.tools.json
+  // lacks. The watcher would only abort a turn not yet taken.
+  const setupProblems = [
+    ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
+    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
+  ];
+  if (setupProblems.length > 0) {
+    stopNotingTools();
+    stopWatchingSnapshots();
+    stopNotingSkills();
+    throw new Error(`startCall: ${setupProblems.join(" ")}`);
+  }
   // false: typed text, as a host's `user_text` without a live call. On an agent with `s2s`
   // every turn goes to the back office, whose turns carry no spoken rules.
   const spoken = options.spoken !== false && !runtime.settings.s2s();
@@ -305,8 +328,8 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
     close() {
       closed = true;
       stopNotingTools();
-      stopNotingSkills();
       stopWatchingSnapshots();
+      stopNotingSkills();
     },
   };
 }
@@ -319,16 +342,19 @@ export async function startCall(options: StartCallOptions = {}): Promise<Call> {
  */
 function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSkill[]): string[] {
   if (skills.length === 0) return [];
-  const known = runtime.skillCatalog().skills.map((skill) => skill.path);
+  // The agent's routes as its discovery registered them: nothing is rendered to find them.
+  const own = runtimeSkills(runtime);
+  if (own === undefined) {
+    throw new Error(
+      "startCall: start.skills needs the agent as curb builds it (projectHost(), or a host on createVoiceAgentBundle): " +
+        "this host's runtime was not built from a discovered agent, so which skills it has is unknown.",
+    );
+  }
+  const known = own.paths;
   const problems: string[] = [];
   const paths = skills.flatMap((skill, index) => {
-    let path: string;
-    try {
-      path = skillPathOf(skill);
-    } catch (error) {
-      problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
-    }
+    const path = typeof skill === "string" ? routePathOf(skill, index, problems) : modulePathOf(skill, own, index, problems);
+    if (path === undefined) return [];
     if (!known.includes(path)) {
       problems.push(`start.skills[${index}]: "${path}" is not one of the agent's skills (it has ${listed(known)}).`);
       return [];
@@ -347,6 +373,44 @@ function openStartSkills(runtime: AgentSiteRuntime, skills: readonly ScenarioSki
   }
   return [...new Set(paths)];
 }
+
+/** A route path a test gives, checked for its form; undefined, with the problem noted, when it is
+ * no route path. */
+function routePathOf(skill: string, index: number, problems: string[]): string | undefined {
+  try {
+    return skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** The path of the selected agent's own skill a module renders, resolved against that agent's
+ * routes alone. What other discovered agents hold only shapes the problem when there is none. */
+function modulePathOf(skill: Exclude<ScenarioSkill, string>, own: RuntimeSkills, index: number, problems: string[]): string | undefined {
+  const paths = own.components.get(skill.default) ?? [];
+  if (paths.length === 1) return paths[0];
+  const at = `start.skills[${index}]: the skill module${moduleTitle(skill)}`;
+  if (paths.length > 1) {
+    problems.push(`${at} renders several of this agent's skills (${listed(paths)}); give the route path of the one you mean.`);
+    return undefined;
+  }
+  const elsewhere = skillPathsOfComponent(skill.default);
+  if (elsewhere.length > 0) {
+    problems.push(
+      `${at} is the skill ${listed(elsewhere)} of another agent, not of this one. Import the module from this agent's own skill.tsx, or give its route path.`,
+    );
+    return undefined;
+  }
+  try {
+    skillPathOf(skill);
+  } catch (error) {
+    problems.push(`start.skills[${index}]: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return undefined;
+}
+
+const moduleTitle = (skill: Exclude<ScenarioSkill, string>) => (skill.meta?.title ? ` "${skill.meta.title}"` : "");
 
 const listed = (names: readonly string[]) => (names.length > 0 ? names.map((item) => `"${item}"`).join(", ") : "none");
 

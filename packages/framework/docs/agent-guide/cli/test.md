@@ -18,10 +18,10 @@ npx curb test [filter] [options]
 | `--report <file>` | Also writes the report as Markdown. `GITHUB_STEP_SUMMARY` gets it too |
 | `--rejudge <run>` | Checks the conversations of a [saved run](../test-runs.md) again without running the agent: `latest`, a run's id, or a file |
 | `--changed <ref>` | Runs only the scenarios a change since `<ref>` can affect ([below](#only-what-a-change-affects)). `<ref>` is a branch or commit, such as `origin/main` |
+| `--hermetic` | Runs every scenario [hermetic](../testing.md#hermetic-runs): a call of a tool without a fake ends the run as an error before the tool runs, and MCP tools come from `mcp.tools.json` without contacting a server |
 | `--live` | Sends every request to the model: no [reply store](#the-reply-store), and the real clock instead of the fixed one. What `curb test` did before it had a store |
 | `--dry` | Calls no model: lists which scenarios would go live, from which turn, and what changed ([below](#the-reply-store)). Saves nothing |
 | `--max-tokens <n>` | Starts no live request once the live requests used `n` tokens. The runs that needed one end as errors, and the exit code is 3 |
-| `--hermetic` | Runs every scenario [hermetic](../testing.md#hermetic-runs): a call of a tool without a fake ends the run as an error before the tool runs, and MCP tools come from `mcp.tools.json` without contacting a server |
 | `--json` | Prints one JSON object |
 
 ## The reply store
@@ -62,13 +62,23 @@ Dry run, no model called: 1 of 2 scenario(s) would go live.
   greets (src/agent/greets.scenario.ts): stored
 ```
 
+A scenario's checks across its runs (`expectRuns`) are played on the store too: when one of their
+`model()` requests is not in it, the scenario says `live in the checks across runs`, and `--json`
+gives it `acrossRuns: "live"`; when a run would go live itself, those checks are not played and
+are `"unknown"`, since they read every run. `--dry` writes nothing to any store either: a reply the remote store
+answers is not copied into the local one. A real run says the same of a scenario whose checks
+across runs went to a model, and counts their requests in its `replies`.
+
 The scenarios a change since the last commit can affect (as [`--changed`](#only-what-a-change-affects)
 decides, against `HEAD`) run first, so the ones most likely to differ report soonest; `--changed`
 itself still runs only those.
 
 `--max-tokens <n>` caps a run's live tokens: once the requests that went to a model used `n`, no
 further request starts, and each run that needed one ends as an error, so it says nothing about the
-agent. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
+agent, even when the request was one a simulated caller could do without. It holds for
+`--rejudge` as well, whose judge requests count. When the checks across a scenario's runs (`expectRuns`) need a
+request the limit refused, they show as `across runs: not made`, and the scenario is an error
+unless its runs failed it. The report says where it stopped, and the exit code is 3. The store's hits cost nothing and do
 not count.
 
 ## Since the last version
@@ -151,9 +161,9 @@ npx curb test --live
 
 | Version | Changes |
 |---|---|
-| v1.30.0 | `--live`, `--dry` and `--max-tokens <n>` (exit code 3); each scenario reports `stored` or from which turn it went live and why; the Tokens line and `--json` (`store`) split live tokens from those the reply store saved; the scenarios a change can affect run first |
 | v1.30.0 | `--hermetic`, and a scenario's `hermetic` |
 | v1.30.0 | A fake for a tool the agent does not have is an error before the first turn, no longer a note after the run |
+| v1.30.0 | `--live`, `--dry` and `--max-tokens <n>` (exit code 3); each scenario reports `stored` or from which turn it went live and why; the Tokens line and `--json` (`store`) split live tokens from those the reply store saved; the scenarios a change can affect run first |
 | v1.27.0 | `--changed <ref>` runs only the scenarios a change since `<ref>` can affect |
 | v1.27.0 | The judge does not count `claimed_without_tool` when the tool it names ran and succeeded by then (judge prompt 4). The simulated caller ends the call once its goal is done, also when the agent asks whether there is anything else (caller prompt 4) |
 | v1.25.0 | `--runs` runs scripted scenarios that many times too |

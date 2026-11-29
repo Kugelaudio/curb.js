@@ -16,7 +16,7 @@ import {
   type TestHost,
 } from "../../testing/index.js";
 import { aggregateScenario, scenarioRun, type ScenarioResult, type ScenarioRun } from "./aggregate.js";
-import { acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
+import { ACROSS_RUNS, acrossRunsChecks, assessConversation, assessmentSettings } from "./assess.js";
 import type { ExperimentDeclaration, SavedConversation, SavedScenarioSettings } from "./types.js";
 import type { TurnEnd } from "./replies.js";
 import { runUsage } from "./usage.js";
@@ -124,10 +124,10 @@ async function playRunAs(params: Parameters<typeof playRun>[0]): Promise<SavedCo
     host,
     ...(scenario.fakes ? { fakes: scenario.fakes } : {}),
     ...(scenario.client ? { client: scenario.client } : {}),
-    ...(scenario.now === undefined ? {} : { now: scenario.now }),
     ...(params.hermetic || scenario.hermetic ? { hermetic: true } : {}),
     ...(scenario.start ? { start: scenario.start } : {}),
     ...(scenario.spoken === undefined ? {} : { spoken: scenario.spoken }),
+    ...(scenario.now === undefined ? {} : { now: scenario.now }),
     experiments: (declared) => {
       params.onDeclared?.(declared);
       return runVariants({ file, name }, declared, scenario, run);
@@ -227,15 +227,41 @@ export async function runScenario(
  * when the scenario is in the project and has them), on a judge model of their own, then
  * `aggregateScenario`.
  */
+/** How many requests of a scenario's checks across runs the reply store answered, and how many
+ * went to a model. */
+export type AcrossRunsReplies = { stored: number; live: number };
+
 export async function summarizeScenario(
-  params: Parameters<typeof aggregateScenario>[0] & { scenario: Scenario | null; host: TestHost; judgeModel?: string },
+  params: Parameters<typeof aggregateScenario>[0] & {
+    scenario: Scenario | null;
+    host: TestHost;
+    judgeModel?: string;
+    /** Plays the checks across runs, with the first model request it refused (`--max-tokens`). */
+    guard?: <T>(play: () => Promise<T>) => Promise<{ value: T; refused: string | null }>;
+    /** Told what the reply store answered for the checks across runs, once they were played. */
+    onAcrossRunsReplies?: (replies: AcrossRunsReplies) => void;
+  },
 ): Promise<ScenarioResult> {
-  const { scenario, host, judgeModel, ...rest } = params;
-  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null } | undefined;
+  const { scenario, host, judgeModel, guard, onAcrossRunsReplies, ...rest } = params;
+  let acrossRuns: { checks: ScenarioResult["checks"]; usage: RunUsage | null; error?: string } | undefined;
   if (scenario?.expectRuns) {
     const judge = await testModel({ host, role: "judge", ...(judgeModel === undefined ? {} : { model: judgeModel }) });
-    const checks = await acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
-    if (checks) acrossRuns = { checks, usage: runUsage({ agent: null, caller: null, judge: judge.usage() }) };
+    // One run scope for all of them, keyed as run 0 as outside any: the store counts their
+    // requests, and the first it lacks sends the rest to the model, as it always did.
+    const play = () =>
+      asRun(0, async () => {
+        try {
+          return await acrossRunsChecks(scenario.expectRuns, rest.conversations, judge);
+        } finally {
+          const replies = runReplies();
+          if (replies) onAcrossRunsReplies?.({ stored: replies.stored, live: replies.live });
+        }
+      });
+    const { value: checks, refused } = guard ? await guard(play) : { value: await play(), refused: null };
+    const usage = runUsage({ agent: null, caller: null, judge: judge.usage() });
+    // A refused request says nothing about the agent: the checks it was for are not judged.
+    if (refused !== null) acrossRuns = { checks: [{ name: `${ACROSS_RUNS}not made`, pass: false, notJudged: true, detail: refused }], usage, error: refused };
+    else if (checks) acrossRuns = { checks, usage };
   }
   return aggregateScenario({ ...rest, ...(acrossRuns ? { acrossRuns } : {}) });
 }

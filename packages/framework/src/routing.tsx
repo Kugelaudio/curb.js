@@ -24,7 +24,9 @@ export type SkillMeta = {
   icon?: string;
   /** The call info this skill needs, as a zod object keyed by info key:
    * `z.object({ "order.id": z.string() })`. Only the keys it names are checked; the call's other
-   * info (`client.*`, `experiment.*`) is never rejected. */
+   * info (`client.*`, `experiment.*`) is never rejected. Write a `meta` with `info` as
+   * `export const meta = { … } satisfies SkillMeta`: annotated `: SkillMeta`, `info` widens to any
+   * zod object and a scenario starting the skill is no longer told which keys it needs. */
   info?: z.ZodObject;
 };
 

@@ -82,6 +82,8 @@ export type {
   ScenarioExpectContext,
   ScenarioFake,
   ScenarioFakeEntry,
+  ScenarioFakes,
+  ScenarioInput,
   ScenarioRunResult,
   ScenarioSkill,
   ScenarioStart,

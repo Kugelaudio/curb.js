@@ -383,8 +383,10 @@ export default scenario({
 A skill is its module, imported from its `skill.tsx`, or its route path
 (`"/billing/refund"`). The module is the one the agent loads, so a renamed
 folder is a type error rather than a silent miss; the path is the form that
-stays stable when you move the file. A skill that is not one of the agent's
-fails the run before turn 1 and names the skills there are. The agent's opening
+stays stable when you move the file. A module counts as the very module the
+agent's own `skill.tsx` exports: another agent's skill at the same path, or a
+copy of the module, is not one of this agent's skills. A skill that is not one
+of the agent's fails the run before turn 1 and names the skills there are. The agent's opening
 (its greeting or fixed line) plays inside the started skill.
 
 `spoken` says how the turns reach the agent. `true`, the default, plays them as
@@ -630,7 +632,8 @@ The conversation stops at the first turn that reports an error.
   come between them. An entry is a tool's name, or `[name, input]`.
 - `notCalled(tool)`: the tool never ran.
 - `opened(skill)`: the call had the skill open at some point, by `start.skills`
-  or because the agent read it. A skill is its module or its route path.
+  or because the agent read it. A skill is its module or its route path; a
+  module that several skills render (one component exported twice) needs the path.
 - `notOpened(skill?)`: the agent never opened the skill; without one, it opened
   no skill beyond those of `start.skills`.
 - `said(text)` or `said(/pattern/)`: an agent reply contains the text (ignoring

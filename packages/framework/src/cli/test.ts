@@ -44,7 +44,7 @@ import {
   type TestReport,
 } from "./scenarios/report.js";
 import { conversationReplies, repliesBaseline, savedRuns, scenarioReplies } from "./scenarios/replies.js";
-import { withTokenLimit, type TokenLimit } from "./scenarios/token-limit.js";
+import { refusedRun, withTokenLimit, type TokenLimit } from "./scenarios/token-limit.js";
 import {
   DEFAULT_CONCURRENCY,
   DEFAULT_MAX_ERROR_RATE,
@@ -54,6 +54,7 @@ import {
   playRun,
   scenarioSettings,
   summarizeScenario,
+  type AcrossRunsReplies,
   uncoveredVariants,
 } from "./scenarios/run.js";
 import type { ExperimentDeclaration, SavedConversation, SavedScenarioSettings, TestModels, ThrottleStats } from "./scenarios/types.js";
@@ -263,7 +264,10 @@ export function parseTestArgs(args: readonly string[]): TestArgs {
   };
 }
 
-export type LoadedScenario = { name: string; file: string; scenario: Scenario } | { name: string; file: string; error: string };
+export type LoadedScenario =
+  /** `exportName`: what the module exports it as, `"default"` or a name. */
+  | { name: string; file: string; scenario: Scenario; exportName: string }
+  | { name: string; file: string; error: string };
 
 /** Every `*.scenario.ts` under the project's src/, as sorted paths relative to the project. */
 export function findScenarioFiles(projectRoot: string): string[] {
@@ -298,14 +302,15 @@ export async function loadScenarios(projectRoot: string, file: string): Promise<
   const exported: Array<[string, unknown]> = Object.entries(module).filter(
     ([key, value]) => key !== "default" && isScenario(value),
   );
-  if (module.default !== undefined) exported.unshift([fileName, module.default]);
+  if (module.default !== undefined) exported.unshift(["default", module.default]);
   if (exported.length === 0) {
     return [{ name: fileName, file, error: `${file} exports no scenario. Fix: export default scenario({ ... }), with scenario from "curb/testing".` }];
   }
-  return exported.map(([name, value]) => {
+  return exported.map(([exportName, value]) => {
+    const name = exportName === "default" ? fileName : exportName;
     try {
       const loaded = accepted(value as ScenarioDefinition);
-      return { name: loaded.name ?? name, file, scenario: loaded };
+      return { name: loaded.name ?? name, file, scenario: loaded, exportName };
     } catch (error) {
       return { name, file, error: `${file}: ${describe(error)}` };
     }
@@ -403,26 +408,33 @@ export async function testCommand(
     const session: TestSession = { projectRoot, run, out, loaded, started, env };
     // Scenarios play on the reply store: a request answered before is answered again without a
     // model. The token limit sits under it, so it counts only what goes to a model. --live plays
-    // on no store, and a rejudge asks the judge again on purpose, so both go to the model.
+    // on no store, and a rejudge asks the judge again on purpose, so both go to the model; a
+    // rejudge still stops at --max-tokens.
+    const limited = () => {
+      const base = host();
+      if (!run.dry && run.maxTokens === undefined) return base;
+      session.limit = withTokenLimit(base, run.dry ? 0 : run.maxTokens!, () =>
+        run.dry
+          ? "curb test --dry sends no request to a model, and the reply store holds no reply to this one."
+          : `curb test --max-tokens ${run.maxTokens}: the live requests used ${session.limit!.spent()} tokens, so this one was not sent.`,
+      );
+      return session.limit.host;
+    };
     const stored = () => {
-      let base = host();
-      if (run.dry || run.maxTokens !== undefined) {
-        session.limit = withTokenLimit(base, run.dry ? 0 : run.maxTokens!, () =>
-          run.dry
-            ? "curb test --dry sends no request to a model, and the reply store holds no reply to this one."
-            : `curb test --max-tokens ${run.maxTokens}: the live requests used ${session.limit!.spent()} tokens, so this one was not sent.`,
-        );
-        base = session.limit.host;
-      }
+      const base = limited();
       if (run.live) return base;
       const stores = options.stores ?? (options.host ? [] : replyStores(env));
-      return stores.length > 0 ? withReplyStore(base, [...stores]) : base;
+      // --dry saves nothing: a reply one store answers is not copied into the stores before it.
+      return stores.length > 0 ? withReplyStore(base, run.dry ? stores.map(readOnly) : [...stores]) : base;
     };
-    return run.rejudge === undefined ? await runScenarios(session, stored) : await rejudge(session, run.rejudge, host);
+    return run.rejudge === undefined ? await runScenarios(session, stored) : await rejudge(session, run.rejudge, limited);
   } finally {
     restoreConsole();
   }
 }
+
+/** `store` answering what it holds and keeping nothing. */
+const readOnly = (store: ReplyStore): ReplyStore => ({ get: (key) => store.get(key), put: async () => {} });
 
 /** The stores `curb test` keeps replies in: the local one, then the remote one
  * `CURB_REPLY_STORE_URL` names. */
@@ -561,11 +573,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
   const host = hostOf();
   if (run.dry) return dryRun(session, host, selected, baseline);
   const before = host.throttle?.stats();
-  const choice = {
-    ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }),
-    ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
-    ...(run.hermetic ? { hermetic: true } : {}),
-  };
+  const choice = runChoice(run);
   const printed = inOrder(run.json ? () => {} : out, selected.length);
   const reports: ScenarioReport[] = [];
   const settingsOf: Array<SavedScenarioSettings | undefined> = [];
@@ -623,7 +631,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
       const write = (text: string) => printed.write(index, text);
       if (cannotBeAssessed(conversationsOf[index]!, settings.runs, DEFAULT_MAX_ERROR_RATE)) notStarted[index]! += 1;
       else {
-        const conversation = await playRun({
+        const play = () => playRun({
           scenario: entry.scenario,
           name: entry.name,
           file: entry.file,
@@ -635,13 +643,19 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
           ...(once ? { onTurn: (turn: ScenarioTurn) => write(formatTurn(turn)) } : {}),
           ...(replyStoreStats(host) ? { replies: (replies, ends) => conversationReplies(replies, ends, baseline.requestsOf(entry.file, entry.name, at + 1)) } : {}),
         });
+        // A run that needed a request --max-tokens refused is an error, even where the caller caught it.
+        const limited = session.limit ? await session.limit.track(play) : { value: await play(), refused: null };
+        const conversation = refusedRun(limited.value, limited.refused);
         conversationsOf[index]!.push(conversation);
         if (!once) write(formatRunLine(scenarioRun(conversation), settings.runs));
       }
       left[index]! -= 1;
       if (left[index]! > 0) return;
 
+      let acrossRunsReplies: AcrossRunsReplies | undefined;
       const result = await summarizeScenario({
+        ...(session.limit ? { guard: session.limit.track } : {}),
+        onAcrossRunsReplies: (replies) => void (acrossRunsReplies = replies),
         scenario: entry.scenario,
         host,
         ...(choice.judgeModel === undefined ? {} : { judgeModel: choice.judgeModel }),
@@ -654,7 +668,7 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
           ...uncoveredVariants(declaredOf[index]!, entry.scenario, conversationsOf[index]!.map((saved) => saved.experiments)),
         ],
       });
-      const replies = scenarioReplies(conversationsOf[index]!);
+      const replies = scenarioReplies(conversationsOf[index]!, acrossRunsReplies);
       if (replies) result.replies = replies;
       write(once ? formatChecks(result) : formatRepeated(result));
       reports[index] = result;
@@ -687,6 +701,15 @@ function affectedFirst<T extends { name: string; file: string }>(root: string, e
   return [...entries].sort((a, b) => first(a) - first(b));
 }
 
+/** What every run of `curb test` plays with, a real run or `--dry`: the models it names, and `--hermetic`. */
+function runChoice(run: TestArgs): { callerModel?: string; judgeModel?: string; hermetic?: true } {
+  return {
+    ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }),
+    ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
+    ...(run.hermetic ? { hermetic: true as const } : {}),
+  };
+}
+
 /**
  * `curb test --dry`: play every run with no model to ask (the token limit is 0), so each goes as
  * far as the reply store answers it, and list per scenario "stored" or where it would go live
@@ -694,7 +717,7 @@ function affectedFirst<T extends { name: string; file: string }>(root: string, e
  */
 async function dryRun(session: TestSession, host: TestHost, selected: readonly LoadedScenario[], baseline: ReturnType<typeof repliesBaseline>): Promise<number> {
   const { run, out } = session;
-  const choice = { ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }), ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }) };
+  const choice = runChoice(run);
   const jobs = selected.flatMap((entry, index) => ("scenario" in entry ? Array.from({ length: scenarioSettings({ scenario: entry.scenario, name: entry.name, file: entry.file, runs: run.runs }).runs }, (_, at) => ({ index, at })) : []));
   const conversationsOf: SavedConversation[][] = selected.map(() => []);
   await inParallel(
@@ -714,17 +737,43 @@ async function dryRun(session: TestSession, host: TestHost, selected: readonly L
     },
     { concurrency: run.concurrency, host },
   );
+  // The checks across runs ask a model too: played on the same store, a request it lacks is refused.
+  const acrossRuns = await Promise.all(
+    selected.map(async (entry, index) => {
+      if ("error" in entry || !entry.scenario.expectRuns) return null;
+      // The checks read every run: with one cut short, what they would ask is not known yet.
+      const conversations = conversationsOf[index]!;
+      if (conversations.some((conversation) => conversation.replies?.from || conversation.assessment.outcome === "error")) return "unknown" as const;
+      const settings = scenarioSettings({ scenario: entry.scenario, name: entry.name, file: entry.file, runs: run.runs });
+      const { refused } = await session.limit!.track(() =>
+        summarizeScenario({
+          scenario: entry.scenario,
+          host,
+          ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
+          settings,
+          conversations,
+          maxErrorRate: DEFAULT_MAX_ERROR_RATE,
+          durationMs: 0,
+          notes: [],
+        }),
+      );
+      return refused === null ? ("stored" as const) : ("live" as const);
+    }),
+  );
   const scenarios: DryReport["scenarios"] = selected.map((entry, index) => {
     if ("error" in entry) return { name: entry.name, file: entry.file, error: entry.error };
     const conversations = [...conversationsOf[index]!].sort((a, b) => a.scenario.run - b.scenario.run);
     const replies = scenarioReplies(conversations);
-    const live = conversations.some((conversation) => conversation.replies?.from) || !replies;
+    const across = acrossRuns[index];
+    const runsLive = conversations.some((conversation) => conversation.replies?.from) || !replies;
+    const summary = replies?.summary ?? "live (no reply store: --dry needs one)";
     return {
       name: entry.name,
       file: entry.file,
-      live,
-      summary: replies?.summary ?? "live (no reply store: --dry needs one)",
+      live: runsLive || across === "live",
+      summary: across !== "live" ? summary : runsLive ? `${summary}, and in the checks across runs` : "live in the checks across runs",
       runs: conversations.map((conversation) => ({ run: conversation.scenario.run, from: conversation.replies?.from ?? null })),
+      ...(across ? { acrossRuns: across } : {}),
     };
   });
   const exitCode = selected.some((entry) => "error" in entry) ? TEST_EXIT_CODES.fail : TEST_EXIT_CODES.pass;
@@ -851,6 +900,7 @@ async function rejudge(session: TestSession, which: string, hostOf: () => TestHo
     const { was, scenario, settings, judged } = plans[index]!;
     const gone = was.file ? `${was.file} no longer holds a scenario named "${was.name}"` : `"${was.name}" is no scenario of the project`;
     const result = await summarizeScenario({
+      ...(session.limit ? { guard: session.limit.track } : {}),
       scenario,
       host,
       ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),

@@ -13,38 +13,8 @@ import {
   mergeAuthoringDiagnostics,
   type AuthoringDiagnostic,
 } from "./authoring.js";
+import { MCP_TOOLS_FILE, type McpToolsSnapshot } from "./mcp/snapshot.js";
 import type { McpToolInfo } from "./mcp/to-tool-definition.js";
-
-/** The file's name, at the project root. */
-export const MCP_TOOLS_FILE = "mcp.tools.json";
-
-/** What `mcp.tools.json` holds: the tools each MCP server lists, by server id. */
-export type McpToolsSnapshot = {
-  format: "curb.mcp-tools";
-  version: 1;
-  servers: Record<string, { tools: McpToolInfo[] }>;
-};
-
-/** The snapshot in `text`, or why it is none. */
-export function readMcpToolsSnapshot(text: string): { snapshot: McpToolsSnapshot } | { problem: string } {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    return { problem: `${MCP_TOOLS_FILE} is not JSON: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  const record = value as Partial<McpToolsSnapshot> | null;
-  if (!isRecord(record) || record.format !== "curb.mcp-tools" || record.version !== 1 || !isRecord(record.servers)) {
-    return { problem: `${MCP_TOOLS_FILE} is not an MCP tools snapshot (format "curb.mcp-tools", version 1, servers)` };
-  }
-  for (const [id, server] of Object.entries(record.servers)) {
-    const tools = isRecord(server) ? server.tools : undefined;
-    if (!Array.isArray(tools) || tools.some((tool) => !isRecord(tool) || typeof tool.name !== "string" || !tool.name)) {
-      return { problem: `${MCP_TOOLS_FILE}: servers.${id}.tools must be a list of tools, each with a name` };
-    }
-  }
-  return { snapshot: record as McpToolsSnapshot };
-}
 
 /** The tool names the snapshot lists, by server id. */
 export function snapshotToolNames(snapshot: McpToolsSnapshot): Record<string, string[]> {
@@ -65,7 +35,8 @@ export function diagnoseMcpToolsStale(options: {
   const diagnostics: AuthoringDiagnostic[] = [];
   for (const id of Object.keys(listed).sort()) {
     const now = new Map(listed[id]!.map((tool) => [tool.name, tool] as const));
-    const saved = snapshot.servers[id];
+    // An own entry only: a server id such as "constructor" must not find Object's.
+    const saved = Object.hasOwn(snapshot.servers, id) ? snapshot.servers[id] : undefined;
     let differences: string[];
     if (!saved) {
       differences = [`the file holds no tools of it, and it lists ${now.size}`];

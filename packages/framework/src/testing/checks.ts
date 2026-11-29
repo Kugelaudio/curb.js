@@ -344,6 +344,8 @@ export function expectContext(
 }
 
 /** The route path of the skill an `opened` or `notOpened` check names; throws, naming the helper. */
+/** The route path a check names a skill by, worked out from the skill alone and never from what
+ * the record opened: a module several discovered skills render is refused, asking for the path. */
 function skillArgument(helper: string, skill: ScenarioSkill): string {
   try {
     return skillPathOf(skill);

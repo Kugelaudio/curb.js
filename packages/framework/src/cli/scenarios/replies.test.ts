@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ReplyRequest } from "../../testing/index.js";
-import { changedPart, conversationReplies, scenarioReplies } from "./replies.js";
+import type { ReplyRequest, TestRun } from "../../testing/index.js";
+import { changedPart, conversationReplies, repliesBaseline, scenarioReplies } from "./replies.js";
 import type { SavedConversation } from "./types.js";
 
 const request = (role: ReplyRequest["role"], changes: Partial<ReplyRequest["parts"]> = {}, messages: string[] = [], live = true): ReplyRequest => ({
@@ -40,6 +40,18 @@ describe("what changed in a request the store could not answer", () => {
   });
 });
 
+describe("the requests a run is compared with", () => {
+  it("come from the newest saved run that played it, never from a rejudged one", () => {
+    const saved = (requests: ReplyRequest[], rejudgedFrom?: string) =>
+      ({ ...(rejudgedFrom ? { rejudgedFrom } : {}), conversations: [{ scenario: { file: "a.scenario.ts", name: "a", run: 1 }, replies: { stored: 0, live: 1, requests } }] }) as unknown as TestRun;
+    const older = [request("agent", { system: "old" })];
+    const newer = [request("agent", { system: "new" })];
+    // Newest first: a rejudge of the older run, saved after the newer one.
+    const baseline = repliesBaseline([saved(older, "older-run"), saved(newer), saved(older)]);
+    expect(baseline.requestsOf("a.scenario.ts", "a", 1)).toEqual(newer);
+  });
+});
+
 describe("a scenario's replies line", () => {
   const conversation = (run: number, replies: SavedConversation["replies"]) => ({ scenario: { run }, replies }) as SavedConversation;
 
@@ -52,6 +64,10 @@ describe("a scenario's replies line", () => {
       summary: "live from turn 2 (context changed) in 2 of 3 runs",
     });
     expect(scenarioReplies([conversation(1, undefined)])).toBeUndefined();
+    // The checks across runs count too, and say so when they went to a model.
+    expect(scenarioReplies([conversation(1, { stored: 3, live: 0 })], { stored: 0, live: 1 })).toEqual({ stored: 3, live: 1, summary: "live in the checks across runs" });
+    expect(scenarioReplies([conversation(1, { stored: 1, live: 2, from })], { stored: 0, live: 1 })!.summary).toBe("live from turn 2 (context changed), and in the checks across runs");
+    expect(scenarioReplies([conversation(1, { stored: 3, live: 0 })], { stored: 1, live: 0 })).toEqual({ stored: 4, live: 0, summary: "stored" });
     // The agent's opening is turn 0; after the last turn, the judge or the end of the call.
     const at = (turn: number | null, role: "agent" | "judge" = "agent") => scenarioReplies([conversation(1, { stored: 0, live: 1, from: { turn, role, changed: "tools changed" } })])!.summary;
     expect(at(0)).toBe("live from the opening (tools changed)");

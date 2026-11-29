@@ -110,7 +110,7 @@ Any server that speaks it works.
 
 ```text
 GET  {base}/replies/{key}     200 gzip JSON | 404
-PUT  {base}/replies/{key}     201 | 200 (already there) | 409 (being written) | 403 (read-only) | 413 (over 1 MiB)
+PUT  {base}/replies/{key}     201 | 200 (already there) | 409 (being written, try again) | 403 (read-only) | 413 (over 1 MiB)
 Authorization: Bearer <token>
 ```
 
@@ -138,9 +138,13 @@ changes: a second `PUT` of a key the server holds keeps the first reply.
 |---|---|
 | `201` | Stored |
 | `200` | The server already holds a reply for `key`; it kept that one |
-| `409` | Another write of the same `key` is in progress. Curb treats it like `200`: the reply will be there, and the test never fails because of it |
+| `409` | Another write of the same `key` is in progress and has not stored it yet. Curb sends the `PUT` again after 1, 2 and 4 seconds; a `200` or `201` then means the reply is stored. If none comes, Curb stops trying for this run: the test never fails because of it, and a later run asks the model again |
 | `403` | The token may read but not write |
 | `413` | The body is over 1 MiB |
+
+A server answers `200` or `201` only once the reply is stored. Instead of `409`, it may hold the
+request until the other write ends and answer `200` if that write stored the reply, or store this
+one and answer `201` if it did not.
 
 ### The stored reply
 

@@ -10,8 +10,9 @@
  * A name is read in two ways. The scenario's values: `start`, `fakes`, and what `expect` asks
  * when it is called once with helpers that only note what they are given (no model, no
  * conversation; an `expect` that throws on the empty transcript keeps what it asked before). And
- * the file's text: every `called("...")`, `opened("...")`, `fake("...")` and the like written with
- * a literal name, so a check behind a condition, or in `expectRuns`, is read too.
+ * the scenario's own text: every `called("...")`, `opened("...")`, `fake("...")` and the like of
+ * Curb's written with a literal name in its `expect`, `expectRuns` or `fakes`, so a check behind
+ * a condition, or in `expectRuns`, is read too.
  *
  * An MCP tool (`<server>__<tool>`) of a server the agent declares is checked against
  * `mcp.tools.json` when the file lists that server, and is otherwise taken as written: its tools
@@ -50,6 +51,11 @@ export type CheckedScenario = {
   scenario: Scenario;
   /** The file's text. */
   source?: string;
+  /** What the file exports it as, `"default"` or a name: its checks are read in the text from there. */
+  exportName?: string;
+  /** The variants of the agent's experiments each run of it gets, as `curb test` resolves them
+   * (`runVariants`): their `experiment.*` info is on the call before a skill opens. */
+  runVariants?: ReadonlyArray<Readonly<Record<string, string>>>;
 };
 
 export type ScenarioDiagnosticsOptions = {
@@ -99,7 +105,7 @@ async function diagnoseScenario(options: ScenarioDiagnosticsOptions, checked: Ch
     for (const tool of Object.keys(fakesByName(scenario.fakes))) references.push({ kind: "tool", via: "fakes", name: tool });
   }
   if (typeof scenario.expect === "function") references.push(...(await probeExpect(scenario.expect)));
-  const literal = source ? literalReferences(source) : [];
+  const literal = source && checked.exportName !== undefined ? literalReferences(source, checked.exportName) : [];
   references.push(...literal);
   const keyOf = (reference: Reference) =>
     `${reference.kind}|${reference.via.replace(/\[\d+\]$/, "")}|${reference.name || reference.via}`;
@@ -156,33 +162,43 @@ async function diagnoseScenario(options: ScenarioDiagnosticsOptions, checked: Ch
 }
 
 /** SCENARIO_INFO_MISSING for each skill of `start.skills` whose `meta.info` the call's info at
- * the start does not satisfy: `start.info`, with `client.*` and `experiment.*` as the scenario
- * sets them. */
+ * the start does not satisfy on some run: `start.info`, with the scenario's `client.*` and the
+ * `experiment.*` of the variants that run gets (pinned, forced by the page info, or drawn). */
 function infoDiagnostics(
   options: ScenarioDiagnosticsOptions,
-  { scenario, name, source }: CheckedScenario,
+  { scenario, name, source, runVariants }: CheckedScenario,
   at: (line: number | undefined) => AuthoringDiagnostic["location"],
 ): AuthoringDiagnostic[] {
   const skills = scenario.start?.skills ?? [];
   if (skills.length === 0) return [];
-  const info: Record<string, unknown> = {
+  const variantsOfRuns: ReadonlyArray<Readonly<Record<string, string>>> =
+    runVariants && runVariants.length > 0 ? runVariants : [typeof scenario.experiments === "object" ? scenario.experiments : {}];
+  const infoOfRuns = variantsOfRuns.map((variants) => ({
     ...clientInfo(scenario.client ?? {}),
-    ...(typeof scenario.experiments === "object" ? experimentInfo(scenario.experiments) : {}),
+    ...experimentInfo(variants),
     ...(scenario.start?.info ?? {}),
-  };
+  }));
   const diagnostics: AuthoringDiagnostic[] = [];
   for (const skill of skills) {
     const path = resolveSkill({ kind: "skill", via: "start.skills", name: typeof skill === "string" ? skill : "", skill }, []).path;
     const schema = options.routes.find((route) => route.path === path)?.meta?.info;
     if (!path || !schema) continue;
-    const problems = skillInfoProblems(schema, info);
-    if (problems.length === 0) continue;
-    const listed = problems.map(({ key, problem }) => `"${key}" ${problem}`).join("; ");
-    const missing = problems.filter((problem) => problem.problem === "is missing").map((problem) => `"${problem.key}"`);
+    // Each problem once, from the first run that has it.
+    const problems = new Map<string, { key: string; problem: string }>();
+    for (const info of infoOfRuns) {
+      for (const problem of skillInfoProblems(schema, info)) {
+        const key = `${problem.key}|${problem.problem}`;
+        if (!problems.has(key)) problems.set(key, problem);
+      }
+    }
+    if (problems.size === 0) continue;
+    const listed = [...problems.values()].map(({ key, problem }) => `"${key}" ${problem}`).join("; ");
+    const missing = [...new Set([...problems.values()].filter((problem) => problem.problem === "is missing").map((problem) => `"${problem.key}"`))];
+    const some = infoOfRuns.length > 1 ? " on some of its runs" : "";
     diagnostics.push({
       code: AUTHORING_DIAGNOSTIC_CODES.scenarioInfoMissing,
       severity: "error",
-      message: `Scenario "${name}" starts in skill ${path}, whose meta.info requires call info that start.info does not give: ${listed}. The run fails before turn 1.`,
+      message: `Scenario "${name}" starts in skill ${path}, whose meta.info requires call info that start.info does not give${some}: ${listed}. The run fails before turn 1.`,
       location: at(lineOfName(source, "info") ?? lineOfName(source, "start")),
       fix:
         missing.length > 0
@@ -199,8 +215,9 @@ function mcpUnchecked(tool: string, options: ScenarioDiagnosticsOptions): boolea
   const at = tool.indexOf("__");
   if (at <= 0) return false;
   const server = tool.slice(0, at);
-  if (!options.mcpServers.includes(server) && !(options.mcpTools && Object.hasOwn(options.mcpTools, server))) return false;
-  const listed = options.mcpTools?.[server];
+  // An own entry only: a server id such as "constructor" must not find Object's.
+  const listed = options.mcpTools && Object.hasOwn(options.mcpTools, server) ? options.mcpTools[server] : undefined;
+  if (!options.mcpServers.includes(server) && listed === undefined) return false;
   return listed === undefined ? true : listed.includes(tool.slice(at + 2));
 }
 
@@ -279,47 +296,304 @@ async function probeExpect(expect: NonNullable<Scenario["expect"]>): Promise<Ref
 const isTool = (value: unknown): value is ScenarioTool =>
   typeof value === "object" && value !== null && typeof (value as { name?: unknown }).name === "string";
 
-/** Each tool or skill a helper of the file is given as a literal name: `called("book_slot")`,
- * `run.opened("/billing")`, `calledInOrder("a", ["b", { ... }])`, `fake("book_slot", ...)`. */
-function literalReferences(source: string): Reference[] {
-  let ast: unknown;
+/** The modules a scenario file imports Curb's test helpers from. */
+const TESTING_MODULES = new Set(["curb/testing", "curb.js/testing"]);
+/** The array methods whose callback gets one run of `expectRuns`'s runs. */
+const RUN_CALLBACKS = new Set(["every", "some", "filter", "find", "findLast", "map", "flatMap", "forEach", "reduce"]);
+
+type Scope = {
+  /** Identifiers that are a check context: `expect`'s parameter, one run of `expectRuns`. */
+  receivers: ReadonlySet<string>;
+  /** `expectRuns`'s runs. */
+  runs: ReadonlySet<string>;
+  /** Identifiers bound to a check helper, by local name: `({ called }) =>`, `import { fake }`. */
+  helpers: ReadonlyMap<string, string>;
+};
+
+/**
+ * Each tool or skill a Curb helper is given as a literal name in the scenario the file exports
+ * as `exportName`: in its `expect` (`called("book_slot")`, `({ opened }) => opened("/billing")`),
+ * its `expectRuns` (`runs.every((run) => run.called("book_slot").pass)`) and its `fakes`
+ * (`fake("book_slot", ...)`, with `fake` from "curb/testing"). A helper of the file's own, a call on
+ * anything else, and another scenario's checks are not read. A scenario the file builds in a way
+ * this does not follow (a function of the file's own) gives none: what its `expect` asks is
+ * still read by calling it.
+ */
+function literalReferences(source: string, exportName: string): Reference[] {
+  let ast: AstNode;
   try {
-    ast = parse(source, { sourceType: "module", plugins: ["typescript", "jsx"], errorRecovery: true });
+    ast = parse(source, { sourceType: "module", plugins: ["typescript", "jsx"], errorRecovery: true }) as unknown as AstNode;
   } catch {
     // KEEP-JUSTIFIED: a file that does not parse did not load either; curb test reports it.
     return [];
   }
-  const found: Reference[] = [];
-  const literal = (node: AstNode | undefined): string | undefined => {
-    if (node?.type === "StringLiteral" && typeof node.value === "string") return node.value;
-    if (node?.type === "TemplateLiteral" && Array.isArray(node.expressions) && node.expressions.length === 0) {
-      const quasis = node.quasis as AstNode[];
-      return (quasis[0]?.value as { cooked?: string } | undefined)?.cooked ?? undefined;
+  const body = ((ast.program as AstNode).body as AstNode[]) ?? [];
+  const imported = new Map<string, string>();
+  for (const statement of body) {
+    if (statement.type !== "ImportDeclaration" || !TESTING_MODULES.has((statement.source as AstNode).value as string)) continue;
+    for (const specifier of (statement.specifiers as AstNode[]) ?? []) {
+      if (specifier.type !== "ImportSpecifier") continue;
+      const importedName = keyName(specifier.imported as AstNode);
+      if (importedName) imported.set((specifier.local as AstNode).name as string, importedName);
     }
-    return undefined;
+  }
+  const definition = scenarioObject(body, exportName, imported);
+  if (!definition) return [];
+
+  const found: Reference[] = [];
+  const fakeHelpers = new Map([...imported].filter(([, name]) => name === "fake"));
+  const none: Scope = { receivers: new Set(), runs: new Set(), helpers: new Map() };
+  for (const property of (definition.properties as AstNode[]) ?? []) {
+    const key = keyName(property.key as AstNode);
+    const value = property.type === "ObjectMethod" ? property : (property.value as AstNode | undefined);
+    if (!value) continue;
+    if (key === "fakes") visitScoped(value, { ...none, helpers: fakeHelpers }, found);
+    if ((key === "expect" || key === "expectRuns") && isFunction(value)) {
+      const [first] = (value.params as AstNode[]) ?? [];
+      const scope: Scope =
+        key === "expectRuns"
+          ? { ...none, runs: new Set(first?.type === "Identifier" ? [first.name as string] : []) }
+          : first?.type === "Identifier"
+            ? { ...none, receivers: new Set([first.name as string]) }
+            : { ...none, helpers: destructuredHelpers(first) };
+      visitScoped(value.body as AstNode, scope, found);
+    }
+  }
+  return found;
+}
+
+/** The object literal of the scenario exported as `exportName`: `export default scenario({ ... })`,
+ * `export const refund = scenario({ ... })`, or one of those through a `const` and `export { }`. */
+function scenarioObject(body: readonly AstNode[], exportName: string, imported: ReadonlyMap<string, string>): AstNode | undefined {
+  const consts = new Map<string, AstNode>();
+  for (const statement of body) {
+    const declaration = statement.type === "ExportNamedDeclaration" ? (statement.declaration as AstNode | null) : statement;
+    if (declaration?.type !== "VariableDeclaration") continue;
+    for (const declarator of declaration.declarations as AstNode[]) {
+      const id = declarator.id as AstNode;
+      if (id.type === "Identifier" && declarator.init) consts.set(id.name as string, declarator.init as AstNode);
+    }
+  }
+  const objectOf = (node: AstNode | undefined, depth = 0): AstNode | undefined => {
+    if (!node || depth > 4) return undefined;
+    if (node.type === "TSSatisfiesExpression" || node.type === "TSAsExpression" || node.type === "ParenthesizedExpression") {
+      return objectOf(node.expression as AstNode, depth + 1);
+    }
+    if (node.type === "Identifier") return objectOf(consts.get(node.name as string), depth + 1);
+    if (node.type === "CallExpression") {
+      const callee = node.callee as AstNode;
+      if (callee.type !== "Identifier" || imported.get(callee.name as string) !== "scenario") return undefined;
+      const [argument] = node.arguments as AstNode[];
+      return argument?.type === "ObjectExpression" ? argument : undefined;
+    }
+    return node.type === "ObjectExpression" ? node : undefined;
   };
-  walk(ast, (node) => {
-    if (node.type !== "CallExpression") return;
-    const callee = node.callee as AstNode;
-    const helper =
-      callee.type === "Identifier" ? (callee.name as string) : callee.type === "MemberExpression" && (callee.property as AstNode).type === "Identifier" ? ((callee.property as AstNode).name as string) : undefined;
-    if (!helper) return;
-    const args = (node.arguments as AstNode[]) ?? [];
-    const line = (arg: AstNode) => (arg.loc as { start: { line: number } } | undefined)?.start.line;
-    if (SKILL_HELPERS.has(helper)) {
-      const name = literal(args[0]);
-      if (name !== undefined && name.startsWith("/")) found.push({ kind: "skill", via: `${helper}()`, name, skill: name, line: line(args[0]!) });
+  for (const statement of body) {
+    if (statement.type === "ExportDefaultDeclaration" && exportName === "default") return objectOf(statement.declaration as AstNode);
+    if (statement.type !== "ExportNamedDeclaration") continue;
+    const declaration = statement.declaration as AstNode | null;
+    if (declaration?.type === "VariableDeclaration") {
+      for (const declarator of declaration.declarations as AstNode[]) {
+        const id = declarator.id as AstNode;
+        if (id.type === "Identifier" && id.name === exportName) return objectOf(declarator.init as AstNode);
+      }
+    }
+    if (statement.source) continue;
+    for (const specifier of (statement.specifiers as AstNode[]) ?? []) {
+      if (keyName(specifier.exported as AstNode) === exportName) return objectOf(specifier.local as AstNode);
+    }
+  }
+  return undefined;
+}
+
+/** The helpers a destructured `expect` parameter binds, by local name: `{ called, opened: o }`. */
+function destructuredHelpers(pattern: AstNode | undefined): Map<string, string> {
+  const helpers = new Map<string, string>();
+  const target = pattern?.type === "AssignmentPattern" ? (pattern.left as AstNode) : pattern;
+  if (target?.type !== "ObjectPattern") return helpers;
+  for (const property of target.properties as AstNode[]) {
+    if (property.type !== "ObjectProperty") continue;
+    const key = keyName(property.key as AstNode);
+    let local = property.value as AstNode;
+    if (local.type === "AssignmentPattern") local = local.left as AstNode;
+    if (key && local.type === "Identifier") helpers.set(local.name as string, key);
+  }
+  return helpers;
+}
+
+const isFunction = (node: AstNode | undefined) =>
+  node?.type === "ArrowFunctionExpression" || node?.type === "FunctionExpression" || node?.type === "ObjectMethod";
+
+/** Every identifier a parameter list binds. */
+function boundNames(node: AstNode | undefined, names: Set<string> = new Set()): Set<string> {
+  if (!node) return names;
+  if (node.type === "Identifier") names.add(node.name as string);
+  else if (node.type === "AssignmentPattern") boundNames(node.left as AstNode, names);
+  else if (node.type === "RestElement") boundNames(node.argument as AstNode, names);
+  else if (node.type === "ArrayPattern") for (const element of (node.elements as AstNode[]) ?? []) boundNames(element ?? undefined, names);
+  else if (node.type === "ObjectPattern") {
+    for (const property of node.properties as AstNode[]) boundNames((property.type === "RestElement" ? property : property.value) as AstNode, names);
+  } else if (node.type === "TSParameterProperty") boundNames(node.parameter as AstNode, names);
+  return names;
+}
+
+const without = <T,>(items: ReadonlySet<T> | ReadonlyMap<T, unknown>, names: ReadonlySet<T>) => [...items.keys()].filter((name) => !names.has(name));
+
+/** `scope` with what a nested function's parameters rebind taken out. */
+function shadowed(scope: Scope, params: readonly AstNode[]): Scope {
+  const names = new Set<string>();
+  for (const param of params) boundNames(param, names);
+  if (names.size === 0) return scope;
+  return {
+    receivers: new Set(without(scope.receivers, names)),
+    runs: new Set(without(scope.runs, names)),
+    helpers: new Map([...scope.helpers].filter(([name]) => !names.has(name))),
+  };
+}
+
+/** The helper a call is to, when it is one of the scope's: `called(...)`, `context.called(...)`,
+ * `run.called(...)` or `runs[0].called(...)`. */
+function scopedHelper(callee: AstNode, scope: Scope): string | undefined {
+  if (callee.type === "Identifier") return scope.helpers.get(callee.name as string);
+  if (callee.type !== "MemberExpression" && callee.type !== "OptionalMemberExpression") return undefined;
+  if (callee.computed) return undefined;
+  const object = unwrapped(callee.object as AstNode);
+  const isReceiver =
+    (object.type === "Identifier" && scope.receivers.has(object.name as string)) ||
+    ((object.type === "MemberExpression" || object.type === "OptionalMemberExpression") &&
+      object.computed === true &&
+      unwrapped(object.object as AstNode).type === "Identifier" &&
+      scope.runs.has(unwrapped(object.object as AstNode).name as string));
+  return isReceiver ? keyName(callee.property as AstNode) : undefined;
+}
+
+/** The binding patterns `node` declares for its own scope: a block's (or a switch's, or a
+ * program's) `const`, `let`, `var`, `function` and `class`, a `for` head's declaration, a
+ * `catch` clause's parameter. */
+function blockBindings(node: AstNode): AstNode[] {
+  const ofStatements = (statements: readonly AstNode[]) =>
+    statements.flatMap((statement) => {
+      if (statement.type === "VariableDeclaration") return (statement.declarations as AstNode[]).map((declarator) => declarator.id as AstNode);
+      if ((statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") && statement.id) return [statement.id as AstNode];
+      return [];
+    });
+  switch (node.type) {
+    case "BlockStatement":
+    case "StaticBlock":
+    case "Program":
+      return ofStatements((node.body as AstNode[]) ?? []);
+    case "SwitchStatement":
+      return ofStatements(((node.cases as AstNode[]) ?? []).flatMap((switchCase) => (switchCase.consequent as AstNode[]) ?? []));
+    case "ForStatement":
+      return node.init ? ofStatements([node.init as AstNode]) : [];
+    case "ForInStatement":
+      return ofStatements([node.left as AstNode]);
+    case "CatchClause":
+      return node.param ? [node.param as AstNode] : [];
+    default:
+      return [];
+  }
+}
+
+/** `node` without TypeScript's `!`, `as` and `satisfies` and parentheses around it. */
+function unwrapped(node: AstNode): AstNode {
+  let current = node;
+  while (["TSNonNullExpression", "TSAsExpression", "TSSatisfiesExpression", "ParenthesizedExpression"].includes(current.type)) current = current.expression as AstNode;
+  return current;
+}
+
+/** Note each literal name a helper of `scope` is given under `node`. */
+function visitScoped(node: unknown, scope: Scope, found: Reference[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) visitScoped(child, scope, found);
+    return;
+  }
+  if (!node || typeof node !== "object" || typeof (node as AstNode).type !== "string") return;
+  const current = node as AstNode;
+  // A name a block declares (`{ const called = mine; called("x"); }`) is the block's own from
+  // its first line, as `let` and `const` are; a `var` is taken as the block's too, which only
+  // reads less.
+  const declared = blockBindings(current);
+  if (declared.length > 0) scope = shadowed(scope, declared);
+  if (isFunction(current) || current.type === "FunctionDeclaration") {
+    const inner = shadowed(scope, (current.params as AstNode[]) ?? []);
+    visitScoped(current.body, inner, found);
+    return;
+  }
+  if (current.type === "ForOfStatement") {
+    // `for (const run of runs)`: each is one run.
+    const right = current.right as AstNode;
+    const left = current.left as AstNode;
+    const declared = left.type === "VariableDeclaration" ? ((left.declarations as AstNode[])[0]?.id as AstNode | undefined) : left;
+    const inner =
+      right.type === "Identifier" && scope.runs.has(right.name as string) && declared?.type === "Identifier"
+        ? { ...scope, receivers: new Set([...scope.receivers, declared.name as string]) }
+        : declared
+          ? shadowed(scope, [declared])
+          : scope;
+    visitScoped(right, scope, found);
+    visitScoped(current.body, inner, found);
+    return;
+  }
+  if (current.type === "CallExpression" || current.type === "OptionalCallExpression") {
+    const callee = current.callee as AstNode;
+    const args = (current.arguments as AstNode[]) ?? [];
+    const helper = scopedHelper(callee, scope);
+    if (helper) noteLiteral(helper, args, found);
+    // `runs.every((run) => run.called(...))`: the callback's first parameter is one run.
+    const method = callee.type === "MemberExpression" || callee.type === "OptionalMemberExpression" ? callee : undefined;
+    const object = method ? unwrapped(method.object as AstNode) : undefined;
+    const methodName = method && !method.computed ? keyName(method.property as AstNode) : undefined;
+    if (object?.type === "Identifier" && scope.runs.has(object.name as string) && methodName && RUN_CALLBACKS.has(methodName)) {
+      visitScoped(callee, scope, found);
+      for (const arg of args) {
+        if (!isFunction(arg)) {
+          visitScoped(arg, scope, found);
+          continue;
+        }
+        const params = (arg.params as AstNode[]) ?? [];
+        // reduce's run is its second parameter.
+        const runParam = methodName === "reduce" ? params[1] : params[0];
+        const inner = shadowed(scope, params);
+        visitScoped(arg.body, runParam?.type === "Identifier" ? { ...inner, receivers: new Set([...inner.receivers, runParam.name as string]) } : inner, found);
+      }
       return;
     }
-    if (!TOOL_HELPERS.has(helper)) return;
-    const via = helper === "fake" ? "fakes" : `${helper}()`;
-    const names = helper === "calledInOrder" ? args.map((arg) => (arg.type === "ArrayExpression" ? (arg.elements as AstNode[])[0] : arg)) : [args[0]];
-    for (const arg of names) {
-      const name = literal(arg);
-      if (name !== undefined && name.trim() !== "") found.push({ kind: "tool", via, name, line: line(arg!) });
-    }
-  });
-  return found;
+  }
+  for (const [key, value] of Object.entries(current)) {
+    if (key === "loc" || key === "start" || key === "end" || key === "extra") continue;
+    if (value && typeof value === "object") visitScoped(value, scope, found);
+  }
+}
+
+/** The literal tool or skill names one helper call is given. */
+function noteLiteral(helper: string, args: readonly AstNode[], found: Reference[]): void {
+  const line = (arg: AstNode) => (arg.loc as { start: { line: number } } | undefined)?.start.line;
+  if (SKILL_HELPERS.has(helper)) {
+    const name = literalString(args[0]);
+    if (name !== undefined && name.startsWith("/")) found.push({ kind: "skill", via: `${helper}()`, name, skill: name, line: line(args[0]!) });
+    return;
+  }
+  if (!TOOL_HELPERS.has(helper)) return;
+  const via = helper === "fake" ? "fakes" : `${helper}()`;
+  const names = helper === "calledInOrder" ? args.map((arg) => (arg.type === "ArrayExpression" ? (arg.elements as AstNode[])[0] : arg)) : [args[0]];
+  for (const arg of names) {
+    const name = literalString(arg);
+    if (name !== undefined && name.trim() !== "") found.push({ kind: "tool", via, name, line: line(arg!) });
+  }
+}
+
+function literalString(node: AstNode | undefined): string | undefined {
+  if (node?.type === "StringLiteral" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && Array.isArray(node.expressions) && node.expressions.length === 0) {
+    const quasis = node.quasis as AstNode[];
+    return (quasis[0]?.value as { cooked?: string } | undefined)?.cooked ?? undefined;
+  }
+  return undefined;
+}
+
+function keyName(node: AstNode | undefined): string | undefined {
+  return node?.type === "Identifier" ? (node.name as string) : node?.type === "StringLiteral" ? (node.value as string) : undefined;
 }
 
 /**

@@ -179,7 +179,7 @@ export function App() {
   // The providers Juno talks through; their keys live in .env. She listens and speaks in
   // English: another language sets `language` on both stt and tts, with a voice that speaks it.
   return (
-    <Agent llm={kugelaudio.llm()} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
+    <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
         You are Juno, a personal assistant for daily planning and the demo agent of this project.
 

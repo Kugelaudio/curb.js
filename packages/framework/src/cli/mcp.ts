@@ -74,9 +74,10 @@ export type ConnectedMcpServers = { manager: McpManager; discovered: boolean };
 export async function connectWithin(connect: () => Promise<unknown>, manager: () => McpManager, timeoutMs = MCP_SNAPSHOT_TIMEOUT_MS): Promise<ConnectedMcpServers> {
   const deadline = Date.now() + timeoutMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Referenced on purpose: an agent module that awaits something nothing settles holds no
+  // handle of its own, and this timer is then what keeps the process alive to report it.
   const expired = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
-    timer.unref?.();
   });
   let discovered = false;
   try {

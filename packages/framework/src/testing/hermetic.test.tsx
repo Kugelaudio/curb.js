@@ -5,8 +5,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { AgentSession } from "../agent-session.js";
-import { Agent, AgentSiteRuntime, GlobalTools, Instruction, Mcp, Skill, Skills } from "../index.js";
+import { Agent, AgentSiteRuntime, GlobalTools, Instruction, Mcp, Skill, Skills, Tool, useAgentInfo } from "../index.js";
 import { agentAppElement, type AgentRoute } from "../routing.js";
+import { rememberRuntimeSkills } from "../skill-modules.js";
 import { configureMcp, getMcpManager, preloadMcpTools } from "../mcp/manager.js";
 import { formatMcpToolsSnapshot, MCP_TOOLS_FILE, mcpToolsSnapshot, type McpToolsSnapshot } from "../mcp/snapshot.js";
 import { addTask, calls, sendSummary, says, steps, tasksBundle } from "../test-fixtures/tasks.js";
@@ -52,6 +53,40 @@ describe("fakes for tools the agent does not have", () => {
     const call = await startCall({ host, fakes: { send_summary: { ok: true } } });
     await call.say("Hi");
     expect(call.record().unusedFakes).toEqual(["send_summary"]);
+  });
+
+  it("count the tools of the skills the call starts in, with start.info set, even a tool named from that info", async () => {
+    project();
+    // The tool's name comes from the call info, so neither a fresh copy of the agent nor its code shows it.
+    const Refunds = () => {
+      const region = useAgentInfo((info) => info["order.region"] as string | undefined) ?? "none";
+      return <Tool name={`refund_${region}`} description="Refund the order." onCall={() => ({ ok: false, message: "real tool ran" })} />;
+    };
+    const routes: AgentRoute[] = [{ path: "/refunds", Component: Refunds, meta: { title: "Refunds", description: "Refunds." } }];
+    const App = () => (
+      <Agent>
+        <Skills>
+          <Skill path="/refunds">Refunds</Skill>
+        </Skills>
+      </Agent>
+    );
+    const host: TestHost = {
+      async createBundle() {
+        const runtime = new AgentSiteRuntime(({ path, loadedPaths }) => agentAppElement(App, { path, loadedPaths, routes }), {
+          skills: routes.map((route) => ({ path: route.path })),
+        });
+        rememberRuntimeSkills(runtime, routes);
+        const llm = steps([calls({ name: "refund_eu", input: {} }), says("Refunded.")]);
+        return { runtime, session: new AgentSession(runtime, llm) };
+      },
+      simulator: () => async () => says(""),
+    };
+
+    const call = await startCall({ host, start: { skills: ["/refunds"], info: { "order.region": "eu" } }, fakes: { refund_eu: { ok: true } } });
+    const turn = await call.say("Refund my order, please.");
+    expect(turn.errors).toEqual([]);
+    expect(turn.toolCalls).toMatchObject([{ name: "refund_eu", ok: true }]);
+    expect(call.record().unusedFakes).toEqual([]);
   });
 });
 
@@ -197,6 +232,48 @@ describe("a hermetic call with an MCP tool", () => {
     expect(call.record().ending.reason).toContain("[MCP_TOOLS_MISSING]");
     expect(fetch).not.toHaveBeenCalled();
     expect(getMcpManager().serverIds()).toEqual([]);
+  });
+
+  it("is refused before the opening when a skill in start.skills shows a server mcp.tools.json lacks", async () => {
+    const fetch = vi.fn(async () => {
+      throw new Error("network is off");
+    });
+    vi.stubGlobal("fetch", fetch);
+    project(snapshot);
+    const Billing = () => (
+      <>
+        <Instruction>Read out the caller's invoice.</Instruction>
+        <Mcp id="billing" url="http://127.0.0.1:9/mcp" />
+      </>
+    );
+    const routes: AgentRoute[] = [{ path: "/billing", Component: Billing, meta: { title: "Billing", description: "Invoices." } }];
+    const App = () => (
+      <Agent>
+        <Skills>
+          <Skill path="/billing">Billing</Skill>
+        </Skills>
+      </Agent>
+    );
+    const model = vi.fn(steps([says("Hello, your invoice is paid.")]));
+    const host: TestHost = {
+      mcpSnapshots: true,
+      async createBundle(options) {
+        const runtime = new AgentSiteRuntime(({ path, loadedPaths }) => agentAppElement(App, { path, loadedPaths, routes }), {
+          mcpTools: options?.mcpTools,
+          skills: routes.map((route) => ({ path: route.path })),
+        });
+        rememberRuntimeSkills(runtime, routes);
+        // Agent-first: the opening would ask the model at once.
+        return { runtime, session: new AgentSession(runtime, model), firstTurn: "agent" };
+      },
+      simulator: () => async () => says(""),
+    };
+
+    await expect(startCall({ host, hermetic: true, start: { skills: ["/billing"] } })).rejects.toThrow(
+      'startCall: [MCP_TOOLS_MISSING] MCP server "billing" is not in mcp.tools.json',
+    );
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("is refused before the host builds anything when the host does not declare mcpSnapshots", async () => {

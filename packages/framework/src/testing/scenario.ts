@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
 import type { z } from "zod";
 import { declaredNameProblem } from "../goals.js";
-import { skillPathOfComponent } from "../skill-modules.js";
+import { skillPathsOfComponent } from "../skill-modules.js";
 import type { SkillMeta } from "../routing.js";
 import type { ConversationRecord } from "./record.js";
 import type { Caller } from "./converse.js";
@@ -102,6 +102,10 @@ export type ScenarioTool = { readonly name: string };
 /** One fake as `fake(tool, result)` makes it, for the list form of `fakes`. */
 export type ScenarioFakeEntry = { readonly tool: string; readonly result: ScenarioFake };
 
+/** The fakes `scenario()` and `startCall` take: an object of tool name to result, or a list of
+ * `fake(tool, result)`. */
+export type ScenarioFakes = Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[];
+
 /** A skill a scenario names: its module (`import * as Refund from "./refund/skill.js"`) or its
  * route path (`"/billing/refund"`). */
 export type ScenarioSkill = string | { readonly default: ComponentType<any>; readonly meta?: SkillMeta };
@@ -120,6 +124,23 @@ type DeclaredInfoOf<Skills extends readonly unknown[]> = Skills extends readonly
   ? DeclaredInfo<First> & DeclaredInfoOf<Rest>
   : unknown;
 
+/** What `start.skills` is told when it is a list whose skills its type no longer names. */
+type ScenarioSkillListNotATuple =
+  "start.skills: write the skills in place or `as const`, so each skill's meta.info can be checked";
+
+/** `Skills` as `start.skills` takes it. A tuple (the list written in place, or `as const`) names
+ * each skill, so its info is checked. A list kept in a variable is an array, whose element type
+ * may have lost a skill's `meta.info` (TypeScript widens `[Billing, Refund]` to `Refund[]` when
+ * Billing has every field Refund has), so a list of skill modules must be a tuple. A list of route
+ * paths, or one typed as any skill (`ScenarioSkill[]`), says nothing of its info and is taken. */
+type StartSkills<Skills extends readonly ScenarioSkill[]> = number extends Skills["length"]
+  ? Skills[number] extends string
+    ? Skills
+    : ScenarioSkill extends Skills[number]
+      ? Skills
+      : ScenarioSkillListNotATuple
+  : Skills;
+
 /** The call info `start.info` takes for `Skills`: every key a skill declares as required, with
  * its type, and any other key. */
 export type ScenarioStartInfo<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> =
@@ -130,7 +151,7 @@ export type ScenarioStartInfo<Skills extends readonly ScenarioSkill[] = readonly
 export type ScenarioStart<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = {
   /** The skills opened before turn 1, in this order. A value that is not one of the agent's
    * skills is an error before turn 1. */
-  skills?: Skills;
+  skills?: StartSkills<Skills>;
 } & ({} extends DeclaredInfoOf<Skills>
   ? {
       /** The call info set before the skills open, as a host's `set_info` sets it. */
@@ -317,9 +338,8 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
    * `{ create_claim: { ok: true, message: "Claim created." } }`, or a function of the input
    * `onSubmit` would get that returns one. Only `onSubmit` is replaced: the tool checks the input
    * as on a real call (its schema's rules and transforms included), its success or error line
-   * follows the result, and a `confirm` tool still waits for the caller's yes. Or a list of
-   * `fake(tool, result)`. */
-  fakes?: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[];
+   * follows the result, and a `confirm` tool still waits for the caller's yes. */
+  fakes?: Readonly<Record<string, ScenarioFake>>;
   /** How often the scenario runs. Default: 1; `curb test --runs` overrides it. Each run is a
    * conversation of its own. */
   runs?: number;
@@ -349,6 +369,15 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
 
 /** A definition `scenario()` accepted. */
 export type Scenario = Readonly<ScenarioDefinition>;
+
+/** What {@link scenario} takes: a {@link ScenarioDefinition} whose `fakes` may also be a list of
+ * `fake(tool, result)`. The definition it returns keeps `fakes` an object of tool name to result. */
+export type ScenarioInput<Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]> = Omit<
+  ScenarioDefinition<Skills>,
+  "fakes"
+> & {
+  fakes?: ScenarioFakes;
+};
 
 /** The caller turns a simulated conversation may take when the scenario sets no `maxTurns`. */
 export const DEFAULT_MAX_TURNS = 12;
@@ -401,11 +430,15 @@ const SCENARIO = Symbol.for("curb.scenario");
  * Throws when the definition cannot run, naming every field that is wrong and how to fix it.
  */
 export function scenario<const Skills extends readonly ScenarioSkill[] = readonly ScenarioSkill[]>(
-  definition: ScenarioDefinition<Skills>,
+  definition: ScenarioInput<Skills>,
 ): Scenario {
   const problems = scenarioProblems(definition);
   if (problems.length > 0) throw new Error(`scenario(): ${problems.join(" ")}`);
-  return Object.freeze(Object.defineProperty({ ...definition }, SCENARIO, { value: true }));
+  // Skills only typed the definition's checks; what it returns names any skill. A list of
+  // fake(tool, result) becomes the object of tool name to result that ScenarioDefinition promises.
+  const { fakes, ...rest } = definition as unknown as Omit<ScenarioDefinition, "fakes"> & { fakes?: ScenarioFakes };
+  const checked: ScenarioDefinition = fakes === undefined ? rest : { ...rest, fakes: fakesByName(fakes) };
+  return Object.freeze(Object.defineProperty(checked, SCENARIO, { value: true }));
 }
 
 /** A result a tool's `onSubmit` cannot be checked against: any failure fits every tool. */
@@ -413,10 +446,12 @@ type FailedToolResult = { ok: false; message?: string; data?: unknown };
 
 /** What `fake(tool, …)` takes for `tool`: for a tool from `defineTool` with a `schema`, a result
  * of the shape its `onSubmit` returns (or any failure), or a function of its validated input
- * that returns one; for a name or any other tool, any tool result. */
+ * that returns one; for a name or any other tool, any tool result. The result is matched as a
+ * whole (`[Result]`), so a tool returning a union of shapes gets one function that may return
+ * any of them, not one function per shape. */
 type FakeFor<Tool> = Tool extends { readonly onSubmit: (input: infer Input) => infer Returned }
   ? Awaited<Returned> extends infer Result
-    ? Result extends ToolResult
+    ? [Result] extends [ToolResult]
       ? FakeOf<Input, Result | FailedToolResult>
       : ScenarioFake
     : ScenarioFake
@@ -445,7 +480,8 @@ export function fakesByName(
   fakes: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[],
 ): Readonly<Record<string, ScenarioFake>> {
   if (!isFakeList(fakes)) return fakes;
-  const byName: Record<string, ScenarioFake> = {};
+  // No prototype: a tool named `__proto__` is a key like any other, not the prototype setter.
+  const byName: Record<string, ScenarioFake> = Object.create(null);
   for (const entry of fakes) {
     if (Object.prototype.hasOwnProperty.call(byName, entry.tool)) {
       throw new Error(`fakes: ${entry.tool} has two fakes; give each tool one.`);
@@ -461,9 +497,7 @@ export function toolName(tool: string | ScenarioTool): string {
 }
 
 /** Whether `fakes` is the list form, of `fake(tool, result)`. */
-export function isFakeList(
-  fakes: Readonly<Record<string, ScenarioFake>> | readonly ScenarioFakeEntry[],
-): fakes is readonly ScenarioFakeEntry[] {
+export function isFakeList(fakes: ScenarioFakes): fakes is readonly ScenarioFakeEntry[] {
   return Array.isArray(fakes);
 }
 
@@ -501,11 +535,11 @@ function scenarioProblems(definition: unknown): string[] {
       problems.push(`maxTurns (${maxTurns}) is more than a simulated caller may take; give at most ${MAX_SIMULATED_TURNS}.`);
     }
   }
-  if (definition.hermetic !== undefined && typeof definition.hermetic !== "boolean") {
-    problems.push(`hermetic must be true or false; got ${preview(definition.hermetic)}.`);
-  }
   if (definition.now !== undefined && (typeof definition.now !== "string" || Number.isNaN(new Date(definition.now).getTime()))) {
     problems.push(`now must be an ISO date-time such as "2026-10-30T15:00:00Z"; got ${preview(definition.now)}.`);
+  }
+  if (definition.hermetic !== undefined && typeof definition.hermetic !== "boolean") {
+    problems.push(`hermetic must be true or false; got ${preview(definition.hermetic)}.`);
   }
   if (runs !== undefined) {
     const problem = runsProblem(runs);
@@ -575,9 +609,12 @@ export function skillPathOf(skill: ScenarioSkill): string {
   const problem = skillProblem(skill);
   if (problem) throw new Error(problem);
   if (typeof skill === "string") return skill;
-  const path = skillPathOfComponent(skill.default);
-  if (path !== undefined) return path;
+  const paths = skillPathsOfComponent(skill.default);
   const title = skill.meta?.title ? ` "${skill.meta.title}"` : "";
+  if (paths.length === 1) return paths[0]!;
+  if (paths.length > 1) {
+    throw new Error(`the skill module${title} renders several skills (${paths.map((path) => `"${path}"`).join(", ")}); give the route path of the one you mean.`);
+  }
   throw new Error(
     `the skill module${title} is no skill of the agent: no skill.tsx under src/agent/ exports its component. ` +
       `Import the module from the agent's own skill.tsx, or give its route path, such as "/billing".`,

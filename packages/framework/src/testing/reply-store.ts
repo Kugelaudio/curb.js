@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -85,7 +85,8 @@ export function canonicalJson(value: unknown): string {
 function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : sorted(item)));
   if (value === null || typeof value !== "object") return value;
-  const out: Record<string, unknown> = {};
+  // No prototype: a "__proto__" key, valid JSON in a tool's input, stays a key of its own.
+  const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(value).sort()) {
     const item = (value as Record<string, unknown>)[key];
     if (item !== undefined && typeof item !== "function") out[key] = sorted(item);
@@ -219,13 +220,24 @@ function asJson(response: AgentRunResponse): unknown {
   return JSON.parse(JSON.stringify(kept));
 }
 
-function isResponse(value: unknown): value is AgentRunResponse {
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A tool call as the session reads it: a name, an input object, and an id and an error only
+ * as text. */
+function isToolCall(value: unknown): boolean {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as AgentRunResponse).text === "string" &&
-    Array.isArray((value as AgentRunResponse).toolCalls)
+    isObject(value) &&
+    typeof value.name === "string" &&
+    isObject(value.input) &&
+    (value.id === undefined || typeof value.id === "string") &&
+    (value.error === undefined || typeof value.error === "string")
   );
+}
+
+/** A stored reply the session can play: text and well-formed tool calls. Anything else is a
+ * damaged entry, a miss that goes to the model. */
+function isResponse(value: unknown): value is AgentRunResponse {
+  return isObject(value) && typeof value.text === "string" && Array.isArray(value.toolCalls) && value.toolCalls.every(isToolCall);
 }
 
 /** A stored reply as the model client returns it: a fresh copy each time. */
@@ -270,8 +282,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   const stats: ReplyStoreStats = { hits: 0, misses: 0, liveTokens: 0, savedTokens: 0 };
   /** Replies of this process by key: what a store that failed to keep one still answers. */
   const answered = new Map<string, StoredReply>();
-  /** Requests on their way to a model, by key: an identical one waits for the same reply. */
-  const inFlight = new Map<string, Promise<StoredReply | null>>();
+  /** Requests being answered, by key: an identical one waits for the same reply. Each says
+   * whether its reply came from the model just now or from a store. */
+  const inFlight = new Map<string, Promise<{ reply: StoredReply; fromModel: boolean } | null>>();
   const failedStores = new Set<ReplyStore>();
   const failed = (store: ReplyStore, error: unknown) => {
     if (failedStores.has(store)) return;
@@ -305,7 +318,8 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   };
 
   const save = async (reply: StoredReply): Promise<void> => {
-    answered.set(reply.key, reply);
+    // The first reply to a key is the one this process answers it with, as the stores keep it.
+    if (!answered.has(reply.key)) answered.set(reply.key, reply);
     await Promise.all(
       layers.map(async (store) => {
         if (failedStores.has(store)) return;
@@ -327,37 +341,50 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
   };
 
   /**
-   * The start of a request: a stored reply to `key`, or the right to ask the model for it. The
+   * The start of a request: a reply to `key` to play, or the right to ask the model for it. The
    * key is claimed before the store is read, so an identical request meanwhile waits for this
    * one's reply instead of asking too; when this one fails, the next asks. Once the call went
-   * live, no store is read.
+   * live, it reads no store and no reply this process kept: it shares only a reply the model is
+   * giving an identical request right now, and otherwise asks the model.
    */
-  const begin = async (key: string, call: CallScope): Promise<{ found: StoredReply } | { settle: (reply: StoredReply | null) => void }> => {
+  const begin = async (key: string, call: CallScope): Promise<{ found: StoredReply; shared?: true } | { settle: (reply: StoredReply | null) => void }> => {
     for (let waiting = inFlight.get(key); waiting; waiting = inFlight.get(key)) {
       const shared = await waiting.catch(() => null);
-      if (shared) return { found: shared };
+      if (shared?.fromModel) {
+        // A reply the model just sampled: what follows it is new to the store, so this call is
+        // live too, as the one that asked.
+        call.live = true;
+        call.liveRequests += 1;
+        return { found: shared.reply, shared: true };
+      }
+      if (shared && !call.live) return { found: shared.reply };
     }
-    let resolve: (reply: StoredReply | null) => void = () => {};
-    const pending = new Promise<StoredReply | null>((done) => (resolve = done));
+    let resolve: (settled: { reply: StoredReply; fromModel: boolean } | null) => void = () => {};
+    const pending = new Promise<{ reply: StoredReply; fromModel: boolean } | null>((done) => (resolve = done));
     inFlight.set(key, pending);
-    const settle = (reply: StoredReply | null) => {
+    const settle = (settled: { reply: StoredReply; fromModel: boolean } | null) => {
       if (inFlight.get(key) === pending) inFlight.delete(key);
-      resolve(reply);
+      resolve(settled);
     };
-    const found = call.live ? (answered.get(key) ?? null) : await lookup(key).catch(() => null);
-    if (found) {
-      settle(found);
-      return { found };
+    if (!call.live) {
+      const found = await lookup(key).catch(() => null);
+      // A call that went live while the store was read asks the model all the same.
+      if (found && !call.live) {
+        settle({ reply: found, fromModel: false });
+        return { found };
+      }
     }
     call.live = true;
     call.liveRequests += 1;
-    return { settle };
+    return { settle: (reply) => settle(reply && { reply, fromModel: true }) };
   };
 
-  const hit = (found: StoredReply, call: CallScope) => {
+  /** A request answered without a model call of its own: from a store, or `shared` with an
+   * identical request the model was answering, which the call counts as live. */
+  const hit = (found: StoredReply, call: CallScope, shared?: true) => {
     stats.hits += 1;
     stats.savedTokens += tokensIn(found.usage);
-    call.stored += 1;
+    if (!shared) call.stored += 1;
   };
 
   type Keyed = { key: string; model: string; call: CallScope; request: Omit<ReplyRequest, "live"> };
@@ -369,9 +396,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
     async (request) => {
       const { key, model, call, request: seen } = keyOf(request);
       const started = await begin(key, call);
-      call.requests.push({ ...seen, live: !("found" in started) });
+      call.requests.push({ ...seen, live: !("found" in started) || started.shared === true });
       if ("found" in started) {
-        hit(started.found, call);
+        hit(started.found, call, started.shared);
         return responseOf(started.found);
       }
       let reply: StoredReply | null = null;
@@ -392,9 +419,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
     async function* (request) {
       const { key, model, call, request: seen } = keyOf(request);
       const started = await begin(key, call);
-      call.requests.push({ ...seen, live: !("found" in started) });
+      call.requests.push({ ...seen, live: !("found" in started) || started.shared === true });
       if ("found" in started) {
-        hit(started.found, call);
+        hit(started.found, call, started.shared);
         return yield* replay(responseOf(started.found));
       }
       let reply: StoredReply | null = null;
@@ -412,8 +439,9 @@ export function withReplyStore(host: TestHost, stores: ReplyStore | readonly Rep
 
   const wrapped: TestHost = {
     ...host,
-    // The options (a hermetic call's `mcpTools`) reach the host: `...host` keeps its `mcpSnapshots`.
-    async createBundle(options): Promise<CallBundle> {
+    async createBundle(options) {
+      // The options carry the MCP snapshot a hermetic call builds on: dropping them would build on
+      // the live manager, which may connect a server.
       const bundle = await host.createBundle(options);
       bundle.session.useClock(() => testNow());
       const own = newScope(0);
@@ -481,52 +509,123 @@ function parsedReply(text: string, key: string): StoredReply | null {
   return value && value.v === FORMAT && value.key === key && isResponse(value.response) ? value : null;
 }
 
+/** How the local store publishes a file. Not exported from `curb/testing`: a test of this
+ * module takes the hard links away. */
+export const localPublish = {
+  link: (existing: string, path: string): Promise<void> => link(existing, path),
+};
+
+/** How many files a key may have: its own, then one beside it for each damaged one before. */
+const SLOTS = 8;
+
+/** Hard links refused: the file system has none, or the store spans two of them. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]);
+
+/**
+ * Puts the finished file `partial` at `slot` only if no file is there, by a hard link, which
+ * appears whole. It fails with EEXIST where another writer was first, so no file is ever
+ * replaced. Answers false on a file system without hard links: no other way to create a file
+ * is both exclusive and whole at once (an exclusive copy shows a reader the file before its
+ * last byte), so the reply is not stored there.
+ */
+async function publishNew(partial: string, slot: string): Promise<boolean> {
+  try {
+    await localPublish.link(partial, slot);
+    return true;
+  } catch (error) {
+    if (NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
+
 /**
  * Stored replies as files under `dir`, one immutable gzip JSON file per key
  * (`<dir>/v1/<first two characters of the key>/<key>.json.gz`). Default dir:
  * `CURB_REPLY_STORE_DIR`, else `$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`,
  * outside the checkout so every worktree shares it.
+ *
+ * No file is ever replaced, so two processes storing one key at once keep the first reply. A
+ * file that answers nothing (cut short by a full disk or a killed process) stays, and the next
+ * reply goes beside it as `<key>.1.json.gz`, up to `<key>.7.json.gz`: the first valid one
+ * answers. With every one damaged, nothing more is stored for that key. Files appear by hard
+ * link, so on a file system without them nothing is stored: every request asks the model.
  */
 export function localReplyStore(options: { dir?: string } = {}): ReplyStore {
   const dir = options.dir ?? defaultReplyStoreDir();
-  const fileOf = (key: string) => join(dir, `v${FORMAT}`, checkedKey(key).slice(0, 2), `${key}.json.gz`);
+  const slotsOf = (key: string) => {
+    const folder = join(dir, `v${FORMAT}`, checkedKey(key).slice(0, 2));
+    return Array.from({ length: SLOTS }, (_, n) => join(folder, n === 0 ? `${key}.json.gz` : `${key}.${n}.json.gz`));
+  };
+  /** The reply in `slot`: a reply, "damaged", or null where there is no file. */
+  const read = async (slot: string, key: string): Promise<StoredReply | "damaged" | null> => {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(slot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      return parsedReply(gunzipSync(bytes).toString("utf8"), key) ?? "damaged";
+    } catch {
+      return "damaged";
+    }
+  };
   return {
     async get(key) {
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(fileOf(key));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
+      // Slots fill in order, so the first missing one ends the search.
+      for (const slot of slotsOf(key)) {
+        const found = await read(slot, key);
+        if (found === null) return null;
+        if (found !== "damaged") return found;
       }
-      try {
-        return parsedReply(gunzipSync(bytes).toString("utf8"), key);
-      } catch {
-        // A file cut short (a full disk, a killed process) answers nothing; the next put replaces it.
-        return null;
-      }
+      return null;
     },
     async put(key, reply) {
-      const file = fileOf(key);
+      const slots = slotsOf(key);
       if ((await this.get(key)) !== null) return;
-      await mkdir(dirname(file), { recursive: true });
-      // Written beside it, then renamed: a reader sees the whole file or none.
-      const partial = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.partial`;
+      await mkdir(dirname(slots[0]!), { recursive: true });
+      // Written beside it first: a reader sees the whole file or none.
+      const partial = `${slots[0]}.${process.pid}.${Math.random().toString(36).slice(2)}.partial`;
       await writeFile(partial, gzipSync(JSON.stringify(reply)));
-      await rename(partial, file);
+      try {
+        for (const slot of slots) {
+          try {
+            await publishNew(partial, slot);
+            return; // stored, or not storable on this file system
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          }
+          // Another writer was first: its reply stays, unless it is damaged.
+          if ((await read(slot, key)) !== "damaged") return;
+        }
+      } finally {
+        await rm(partial, { force: true });
+      }
     },
   };
 }
 
+/** How long a remote PUT answered 409 waits before each time it is sent again, as the protocol
+ * says. Not exported from `curb/testing`: a test of this module shortens them. */
+export const remotePutRetries: { waitsMs: readonly number[] } = { waitsMs: [1000, 2000, 4000] };
+
 /** Largest reply the remote protocol takes, in bytes of gzip JSON. */
 const REMOTE_LIMIT = 1024 * 1024;
+
+/** `url` without the slashes it ends in; linear in its length, as a regex is not on many slashes. */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
 
 /**
  * Stored replies on a server that speaks the reply store protocol (`reply-store.md`). Default:
  * `CURB_REPLY_STORE_URL` and `CURB_REPLY_STORE_TOKEN`.
  */
 export function remoteReplyStore(options: { url?: string; token?: string } = {}): ReplyStore {
-  const base = (options.url ?? process.env.CURB_REPLY_STORE_URL ?? "").replace(/\/+$/, "");
+  const base = withoutTrailingSlashes(options.url ?? process.env.CURB_REPLY_STORE_URL ?? "");
   if (!base) throw new Error("remoteReplyStore: no url. Fix: pass { url } or set CURB_REPLY_STORE_URL.");
   const token = options.token ?? process.env.CURB_REPLY_STORE_TOKEN;
   const headers = (extra: Record<string, string> = {}) => ({ ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra });
@@ -547,20 +646,29 @@ export function remoteReplyStore(options: { url?: string; token?: string } = {})
       if (readOnly) return;
       const body = gzipSync(JSON.stringify(reply));
       if (body.length > REMOTE_LIMIT) return;
-      const response = await fetch(urlOf(key), {
-        method: "PUT",
-        headers: headers({ "content-type": "application/json", "content-encoding": "gzip" }),
-        body,
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status === 403) {
-        readOnly = true;
+      for (const wait of [...remotePutRetries.waitsMs, null]) {
+        const response = await fetch(urlOf(key), {
+          method: "PUT",
+          headers: headers({ "content-type": "application/json", "content-encoding": "gzip" }),
+          body,
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (response.status === 403) {
+          readOnly = true;
+          return;
+        }
+        // 409: another write of this key has not stored it yet. Sent again after each wait; after
+        // the last, this run stops trying, and a later run asks the model again. Never an error.
+        if (response.status === 409) {
+          if (wait === null) return;
+          await new Promise((done) => setTimeout(done, wait));
+          continue;
+        }
+        // 413: over the server's size limit; not sent again.
+        if (response.status === 413) return;
+        if (!response.ok) throw new Error(`PUT ${base}/replies/… answered ${response.status}`);
         return;
       }
-      // 409: another writer is storing this key right now, and the reply it stores is the same
-      // one. 413: over the server's size limit. Neither is retried, and neither fails the test.
-      if (response.status === 409 || response.status === 413) return;
-      if (!response.ok) throw new Error(`PUT ${base}/replies/… answered ${response.status}`);
     },
   };
 }
