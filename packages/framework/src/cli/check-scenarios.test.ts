@@ -9,6 +9,9 @@ import type { DiscoveredAgent } from "../agent.node.js";
 import type { AuthoringDiagnostic } from "../authoring.js";
 import { toolLikeNames } from "../instruction-tool-diagnostics.js";
 import { configureMcp, McpManager } from "../mcp/manager.js";
+import { diagnoseMcpToolsStale } from "../mcp-tools-stale.js";
+import { diagnoseScenarios } from "../scenario-diagnostics.js";
+import type { Scenario } from "../testing/scenario.js";
 import { checkProject, listReachableMcpTools } from "./check.js";
 import { createTestProject } from "./test-project.js";
 
@@ -545,5 +548,30 @@ describe("MCP_TOOLS_STALE", () => {
 
     expect(manager.resolve("slow").status).toBe("disconnected");
     expect(await manager.callTool("slow", "late", {})).toEqual({ ok: false, message: 'MCP server "slow" is not connected.' });
+  });
+});
+
+describe("a server named like a property of Object", () => {
+  it("is compared by its own snapshot entry only", () => {
+    const stale = diagnoseMcpToolsStale({
+      agentId: "agent",
+      snapshot: { format: "curb.mcp-tools", version: 1, servers: {} },
+      listed: { constructor: [{ name: "lookup" }] },
+    });
+    expect(stale.map((diagnostic) => `${diagnostic.code} ${diagnostic.message}`)).toEqual([
+      'MCP_TOOLS_STALE mcp.tools.json is out of date for MCP server "constructor": the file holds no tools of it, and it lists 1. A hermetic test run offers the file\'s tools, not the server\'s.',
+    ]);
+  });
+
+  it("leaves a scenario's tool of that server unchecked when the snapshot does not list it", async () => {
+    const diagnostics = await diagnoseScenarios({
+      agentId: "agent",
+      routes: [],
+      tools: [],
+      mcpServers: ["constructor"],
+      mcpTools: {},
+      scenarios: [{ file: "a.scenario.ts", name: "a", scenario: { fakes: { constructor__lookup: {} } } as unknown as Scenario }],
+    });
+    expect(diagnostics).toEqual([]);
   });
 });

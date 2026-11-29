@@ -215,8 +215,9 @@ function mcpUnchecked(tool: string, options: ScenarioDiagnosticsOptions): boolea
   const at = tool.indexOf("__");
   if (at <= 0) return false;
   const server = tool.slice(0, at);
-  if (!options.mcpServers.includes(server) && !(options.mcpTools && Object.hasOwn(options.mcpTools, server))) return false;
-  const listed = options.mcpTools?.[server];
+  // An own entry only: a server id such as "constructor" must not find Object's.
+  const listed = options.mcpTools && Object.hasOwn(options.mcpTools, server) ? options.mcpTools[server] : undefined;
+  if (!options.mcpServers.includes(server) && listed === undefined) return false;
   return listed === undefined ? true : listed.includes(tool.slice(at + 2));
 }
 

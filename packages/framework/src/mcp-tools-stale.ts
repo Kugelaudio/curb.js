@@ -35,7 +35,8 @@ export function diagnoseMcpToolsStale(options: {
   const diagnostics: AuthoringDiagnostic[] = [];
   for (const id of Object.keys(listed).sort()) {
     const now = new Map(listed[id]!.map((tool) => [tool.name, tool] as const));
-    const saved = snapshot.servers[id];
+    // An own entry only: a server id such as "constructor" must not find Object's.
+    const saved = Object.hasOwn(snapshot.servers, id) ? snapshot.servers[id] : undefined;
     let differences: string[];
     if (!saved) {
       differences = [`the file holds no tools of it, and it lists ${now.size}`];
