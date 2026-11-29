@@ -112,6 +112,8 @@ export async function playRun(
     ...(scenario.fakes ? { fakes: scenario.fakes } : {}),
     ...(scenario.client ? { client: scenario.client } : {}),
     ...(params.hermetic || scenario.hermetic ? { hermetic: true } : {}),
+    ...(scenario.start ? { start: scenario.start } : {}),
+    ...(scenario.spoken === undefined ? {} : { spoken: scenario.spoken }),
     experiments: (declared) => {
       params.onDeclared?.(declared);
       return runVariants({ file, name }, declared, scenario, run);

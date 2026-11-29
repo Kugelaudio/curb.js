@@ -11,6 +11,7 @@ import { resolveAgentDir } from "../project.node.js";
 import { bundledAgentRegistry, discoverAgentFromRegistry } from "../agent-registry.node.js";
 import { openingLineOf } from "../config.js";
 import { AgentSiteRuntime } from "../runtime.js";
+import { rememberRuntimeSkills } from "../skill-modules.js";
 import { traceToolRun } from "../tool-span.js";
 import { attachConversationSink, recordedConversationId, resolveConversationSink } from "./conversation-store.js";
 
@@ -169,9 +170,12 @@ export async function createAgentRuntime(
         path: route.path,
         ...(route.meta?.title ? { title: route.meta.title } : {}),
         ...(route.meta?.description ? { description: route.meta.description } : {}),
+        ...(route.meta?.info ? { info: route.meta.info } : {}),
       })),
     },
   );
+  // A test names a skill by its module (`start.skills`): it resolves against this agent alone.
+  rememberRuntimeSkills(runtime, routes);
   return { runtime, agentId: id, definition };
 }
 
