@@ -7,11 +7,14 @@ import { assignExperiments } from "../experiments.node.js";
 import { declinedNote, unclearNote, type ConfirmationVerdict, type PendingConfirmation } from "../llm/confirmation.js";
 import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
-import type { AgentSiteRuntime, ToolFake } from "../runtime.js";
+import type { AgentSiteRuntime, ToolFake, UnfakedTool } from "../runtime.js";
 import { clientInfo, clientInfoProblem } from "../server/protocol.js";
 import { runtimeSkills, skillPathsOfComponent, type RuntimeSkills } from "../skill-modules.js";
 import { SKIP_TURN_TOOL_NAME, type ToolResult } from "../types.js";
 import { expectContext, fallbackLineIn } from "./checks.js";
+import { getMcpManager } from "../mcp/manager.js";
+import { readMcpToolsSnapshot } from "../mcp/snapshot-file.js";
+import { missingMcpSnapshots, unfakedToolMessage, unfakedToolResult, unknownFakeProblems } from "./hermetic.js";
 import { projectHost, takeBundle, type TestHost } from "./host.js";
 import type { ConversationRecord, EndState, RecordedTool } from "./record.js";
 import {
@@ -121,7 +124,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   } catch (error) {
     throw new Error(`startCall: ${(error as Error).message}`);
   }
-  const notYet = (["hermetic", "now"] as const).filter((option) => options[option] !== undefined);
+  const notYet = (["now"] as const).filter((option) => options[option] !== undefined);
   if (notYet.length > 0) throw new Error(`startCall: ${notYet.join(", ")} is not implemented yet in this version of curb.`);
   const fakeProblems = Object.entries(fakesGiven ?? {}).flatMap(([tool, fake]) => {
     const problem = fakedToolProblem(tool) ?? (typeof fake === "function" ? undefined : toolResultProblem(fake));
@@ -136,7 +139,23 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   if (problems.length > 0) throw new Error(`startCall: ${problems.join(" ")}`);
 
   const host = options.host ?? projectHost();
-  const bundle = await takeBundle(host);
+  // A hermetic call's agent offers MCP tools from mcp.tools.json on a manager of its own: building
+  // it connects no server, and nothing it does reaches the calls beside or after it.
+  const mcpTools = options.hermetic ? readMcpToolsSnapshot() : undefined;
+  const notHermetic = (problem: string) =>
+    new Error(
+      `startCall: [CURB_TEST_HOST_NOT_HERMETIC] hermetic: ${problem}, so the call could reach an MCP server. ` +
+        "Fix: in the host's createBundle(options), pass options.mcpTools to the runtime (new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })), and set mcpSnapshots: true on the host.",
+    );
+  // Refused before the host builds anything: building an agent without the snapshot can already
+  // connect an inline <Mcp url>.
+  if (mcpTools && host.mcpSnapshots !== true) throw notHermetic("the host does not declare that it builds agents on mcp.tools.json (mcpSnapshots)");
+  const bundle = await takeBundle(host, mcpTools ? { mcpTools } : {});
+  // Declared is not done: the runtime must offer this snapshot, whatever the process's manager knows,
+  // or a skill opened later could register an inline server on the live manager and connect it.
+  if (mcpTools && bundle.runtime.mcpManager().offeredSnapshot() !== mcpTools) {
+    throw notHermetic("the host built an agent that does not offer MCP tools from mcp.tools.json");
+  }
   const started = performance.now();
   const startedAt = new Date().toISOString();
   const { runtime, session } = bundle;
@@ -145,7 +164,26 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   runtime.setEndCallRequest(() => {
     hungUp = true;
   });
-  const fakes = fakesGiven ? installFakes(runtime, fakesGiven) : null;
+  // A hermetic call stops at the first call of a tool without a fake (the tool does not run), and
+  // when a skill it opens shows an MCP server mcp.tools.json lacks: the turn is cut off, and the
+  // call ends as an error.
+  let stopped: { message: string; turn: AbortController } | null = null;
+  let turnControl = new AbortController();
+  const stop = (message: string) => {
+    stopped ??= { message, turn: turnControl };
+    turnControl.abort();
+  };
+  const stopAtUnfaked: UnfakedTool = (tool) => {
+    stop(unfakedToolMessage(tool));
+    return unfakedToolResult(tool);
+  };
+  const stopAtMissingSnapshot = () => {
+    const [missing] = missingMcpSnapshots(runtime);
+    if (missing) stop(`hermetic: ${missing}`);
+  };
+  const stopWatchingSnapshots = options.hermetic ? runtime.subscribe(stopAtMissingSnapshot) : () => {};
+  const fakes =
+    fakesGiven || options.hermetic ? installFakes(runtime, fakesGiven ?? {}, options.hermetic ? stopAtUnfaked : undefined) : null;
   // A skill that opens without the info its meta.info requires fails the test; a real call only logs it.
   const infoErrors: ScenarioTurnError[] = [];
   runtime.onSkillInfoMissing(({ message }) => {
@@ -189,6 +227,19 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     for (const { path } of runtime.snapshot().context.loadedSkills) if (!opened.includes(path)) opened.push(path);
   };
   const stopNotingSkills = runtime.subscribe(noteSkill);
+  // Checked once start.info is set and start.skills are open, before the opening plays: a started
+  // skill can show a tool whose name comes from the info, or an inline server mcp.tools.json
+  // lacks. The watcher would only abort a turn not yet taken.
+  const setupProblems = [
+    ...unknownFakeProblems(runtime, Object.keys(fakesGiven ?? {})),
+    ...(options.hermetic ? missingMcpSnapshots(runtime) : []),
+  ];
+  if (setupProblems.length > 0) {
+    stopNotingTools();
+    stopWatchingSnapshots();
+    stopNotingSkills();
+    throw new Error(`startCall: ${setupProblems.join(" ")}`);
+  }
   // false: typed text, as a host's `user_text` without a live call. On an agent with `s2s`
   // every turn goes to the back office, whose turns carry no spoken rules.
   const spoken = options.spoken !== false && !runtime.settings.s2s();
@@ -198,10 +249,12 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
   let failure: { reason: string; providerError: boolean } | null = null;
   const take = async (play: () => Promise<PlayedTurn | null>, caller: string | null, number: number): Promise<ScenarioTurn | null> => {
     const failedBefore = bundle.providerErrors?.() ?? 0;
+    turnControl = new AbortController();
     const playedTurn = await play();
     if (!playedTurn) return null;
     const played = infoErrors.length > 0 ? { ...playedTurn, errors: [...playedTurn.errors, ...infoErrors.splice(0)] } : playedTurn;
     const turn = scenarioTurn(runtime, played, caller, number, fakes);
+    if (stopped?.turn === turnControl) turn.errors.push({ kind: "failed", message: stopped.message });
     turn.endedCall = hungUp;
     turns.push(turn);
     failure =
@@ -214,7 +267,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
           };
     return turn;
   };
-  const opening = await take(() => playOpening(session, bundle.firstTurn, spoken), null, 0);
+  const opening = await take(() => playOpening(session, bundle.firstTurn, spoken, turnControl.signal), null, 0);
   const callerTurns = () => turns.filter((turn) => turn.caller !== null).length;
   const endState = () => endStateOf(runtime);
   const model = host.models?.(runtime.settings.current().llm).agent ?? null;
@@ -223,10 +276,11 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     opening,
     turns,
     async say(text) {
-      if (hungUp || closed) {
-        throw new Error(`call.say: the call has ended${hungUp ? ": the agent hung up (end_call)" : ""}. Start another with startCall().`);
+      if (hungUp || closed || stopped) {
+        const why = hungUp ? ": the agent hung up (end_call)" : stopped ? `: ${stopped.message}` : "";
+        throw new Error(`call.say: the call has ended${why}. Start another with startCall().`);
       }
-      return (await take(() => playTurn(session, text, undefined, spoken), text, callerTurns() + 1))!;
+      return (await take(() => playTurn(session, text, undefined, spoken, turnControl.signal), text, callerTurns() + 1))!;
     },
     state: <T,>(store: string) => expectContext(turns, endState()).state<T>(store),
     get context() {
@@ -236,12 +290,14 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
       return session.systemPromptFor(spoken);
     },
     get ended() {
-      return hungUp || closed;
+      return hungUp || closed || stopped !== null;
     },
     experiments,
     language: runtime.settings.language(),
     model,
     record() {
+      // A hermetic stop ends the call as an error even after a later turn went well.
+      if (stopped && failure === null) failure = { reason: `failed: ${stopped.message}`, providerError: false };
       const errored = failure !== null;
       return {
         format: "curb.conversation",
@@ -270,6 +326,7 @@ export async function startCall<const Skills extends readonly ScenarioSkill[] = 
     close() {
       closed = true;
       stopNotingTools();
+      stopWatchingSnapshots();
       stopNotingSkills();
     },
   };
@@ -369,14 +426,21 @@ export type PlayedTurn = {
 
 /** One spoken turn on the session, as a call runs it: the caller's line, or (`synthetic`) the
  * framework's own input. */
-export async function playTurn(session: AgentSession, text: string, kind?: "synthetic", spoken = true): Promise<PlayedTurn> {
+export async function playTurn(
+  session: AgentSession,
+  text: string,
+  kind?: "synthetic",
+  spoken = true,
+  /** Aborting it cuts the turn off where it is (a hermetic call at a tool without a fake). */
+  signal?: AbortSignal,
+): Promise<PlayedTurn> {
   const before = session.messages.length;
   const stepsBefore = session.llmTrace.length;
   // The caller's line answers the action waiting for their yes, if one waits; framework input never does.
   const pending = kind ? null : session.pendingConfirmation;
   const errors: ScenarioTurnError[] = [];
   let reply = "";
-  for await (const event of session.runTurnStream(text, { spoken, ...(kind ? { kind } : {}) })) {
+  for await (const event of session.runTurnStream(text, { spoken, ...(kind ? { kind } : {}), ...(signal ? { signal } : {}) })) {
     if (event.type === "error") errors.push({ kind: event.error.kind, message: event.error.message });
     else if (event.type === "done") reply = event.reply;
   }
@@ -433,7 +497,12 @@ export type InstalledFakes = {
  * fake gives is a copy of its own, so a transcript can tell a faked call from a real one. A
  * function fake that returns no tool result fails the call, as a tool's own bug does.
  */
-export function installFakes(runtime: AgentSiteRuntime, fakes: Readonly<Record<string, ScenarioFake>>): InstalledFakes {
+export function installFakes(
+  runtime: AgentSiteRuntime,
+  fakes: Readonly<Record<string, ScenarioFake>>,
+  /** A hermetic call's answer to a tool without a fake, which then does not run. */
+  unfaked?: UnfakedTool,
+): InstalledFakes {
   const given = new WeakSet<ToolResult>();
   const used = new Set<string>();
   const fake = (tool: string, answer: ScenarioFake): ToolFake => async (input) => {
@@ -445,7 +514,10 @@ export function installFakes(runtime: AgentSiteRuntime, fakes: Readonly<Record<s
     given.add(result);
     return result;
   };
-  runtime.fakeTools(Object.fromEntries(Object.entries(fakes).map(([tool, answer]) => [tool, fake(tool, answer)])));
+  runtime.fakeTools(
+    Object.fromEntries(Object.entries(fakes).map(([tool, answer]) => [tool, fake(tool, answer)])),
+    unfaked ? { unfaked } : {},
+  );
   return {
     gave: (result) => result !== null && given.has(result),
     unused: () => Object.keys(fakes).filter((tool) => !used.has(tool)),
@@ -462,11 +534,12 @@ export async function playOpening(
   session: AgentSession,
   firstTurn: AgentFirstTurn | undefined,
   spoken = true,
+  signal?: AbortSignal,
 ): Promise<PlayedTurn | null> {
   if (firstTurn === "agent") {
     // The prompt a call opens with; loaded only here, its module brings in LiveKit's runtime.
     const { AGENT_FIRST_TURN_PROMPT } = await import("../server/voice/livekit-host/call-opening.js");
-    return playTurn(session, AGENT_FIRST_TURN_PROMPT, "synthetic", spoken);
+    return playTurn(session, AGENT_FIRST_TURN_PROMPT, "synthetic", spoken, signal);
   }
   const before = session.messages.length;
   let line: string | null;
