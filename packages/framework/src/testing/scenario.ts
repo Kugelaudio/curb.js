@@ -432,10 +432,11 @@ export function scenario<const Skills extends readonly ScenarioSkill[] = readonl
 ): Scenario {
   const problems = scenarioProblems(definition);
   if (problems.length > 0) throw new Error(`scenario(): ${problems.join(" ")}`);
-  // Skills only typed the definition's checks; what it returns names any skill, and its fakes
-  // passed the checks above, which take only the object form.
-  const checked = definition as unknown as ScenarioDefinition;
-  return Object.freeze(Object.defineProperty({ ...checked }, SCENARIO, { value: true }));
+  // Skills only typed the definition's checks; what it returns names any skill. A list of
+  // fake(tool, result) becomes the object of tool name to result that ScenarioDefinition promises.
+  const { fakes, ...rest } = definition as unknown as Omit<ScenarioDefinition, "fakes"> & { fakes?: ScenarioFakes };
+  const checked: ScenarioDefinition = fakes === undefined ? rest : { ...rest, fakes: fakesByName(fakes) };
+  return Object.freeze(Object.defineProperty(checked, SCENARIO, { value: true }));
 }
 
 /** A result a tool's `onSubmit` cannot be checked against: any failure fits every tool. */
