@@ -1,13 +1,15 @@
 import type { AgentRunRequest, AgentRunResponse } from "../../llm/types.js";
 import type { ToolDefinition } from "../../types.js";
-import type { ConsultDecision } from "./warm-state.js";
 
 /**
  * The model's reading of one reply in a warm transfer's consultation: a structured decision, so
  * nothing is read from the words themselves. The request carries the consultation so far and one
  * tool, {@link CONSULT_DECISION_TOOL}; the decision is that tool's `decision`, from a fixed enum.
- * A reply without a valid call of it reads as `unclear`, which `warm-state.ts` counts.
+ * A reply without a valid call of it reads as `unclear`, which `warm.ts` counts.
  */
+
+/** What the model reads one reply of the person as. */
+export type ConsultDecision = "yes" | "no" | "unclear" | "voicemail";
 
 export const CONSULT_DECISION_TOOL = "decide_transfer";
 

@@ -1,7 +1,7 @@
 import type { CallTrace } from "../../call-trace.js";
 import type { AgentInfoStore } from "../../info-store.js";
 import type { AgentRunRequest, AgentRunResponse } from "../../llm/types.js";
-import { HostTimeoutError, HostUnavailableError, type AppMessages } from "../../messages.js";
+import type { AppMessages } from "../../messages.js";
 import {
   consultDecisionRequest,
   readConsultDecision,
@@ -12,26 +12,16 @@ import type { TrackedTransfer } from "./ended.js";
 import type { TransferAudio, TransferOutcome } from "./index.js";
 import {
   CALL_TRANSFER_DECIDE_MESSAGE,
-  CALL_TRANSFER_RESULT_MESSAGE,
   CALL_TRANSFER_WARM_MESSAGE,
   DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS,
-  TRANSFER_REPLY_TIMEOUT_MS,
   TRANSFER_RESULT_MARGIN_MS,
+  askHostForTransfer,
   errorText,
   isRecord,
   readRefusal,
+  sayAnnouncement,
+  transferResults,
 } from "./protocol.js";
-import {
-  WARM_INITIAL_STATE,
-  decisionAttempt,
-  step,
-  warmOutcome,
-  warmSettled,
-  type WarmDialResult,
-  type WarmEffect,
-  type WarmEvent,
-  type WarmState,
-} from "./warm-state.js";
 
 /**
  * A warm transfer: the person at the transfer number is asked before the caller is put through.
@@ -40,10 +30,15 @@ import {
  * host dials the person into a consultation room the caller cannot hear (`call.transfer.warm`,
  * accepted with that room's ticket), the voice host joins the agent to it ({@link ConsultLeg}),
  * the agent says the brief, and the model reads each reply as one structured decision
- * (`consult-decision.ts`). `warm-state.ts` decides what follows; this module runs it: the timers,
- * the lines said, `call.transfer.decide` to the host, the call's trace. A yes joins the person to
- * the caller and hands the call off; anything else ends their leg, and the agent takes the
- * caller back with the outcome.
+ * (`consult-decision.ts`). A yes joins the person to the caller and hands the call off; anything
+ * else ends their leg, and the agent takes the caller back with the outcome.
+ *
+ * How often a reply was unclear is counted here, never by the model: the first unclear reply is
+ * asked again, the second declines. The consultation time bounds the wait for the person, never
+ * the agent's own words or reading: it starts once the brief has played, and a reply heard before
+ * it ran out and not decided yet gets one grace to be read. A yes, a no or a mailbox then counts
+ * as ever; anything else, or a grace that runs out too, ends the consultation unanswered,
+ * without asking again.
  *
  * Browser-safe: what needs a room or a model comes from the voice host as a
  * {@link WarmTransferHost}, attached per call.
@@ -159,182 +154,446 @@ export interface WarmDeps {
   timing?: Partial<WarmTiming>;
 }
 
-/** What drives the consultation: the host, the room, the model, the clock. */
-type Input =
-  | { kind: "leg"; leg: ConsultLeg }
-  | { kind: "leg_failed"; message: string }
-  | { kind: "target"; event: ConsultTargetEvent }
-  | { kind: "result"; outcome: WarmDialResult; dialStatus?: string }
-  | { kind: "caller_left" }
-  | { kind: "handed_off" }
-  | { kind: "timer"; which: "dial" | "consult" | "connect" | "greeting" | "brief" | "room_gone" }
-  | { kind: "decided"; seq: number; reading: ConsultReading | null }
-  | { kind: "read_timeout"; seq: number }
-  | { kind: "decide_failed"; seq: number; message: string }
-  | { kind: "said"; seq: number; failed?: string };
+/** What a dial the host ended itself comes to, by the outcome it reports: the transfer's outcome,
+ * the decision the call's record shows, and why. */
+const DIAL_ENDS = {
+  declined: ["declined", "decline", "declined"],
+  no_answer: ["no_answer", "no_answer", "dial_no_answer"],
+  busy: ["busy", "no_answer", "dial_busy"],
+  failed: ["failed", "failed", "dial_failed"],
+} as const;
+const DIAL_RESULTS = ["answered", "declined", "no_answer", "busy", "failed"] as const;
 
-function mailbox<T>() {
-  const queue: T[] = [];
-  let wake: (() => void) | null = null;
-  return {
-    push(item: T) {
-      queue.push(item);
-      wake?.();
-      wake = null;
-    },
-    async next(): Promise<T> {
-      while (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
-      return queue.shift()!;
-    },
-  };
-}
-
-const DIAL_RESULTS: readonly WarmDialResult[] = ["answered", "declined", "no_answer", "busy", "failed"];
+type Timer = ReturnType<typeof setTimeout>;
+/** What the agent tells the host with `call.transfer.decide`. */
+type HostDecision = "connect" | "decline" | "no_answer" | "failed";
+/** A transfer that ended without the person on the line, and why (`curb.transfer_consult_ended`). */
+type Ended = { outcome: "declined" | "no_answer" | "busy" | "failed"; reason: string };
+/** The end of a consultation: what the record says, and the host too unless it reported the end
+ * itself (`send`). */
+type Closing = { decision: HostDecision; reason: string; send: boolean };
 
 /** One warm transfer, from the announcement to its outcome. */
 export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promise<TransferOutcome> {
   const { messages, host, audio, trace, log } = deps;
   const timing = { ...TIMING, ...deps.timing };
-  const inbox = mailbox<Input>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  const after = (ms: number, input: Input) => {
+
+  // Whatever happens (in the room, from the host, on a timer, from the model) is queued and
+  // handled one at a time, in order, by the loop at the end.
+  const queue: Array<() => void> = [];
+  let wake: (() => void) | null = null;
+  const post = (handle: () => void) => {
+    queue.push(handle);
+    wake?.();
+    wake = null;
+  };
+  const timers = new Set<Timer>();
+  const after = (ms: number, handle: () => void) => {
     const timer = setTimeout(() => {
       timers.delete(timer);
-      inbox.push(input);
+      post(handle);
     }, ms);
     timers.add(timer);
     return timer;
   };
-  const cancel = (timer: ReturnType<typeof setTimeout> | null) => {
+  const cancel = (timer: Timer | null) => {
     if (timer === null) return;
     clearTimeout(timer);
     timers.delete(timer);
   };
 
-  let transferId: string | null = null;
-  // Results that arrive before the acceptance names the transfer.
-  const early = new Map<string, Record<string, unknown>>();
-  let gotResult = false;
-  const pushResult = (result: Record<string, unknown>) => {
-    gotResult = true;
-    const outcome = DIAL_RESULTS.find((known) => known === result.outcome);
-    if (outcome === undefined)
-      log(`[curb] warm transfer ${transferId}: unknown outcome ${JSON.stringify(result.outcome)}, read as failed`);
-    inbox.push({
-      kind: "result",
-      outcome: outcome ?? "failed",
-      ...(typeof result.dialStatus === "string" ? { dialStatus: result.dialStatus } : {}),
-    });
+  // Where the transfer is, on one object so every handler reads the latest.
+  const now: {
+    /** Ringing, asking the person, waiting for the host to put them through, and the two ways
+     * it is over: the person is with the caller, or the caller is back with the agent. */
+    phase: "dialing" | "consulting" | "connecting" | "handed_off" | "ended";
+    ended: Ended | null;
+    /** In the consultation: waiting for the person's hello, saying the brief, listening. */
+    stage: "greeting" | "briefing" | "listening";
+    /** How many replies so far were unclear. */
+    unclear: number;
+    /** The consultation time ran out while a reply was being read; that reading is the last. */
+    overtime: boolean;
+    /** Replies of the person no reading covers yet, and when the earliest of them was heard. */
+    unheard: number;
+    replyAt: number | null;
+    leg: ConsultLeg | null;
+    legClosed: boolean;
+    /** The reading under way: when it started, and how long the reply had waited by then. */
+    asking: { seq: number; controller: AbortController; at: number; waitedMs: number; timer: Timer } | null;
+    speaking: { seq: number; controller: AbortController } | null;
+    reading: ConsultReading | null;
+    /** An ended consultation waiting for its closing line (`seq`) to play before the host hears it. */
+    closing: (Closing & { seq: number }) | null;
+    /** The room ended before anyone answered: why the transfer fails if the host's result does not come. */
+    roomGone: "join_failed" | "error" | null;
+    answeredAt: number | null;
+    gotResult: boolean;
+  } = {
+    phase: "dialing",
+    ended: null,
+    stage: "greeting",
+    unclear: 0,
+    overtime: false,
+    unheard: 0,
+    replyAt: null,
+    leg: null,
+    legClosed: false,
+    asking: null,
+    speaking: null,
+    reading: null,
+    closing: null,
+    roomGone: null,
+    answeredAt: null,
+    gotResult: false,
   };
-  const unsubscribeResults = messages.subscribe("host", CALL_TRANSFER_RESULT_MESSAGE, {
-    onMessage: (result) => {
-      if (!isRecord(result) || typeof result.transferId !== "string") return;
-      if (transferId === null) early.set(result.transferId, result);
-      else if (result.transferId === transferId) pushResult(result);
-    },
-  });
-  const unsubscribers = [
-    host.onCallerLeft(() => inbox.push({ kind: "caller_left" })),
-    host.onHandedOff(() => inbox.push({ kind: "handed_off" })),
-  ];
+  const waits: Record<"dial" | "consult" | "greeting" | "brief" | "roomGone", Timer | null> = {
+    dial: null,
+    consult: null,
+    greeting: null,
+    brief: null,
+    roomGone: null,
+  };
+  const settled = () => now.phase === "ended" || now.phase === "handed_off";
+  const closeLeg = () => {
+    now.legClosed = true;
+    void now.leg?.close();
+  };
 
+  // Listening before asking; what happens meanwhile waits in the queue for the loop.
+  const results = transferResults(messages);
+  const unsubscribers = [
+    host.onCallerLeft(() => post(callerLeft)),
+    host.onHandedOff(() => post(handedOff)),
+  ];
   // The agent stops listening to the caller first, so nothing they say meanwhile starts a reply.
   const resume = host.pause();
   let stopHold = () => {};
-  let tracked: string | null = null;
-  let answered = false;
-  // What the closures below change, kept on one object so every read sees the latest.
-  const live: {
-    leg: ConsultLeg | null;
-    /** The reading under way: when it started, and how long the reply had waited by then. */
-    asking: {
-      seq: number;
-      controller: AbortController;
-      at: number;
-      waitedMs: number;
-      timer: ReturnType<typeof setTimeout>;
-    } | null;
-    speaking: { seq: number; controller: AbortController } | null;
-    /** An ended consultation waiting for its closing line to play before the host hears it. */
-    ending: Extract<WarmEffect, { type: "end_consult" }> | null;
-    endingSeq: number;
-    reading: ConsultReading | null;
-    /** When the earliest reply of the person that no decision covers yet was heard. */
-    replyAt: number | null;
-    /** The room ended before anyone answered: what ends the transfer if the host's result does not. */
-    roomGone: WarmEvent | null;
-  } = {
-    leg: null,
-    asking: null,
-    speaking: null,
-    ending: null,
-    endingSeq: -1,
-    reading: null,
-    replyAt: null,
-    roomGone: null,
+  /** The transfer's id, once the host accepted it. */
+  let transferId = "";
+  let startedAt = 0;
+  let tracked = false;
+
+  const turns: ConsultTurn[] = [];
+  const targetLines: string[] = [];
+  let seq = 0;
+
+  /** Say `text` to the person; `said` follows once it played, was spoken over, or failed. */
+  const say = (text: string) => {
+    now.speaking?.controller.abort();
+    const line = ++seq;
+    const controller = new AbortController();
+    now.speaking = { seq: line, controller };
+    turns.push({ speaker: "agent", text });
+    trace?.consult({ kind: "turn", transferId, speaker: "agent", text });
+    if (!now.leg) post(() => said(line, "the consultation room is not joined"));
+    else
+      now.leg.say(text, controller.signal).then(
+        () => post(() => said(line)),
+        (error: unknown) => post(() => said(line, errorText(error))),
+      );
+    return line;
   };
-  let legClosed = false;
-  const closeLeg = () => {
-    legClosed = true;
-    void live.leg?.close();
+  const stopReading = () => {
+    if (!now.asking) return;
+    now.asking.controller.abort();
+    cancel(now.asking.timer);
+    now.asking = null;
   };
-  try {
-    if (request.announce !== undefined) {
-      if (!audio) log("[curb] warm transfer: this call has no voice output, so the announcement was not said");
-      else {
-        try {
-          await audio.announce(request.announce);
-        } catch (error) {
-          // KEEP-JUSTIFIED: an announcement that failed to play must not keep the caller from
-          // the person they asked for. The cause is logged; the transfer goes on.
-          log(`[curb] warm transfer: the announcement could not be played: ${errorText(error)}`);
-        }
-      }
+  /** Ask the model what the person's replies so far mean; `decided` follows. */
+  const read = () => {
+    stopReading();
+    const asked = ++seq;
+    const controller = new AbortController();
+    const at = Date.now();
+    /** This reading, unless a newer one or the end of the consultation replaced it. */
+    const mine = () => {
+      if (now.asking?.seq !== asked) return null;
+      const asking = now.asking;
+      cancel(asking.timer);
+      now.asking = null;
+      return asking;
+    };
+    now.asking = {
+      seq: asked,
+      controller,
+      at,
+      waitedMs: at - (now.replyAt ?? at),
+      timer: after(timing.readingMs, () => {
+        const asking = mine();
+        if (!asking) return;
+        log(`[curb] warm transfer ${transferId}: reading the reply took longer than ${timing.readingMs} ms; read as unclear`);
+        asking.controller.abort();
+        decided(null, asking);
+      }),
+    };
+    now.unheard = 0;
+    host.ask(consultDecisionRequest(turns), controller.signal).then(
+      (response) =>
+        post(() => {
+          const asking = mine();
+          if (asking) decided(readConsultDecision(response), asking);
+        }),
+      (error: unknown) =>
+        post(() => {
+          if (!mine()) return;
+          log(`[curb] warm transfer ${transferId}: the model could not read the reply: ${errorText(error)}`);
+          broke();
+        }),
+    );
+  };
+
+  /** Tell the host and the call's record how the consultation ended, and leave its room. */
+  const finish = (closing: Closing) => {
+    now.closing = null;
+    // The caller left while the closing line played: nobody is there to put through.
+    const callerGone = closing.decision === "connect" && now.ended?.reason === "caller_left";
+    const decision = callerGone ? "failed" : closing.decision;
+    if (closing.send) messages.send.toHost(CALL_TRANSFER_DECIDE_MESSAGE, { transferId, decision });
+    trace?.consult({
+      kind: "ended",
+      transferId,
+      decision,
+      reason: callerGone ? "caller_left" : closing.reason,
+      ...(now.answeredAt === null ? {} : { durationMs: Date.now() - now.answeredAt }),
+    });
+    closeLeg();
+    if (decision === "connect")
+      after(timing.connectMs, () => {
+        if (now.phase === "connecting") fellThrough("connect_failed");
+      });
+  };
+  /** The consultation is over: stop every wait, say the model's closing line when the person
+   * should hear one (`farewell`: they heard the question and answered it), then {@link finish}. */
+  const close = (closing: Closing, farewell: boolean) => {
+    for (const wait of Object.keys(waits) as Array<keyof typeof waits>) {
+      cancel(waits[wait]);
+      waits[wait] = null;
     }
+    stopReading();
+    const line = farewell ? now.reading?.say : undefined;
+    if (line && now.leg) now.closing = { ...closing, seq: say(line) };
+    else {
+      now.speaking?.controller.abort();
+      now.speaking = null;
+      finish(closing);
+    }
+  };
+  /** The transfer ends with `outcome`; the person's leg ends with `decision`. */
+  const end = (
+    outcome: Ended["outcome"],
+    decision: HostDecision,
+    reason: string,
+    how: { send?: boolean; farewell?: boolean } = {},
+  ) => {
+    now.phase = "ended";
+    now.ended = { outcome, reason };
+    close({ decision, reason, send: how.send ?? true }, how.farewell ?? false);
+  };
+  /** After the yes: the transfer failed with the host already told to connect. */
+  const fellThrough = (reason: string) => {
+    now.phase = "ended";
+    now.ended = { outcome: "failed", reason };
+  };
+  /** The model, the voice or the room failed. */
+  const broke = () => {
+    if (now.phase === "dialing" || now.phase === "consulting") end("failed", "failed", "error");
+  };
+
+  /** The consultation time: how long the person has to answer. It starts once the brief has
+   * played, so the agent's own words never use it up. */
+  const startClock = () => {
+    if (waits.consult !== null || now.overtime || now.phase !== "consulting") return;
+    cancel(waits.brief);
+    waits.brief = null;
+    const consultSeconds = request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS;
+    waits.consult = after(consultSeconds * 1000, clockRanOut);
+  };
+  const clockRanOut = () => {
+    waits.consult = null;
+    if (now.phase !== "consulting") return;
+    const replyPending = now.asking !== null || now.unheard > 0;
+    if (now.overtime) log(`[curb] warm transfer ${transferId}: the reply was not read within the grace either`);
+    if (now.overtime || !replyPending) {
+      end("no_answer", "no_answer", "consult_timeout");
+      return;
+    }
+    // The time bounds waiting for the person, not reading what they said in it.
+    now.overtime = true;
+    const why = now.asking
+      ? `while the model read a reply (for ${Date.now() - now.asking.at} ms)`
+      : "while a reply waited for the agent's line to finish";
+    log(`[curb] warm transfer ${transferId}: the consultation time ran out ${why}; it may take ${timing.graceMs} ms more`);
+    waits.consult = after(timing.graceMs, clockRanOut);
+  };
+
+  /**
+   * The room ended, or could not be joined. While the phone still rings, that is most often the
+   * host ending the dial, and its result says how (no answer, busy) on a channel of its own that
+   * may arrive later: it is awaited for a while before the transfer fails.
+   */
+  const roomEnded = (reason: "join_failed" | "error", what: string) => {
+    if (now.phase === "consulting") end("failed", "failed", "error");
+    if (now.phase !== "dialing" || now.roomGone) return;
+    now.roomGone = reason;
+    log(`[curb] warm transfer ${transferId}: ${what} while the phone still rang; waiting up to ${timing.resultWaitMs} ms for the host's result`);
+    waits.roomGone = after(timing.resultWaitMs, () => {
+      waits.roomGone = null;
+      if (now.phase !== "dialing") return;
+      log(`[curb] warm transfer ${transferId}: no result from the host within ${timing.resultWaitMs} ms`);
+      end("failed", "failed", reason);
+    });
+  };
+  const sayBrief = () => {
+    cancel(waits.greeting);
+    waits.greeting = null;
+    now.stage = "briefing";
+    say(request.brief);
+  };
+  const targetJoined = () => {
+    if (now.phase !== "dialing") return;
+    cancel(waits.dial);
+    waits.dial = null;
+    now.answeredAt = Date.now();
+    trace?.consult({ kind: "answered", transferId, durationMs: now.answeredAt - startedAt });
+    now.phase = "consulting";
+    now.stage = "greeting";
+    waits.brief = after(timing.briefMs, () => {
+      waits.brief = null;
+      if (now.phase !== "consulting") return;
+      log(`[curb] warm transfer ${transferId}: the brief had not finished after ${timing.briefMs} ms; the consultation time starts now`);
+      startClock();
+    });
+    waits.greeting = after(timing.greetingMs, () => {
+      if (now.stage === "greeting" && now.phase === "consulting") sayBrief();
+    });
+  };
+  /** One finished reply of the person. */
+  const heard = (reply: string) => {
+    const text = reply.trim();
+    if (!text || now.phase !== "consulting") return;
+    turns.push({ speaker: "target", text });
+    targetLines.push(text);
+    trace?.consult({ kind: "turn", transferId, speaker: "target", text });
+    // Their hello: the brief answers it, no decision yet.
+    if (now.stage === "greeting") {
+      sayBrief();
+      return;
+    }
+    now.unheard += 1;
+    now.replyAt ??= Date.now();
+    // A reading of the words before these is stale: read them all again. Past the time, though,
+    // the reading under way is the last: words after it never restart it.
+    const restart = now.overtime ? !now.asking && !now.speaking : now.asking !== null || !now.speaking;
+    if (restart) read();
+  };
+  const onTarget = (event: ConsultTargetEvent) => {
+    if (event.type === "joined") targetJoined();
+    else if (event.type === "turn") heard(event.text);
+    else if (event.type === "left") {
+      if (now.phase === "consulting") end("declined", "decline", "target_left");
+    } else {
+      log(`[curb] warm transfer ${transferId}: the consultation room failed: ${event.message}`);
+      roomEnded("error", "the consultation room ended");
+    }
+  };
+  /** One line to the person finished: it played, they spoke over it, or it `failed`. */
+  const said = (line: number, failed?: string) => {
+    if (now.speaking?.seq === line) now.speaking = null;
+    if (now.closing !== null && line === now.closing.seq) {
+      finish(now.closing);
+      return;
+    }
+    if (failed) {
+      log(`[curb] warm transfer ${transferId}: could not speak in the consultation room: ${failed}`);
+      broke();
+      return;
+    }
+    if (now.stage === "briefing") {
+      now.stage = "listening";
+      startClock();
+    }
+    if (now.unheard > 0 && !now.asking && now.phase === "consulting") read();
+  };
+  /** The model's reading of the person's reply, or null when it gave none in time. */
+  const decided = (reading: ConsultReading | null, asking: { at: number; waitedMs: number }) => {
+    now.reading = reading;
+    now.replyAt = null;
+    const decision = reading?.decision ?? "unclear";
+    if (now.phase !== "consulting") return;
+    trace?.consult({
+      kind: "decision",
+      transferId,
+      decision,
+      attempt: now.unclear > 0 ? 2 : 1,
+      readMs: Date.now() - asking.at,
+      waitedMs: asking.waitedMs,
+    });
+    if (decision === "yes") {
+      now.phase = "connecting";
+      close({ decision: "connect", reason: "confirmed", send: true }, true);
+    } else if (decision === "no") end("declined", "decline", "declined", { farewell: true });
+    else if (decision === "voicemail") end("no_answer", "no_answer", "voicemail");
+    // Unclear: asked once more, never past the consultation time, and the second declines.
+    else if (now.overtime) end("no_answer", "no_answer", "consult_timeout");
+    else if (now.unclear > 0) end("declined", "decline", "unclear_twice", { farewell: true });
+    else {
+      now.unclear = 1;
+      say(reading?.say ?? request.brief);
+    }
+  };
+  /** The host's `call.transfer.result`: what became of the dial. */
+  const dialResult = (result: Record<string, unknown>) => {
+    const known = DIAL_RESULTS.find((outcome) => outcome === result.outcome);
+    if (known === undefined)
+      log(`[curb] warm transfer ${transferId}: unknown outcome ${JSON.stringify(result.outcome)}, read as failed`);
+    const outcome = known ?? "failed";
+    if (outcome === "failed" && typeof result.dialStatus === "string")
+      log(`[curb] warm transfer ${transferId}: the dial failed (dial status ${result.dialStatus})`);
+    if (settled()) return;
+    if (outcome === "answered") now.phase = "handed_off";
+    else if (now.phase === "connecting") fellThrough("connect_failed");
+    // The host ended the person's leg itself: nothing to decide, only to record.
+    else {
+      const [ended, decision, reason] = DIAL_ENDS[outcome];
+      end(ended, decision, reason, { send: false });
+    }
+  };
+  function callerLeft() {
+    if (now.phase === "dialing" || now.phase === "consulting") end("failed", "failed", "caller_left");
+    // The host was told to connect already; the end of the caller's session ends the leg.
+    else if (now.phase === "connecting") fellThrough("caller_left");
+  }
+  function handedOff() {
+    if (now.phase === "connecting") now.phase = "handed_off";
+  }
+
+  try {
+    await sayAnnouncement(audio, request.announce, "warm transfer", log);
     // From here until the outcome the caller hears hold audio, never silence.
     stopHold = host.hold();
 
-    let state: WarmState = WARM_INITIAL_STATE;
-    let reply: Record<string, unknown>;
-    try {
-      reply = await messages.send.askHost(
-        CALL_TRANSFER_WARM_MESSAGE,
-        {
-          to: request.to,
-          ...(request.ringTimeoutSeconds === undefined ? {} : { ringTimeoutSeconds: request.ringTimeoutSeconds }),
-          ...(request.consultTimeoutSeconds === undefined
-            ? {}
-            : { consultTimeoutSeconds: request.consultTimeoutSeconds }),
-        },
-        { timeoutMs: TRANSFER_REPLY_TIMEOUT_MS },
-      );
-    } catch (error) {
-      if (error instanceof HostTimeoutError || error instanceof HostUnavailableError) {
-        const message = `the host did not accept or refuse the warm transfer: ${error.message}`;
-        log(`[curb] warm transfer failed (transfer_no_reply): ${message}`);
-        return { outcome: "failed", code: "transfer_no_reply", message };
-      }
-      throw error;
+    const asked = await askHostForTransfer(messages, CALL_TRANSFER_WARM_MESSAGE, {
+      to: request.to,
+      ...(request.ringTimeoutSeconds === undefined ? {} : { ringTimeoutSeconds: request.ringTimeoutSeconds }),
+      ...(request.consultTimeoutSeconds === undefined ? {} : { consultTimeoutSeconds: request.consultTimeoutSeconds }),
+    });
+    if ("noReply" in asked) {
+      const message = `the host did not accept or refuse the warm transfer: ${asked.noReply}`;
+      log(`[curb] warm transfer failed (transfer_no_reply): ${message}`);
+      return { outcome: "failed", code: "transfer_no_reply", message };
     }
+    const { reply } = asked;
     const refusal = readRefusal(reply);
     if (refusal) {
       log(`[curb] warm transfer refused (${refusal.code}): ${refusal.message}`);
       return { outcome: "refused", ...refusal };
     }
+    const id = typeof reply.transferId === "string" && reply.transferId !== "" ? reply.transferId : undefined;
     const consult = isRecord(reply.consult) ? reply.consult : {};
-    if (
-      typeof reply.transferId !== "string" ||
-      reply.transferId === "" ||
-      typeof consult.url !== "string" ||
-      typeof consult.token !== "string"
-    ) {
-      const id = typeof reply.transferId === "string" && reply.transferId !== "" ? reply.transferId : undefined;
+    if (id === undefined || typeof consult.url !== "string" || typeof consult.token !== "string") {
       // Whatever the host dialed is ended: without the room's ticket nobody can be asked.
-      if (id)
-        messages.send.toHost(CALL_TRANSFER_DECIDE_MESSAGE, {
-          transferId: id,
-          decision: "failed",
-        });
+      if (id) messages.send.toHost(CALL_TRANSFER_DECIDE_MESSAGE, { transferId: id, decision: "failed" });
       log(
         "[curb] warm transfer failed (transfer_invalid_reply): the host's reply names no transferId and consultation room, or no code",
       );
@@ -345,374 +604,61 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         ...(id ? { transferId: id } : {}),
       };
     }
-    const id = reply.transferId;
     transferId = id;
-    state = step(state, { type: "accepted" }).state;
-    const startedAt = Date.now();
-    let answeredAt: number | null = null;
+    startedAt = Date.now();
     trace?.consult({ kind: "started", transferId: id });
-    deps.tracking?.track({
-      to: request.to,
-      transferId: id,
-      onEnded: request.onEnded,
+    deps.tracking?.track({ to: request.to, transferId: id, onEnded: request.onEnded });
+    tracked = true;
+    results.of(id, (result) => {
+      now.gotResult = true;
+      post(() => dialResult(result));
     });
-    tracked = id;
-    const earlyResult = early.get(id);
-    if (earlyResult) pushResult(earlyResult);
-    early.clear();
-
     host.openConsult({ url: consult.url, token: consult.token }, id).then(
-      (opened) => inbox.push({ kind: "leg", leg: opened }),
-      (error: unknown) => inbox.push({ kind: "leg_failed", message: errorText(error) }),
+      (leg) =>
+        post(() => {
+          now.leg = leg;
+          // The consultation ended before the room was joined: leave it at once.
+          if (now.legClosed || settled()) closeLeg();
+          else unsubscribers.push(leg.onTarget((event) => post(() => onTarget(event))));
+        }),
+      (error: unknown) =>
+        post(() => {
+          log(`[curb] warm transfer ${id}: could not join the consultation room: ${errorText(error)}`);
+          roomEnded("join_failed", "the consultation room could not be joined");
+        }),
     );
     const ringSeconds = request.ringTimeoutSeconds ?? DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS;
-    let dialTimer: ReturnType<typeof setTimeout> | null = after(ringSeconds * 1000 + TRANSFER_RESULT_MARGIN_MS, {
-      kind: "timer",
-      which: "dial",
+    waits.dial = after(ringSeconds * 1000 + TRANSFER_RESULT_MARGIN_MS, () => {
+      waits.dial = null;
+      if (now.phase === "dialing") end("no_answer", "no_answer", "dial_no_answer");
     });
-    let consultTimer: ReturnType<typeof setTimeout> | null = null;
-    let greetingTimer: ReturnType<typeof setTimeout> | null = null;
-    let briefTimer: ReturnType<typeof setTimeout> | null = null;
-    let clockStarted = false;
-    let roomGoneTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const turns: ConsultTurn[] = [];
-    const targetLines: string[] = [];
-    // Where the conversation is: waiting for the person's hello, saying the brief, listening.
-    let stage: "waiting" | "greeting" | "briefing" | "listening" = "waiting";
-    let unheard = 0;
-    let seq = 0;
-
-    const sayToTarget = (text: string) => {
-      live.speaking?.controller.abort();
-      const said = ++seq;
-      const controller = new AbortController();
-      live.speaking = { seq: said, controller };
-      turns.push({ speaker: "agent", text });
-      trace?.consult({ kind: "turn", transferId: id, speaker: "agent", text });
-      if (!live.leg) {
-        inbox.push({
-          kind: "said",
-          seq: said,
-          failed: "the consultation room is not joined",
-        });
-        return said;
-      }
-      live.leg.say(text, controller.signal).then(
-        () => inbox.push({ kind: "said", seq: said }),
-        (error: unknown) => inbox.push({ kind: "said", seq: said, failed: errorText(error) }),
-      );
-      return said;
-    };
-    /** The consultation time: how long the person has to answer. It starts once the brief has
-     * played, so the agent's own words never use it up. */
-    const startClock = () => {
-      if (clockStarted || state.phase !== "consulting") return;
-      clockStarted = true;
-      cancel(briefTimer);
-      briefTimer = null;
-      const consultSeconds = request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS;
-      consultTimer = after(consultSeconds * 1000, { kind: "timer", which: "consult" });
-    };
-    const stopAsking = () => {
-      if (!live.asking) return;
-      live.asking.controller.abort();
-      cancel(live.asking.timer);
-      live.asking = null;
-    };
-    const askModel = () => {
-      stopAsking();
-      const asked = ++seq;
-      const controller = new AbortController();
-      const at = Date.now();
-      live.asking = {
-        seq: asked,
-        controller,
-        at,
-        waitedMs: at - (live.replyAt ?? at),
-        timer: after(timing.readingMs, { kind: "read_timeout", seq: asked }),
-      };
-      unheard = 0;
-      host.ask(consultDecisionRequest(turns), controller.signal).then(
-        (response) =>
-          inbox.push({
-            kind: "decided",
-            seq: asked,
-            reading: readConsultDecision(response),
-          }),
-        (error: unknown) =>
-          inbox.push({
-            kind: "decide_failed",
-            seq: asked,
-            message: errorText(error),
-          }),
-      );
-    };
-    const finish = (effect: Extract<WarmEffect, { type: "end_consult" }>) => {
-      live.ending = null;
-      let decision = effect.decision;
-      // The caller left while the closing line played: nobody is there to put through.
-      if (decision === "connect" && state.phase === "ended" && state.reason === "caller_left") decision = "failed";
-      if (effect.send)
-        messages.send.toHost(CALL_TRANSFER_DECIDE_MESSAGE, {
-          transferId: id,
-          decision,
-        });
-      trace?.consult({
-        kind: "ended",
-        transferId: id,
-        decision,
-        reason: decision === effect.decision ? effect.reason : "caller_left",
-        ...(answeredAt === null ? {} : { durationMs: Date.now() - answeredAt }),
-      });
-      closeLeg();
-      if (decision === "connect") after(timing.connectMs, { kind: "timer", which: "connect" });
-    };
-    /**
-     * The room ended, or could not be joined. While the phone still rings, that is most often the
-     * host ending the dial, and its result says how (no answer, busy) on a channel of its own
-     * that may arrive later: it is awaited for a while before `event` decides.
-     */
-    const roomEnded = (event: WarmEvent, what: string) => {
-      if (state.phase !== "dialing") {
-        apply(event);
-        return;
-      }
-      if (live.roomGone) return;
-      live.roomGone = event;
-      log(`[curb] warm transfer ${id}: ${what} while the phone still rang; waiting up to ${timing.resultWaitMs} ms for the host's result`);
-      roomGoneTimer = after(timing.resultWaitMs, { kind: "timer", which: "room_gone" });
-    };
-    /** The model's reading of the person's reply, or null when it gave none in time. */
-    const decided = (reading: ConsultReading | null, asking: { at: number; waitedMs: number }) => {
-      live.reading = reading;
-      live.replyAt = null;
-      const decision = reading?.decision ?? "unclear";
-      if (state.phase !== "consulting") return;
-      trace?.consult({
-        kind: "decision",
-        transferId: id,
-        decision,
-        attempt: decisionAttempt(state),
-        readMs: Date.now() - asking.at,
-        waitedMs: asking.waitedMs,
-      });
-      apply({ type: "decision", decision });
-    };
-    const apply = (event: WarmEvent) => {
-      const next = step(state, event);
-      state = next.state;
-      for (const effect of next.effects) {
-        if (effect.type === "ask_again") {
-          sayToTarget(live.reading?.say ?? request.brief);
-          continue;
-        }
-        if (effect.type === "grace") {
-          // The time bounds waiting for the person, not reading what they said in it.
-          const why = live.asking
-            ? `while the model read a reply (for ${Date.now() - live.asking.at} ms)`
-            : "while a reply waited for the agent's line to finish";
-          log(`[curb] warm transfer ${id}: the consultation time ran out ${why}; it may take ${timing.graceMs} ms more`);
-          consultTimer = after(timing.graceMs, { kind: "timer", which: "consult" });
-          continue;
-        }
-        cancel(dialTimer);
-        cancel(consultTimer);
-        cancel(greetingTimer);
-        cancel(briefTimer);
-        cancel(roomGoneTimer);
-        dialTimer = consultTimer = greetingTimer = briefTimer = roomGoneTimer = null;
-        stopAsking();
-        const farewell = effect.farewell ? live.reading?.say : undefined;
-        if (farewell && live.leg) {
-          live.ending = effect;
-          live.endingSeq = sayToTarget(farewell);
-        } else {
-          live.speaking?.controller.abort();
-          live.speaking = null;
-          finish(effect);
-        }
-      }
-    };
 
     // Until there is an outcome and its closing line, if any, has played.
-    while (!(warmSettled(state) && live.ending === null)) {
-      const input = await inbox.next();
-      switch (input.kind) {
-        case "leg":
-          live.leg = input.leg;
-          // The consultation ended before the room was joined: leave it at once.
-          if (legClosed || warmSettled(state)) {
-            closeLeg();
-            break;
-          }
-          unsubscribers.push(input.leg.onTarget((event) => inbox.push({ kind: "target", event })));
-          break;
-        case "leg_failed":
-          log(`[curb] warm transfer ${id}: could not join the consultation room: ${input.message}`);
-          roomEnded({ type: "join_failed" }, "the consultation room could not be joined");
-          break;
-        case "target": {
-          const event = input.event;
-          if (event.type === "joined") {
-            if (state.phase !== "dialing") break;
-            cancel(dialTimer);
-            dialTimer = null;
-            answeredAt = Date.now();
-            trace?.consult({
-              kind: "answered",
-              transferId: id,
-              durationMs: answeredAt - startedAt,
-            });
-            apply({ type: "target_joined" });
-            briefTimer = after(timing.briefMs, { kind: "timer", which: "brief" });
-            greetingTimer = after(timing.greetingMs, {
-              kind: "timer",
-              which: "greeting",
-            });
-            stage = "greeting";
-          } else if (event.type === "turn") {
-            const text = event.text.trim();
-            if (!text || state.phase !== "consulting") break;
-            turns.push({ speaker: "target", text });
-            targetLines.push(text);
-            trace?.consult({
-              kind: "turn",
-              transferId: id,
-              speaker: "target",
-              text,
-            });
-            if (stage === "greeting") {
-              // Their hello: the brief answers it, no decision yet.
-              cancel(greetingTimer);
-              greetingTimer = null;
-              stage = "briefing";
-              sayToTarget(request.brief);
-              break;
-            }
-            unheard += 1;
-            live.replyAt ??= Date.now();
-            if (state.phase === "consulting" && state.overtime) {
-              // Past the time, the reading under way is the last: words after it never restart it.
-              if (!live.asking && !live.speaking) askModel();
-            }
-            // A reading of the words before these is stale: read them all again.
-            else if (live.asking || !live.speaking) askModel();
-          } else if (event.type === "left") {
-            apply({ type: "target_left" });
-          } else {
-            log(`[curb] warm transfer ${id}: the consultation room failed: ${event.message}`);
-            roomEnded({ type: "error" }, "the consultation room ended");
-          }
-          break;
-        }
-        case "result":
-          if (input.outcome === "failed" && input.dialStatus)
-            log(`[curb] warm transfer ${id}: the dial failed (dial status ${input.dialStatus})`);
-          apply({ type: "dial_result", outcome: input.outcome });
-          break;
-        case "caller_left":
-          apply({ type: "caller_left" });
-          break;
-        case "handed_off":
-          apply({ type: "handed_off" });
-          break;
-        case "timer":
-          if (input.which === "greeting") {
-            greetingTimer = null;
-            if (stage === "greeting" && state.phase === "consulting") {
-              stage = "briefing";
-              sayToTarget(request.brief);
-            }
-          } else if (input.which === "brief") {
-            briefTimer = null;
-            if (state.phase === "consulting") {
-              log(`[curb] warm transfer ${id}: the brief had not finished after ${timing.briefMs} ms; the consultation time starts now`);
-              startClock();
-            }
-          } else if (input.which === "room_gone") {
-            roomGoneTimer = null;
-            if (live.roomGone && state.phase === "dialing") {
-              log(`[curb] warm transfer ${id}: no result from the host within ${timing.resultWaitMs} ms`);
-              apply(live.roomGone);
-            }
-          } else if (input.which === "dial") {
-            dialTimer = null;
-            apply({ type: "dial_timeout" });
-          } else if (input.which === "consult") {
-            consultTimer = null;
-            if (state.phase === "consulting" && state.overtime)
-              log(`[curb] warm transfer ${id}: the reply was not read within the grace either`);
-            apply({ type: "consult_timeout", replyPending: live.asking !== null || unheard > 0 });
-          } else {
-            apply({ type: "connect_timeout" });
-          }
-          break;
-        case "said":
-          if (live.speaking?.seq === input.seq) live.speaking = null;
-          if (live.ending !== null && input.seq === live.endingSeq) {
-            finish(live.ending);
-            break;
-          }
-          if (input.failed) {
-            log(`[curb] warm transfer ${id}: could not speak in the consultation room: ${input.failed}`);
-            apply({ type: "error" });
-            break;
-          }
-          if (stage === "briefing") {
-            stage = "listening";
-            startClock();
-          }
-          if (unheard > 0 && !live.asking && state.phase === "consulting") askModel();
-          break;
-        case "decided": {
-          if (live.asking?.seq !== input.seq) break;
-          const asking = live.asking;
-          cancel(asking.timer);
-          live.asking = null;
-          decided(input.reading, asking);
-          break;
-        }
-        case "read_timeout": {
-          if (live.asking?.seq !== input.seq) break;
-          const asking = live.asking;
-          log(`[curb] warm transfer ${id}: reading the reply took longer than ${timing.readingMs} ms; read as unclear`);
-          asking.controller.abort();
-          live.asking = null;
-          decided(null, asking);
-          break;
-        }
-        case "decide_failed":
-          if (live.asking?.seq !== input.seq) break;
-          cancel(live.asking.timer);
-          live.asking = null;
-          log(`[curb] warm transfer ${id}: the model could not read the reply: ${input.message}`);
-          apply({ type: "error" });
-          break;
-      }
+    while (!(settled() && now.closing === null)) {
+      while (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+      queue.shift()!();
     }
 
-    const outcome = warmOutcome(state as Extract<WarmState, { phase: "ended" | "handed_off" }>);
-    answered = outcome === "answered";
     const targetReply = targetLines.join(" ");
-    const reason = state.phase === "ended" ? state.reason : undefined;
+    const ended = now.ended;
     return {
-      outcome,
+      outcome: ended ? ended.outcome : "answered",
       transferId: id,
       ...(targetReply ? { targetReply } : {}),
-      ...(outcome === "failed" && reason ? { message: failureMessage(reason) } : {}),
+      ...(ended?.outcome === "failed" ? { message: failureMessage(ended.reason) } : {}),
     };
   } finally {
+    const answered = now.phase === "handed_off";
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     stopHold();
     for (const unsubscribe of unsubscribers) unsubscribe();
-    if (!legClosed) closeLeg();
+    if (!now.legClosed) closeLeg();
     if (!answered) resume();
-    if (tracked !== null && !answered) deps.tracking?.untrack(tracked);
+    if (tracked && !answered) deps.tracking?.untrack(transferId);
     // The host's own result may still be on its way; one nobody listens for is refused.
-    if (gotResult || transferId === null) unsubscribeResults();
-    else setTimeout(unsubscribeResults, timing.lingerMs);
+    if (now.gotResult || transferId === "") results.stop();
+    else setTimeout(results.stop, timing.lingerMs);
   }
 }
 
@@ -726,8 +672,6 @@ function failureMessage(reason: string): string {
       return "The caller hung up during the transfer.";
     case "dial_failed":
       return "The transfer call failed.";
-    case "no_reply":
-      return "The host did not answer the warm transfer request.";
     default:
       return "The consultation failed.";
   }

@@ -1,6 +1,9 @@
+import { HostTimeoutError, HostUnavailableError, type AppMessages } from "../../messages.js";
+
 /**
- * What a transfer says over the host channel, shared by the cold transfer (`index.tsx`) and the
- * warm one (`warm.ts`). See `docs/agent-guide/host-protocol.md`, "Call transfer".
+ * What the cold transfer (`index.tsx`) and the warm one (`warm.ts`) share: the messages of the
+ * host channel and the steps both take with them. See `docs/agent-guide/host-protocol.md`,
+ * "Call transfer".
  */
 
 /** Agent to host: dial the target into the call's room. */
@@ -53,4 +56,70 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Say the request's announcement to the caller, to its end, before anything is dialed. One that
+ * cannot be said (no voice output, a failed playback) is logged and the transfer goes on.
+ */
+export async function sayAnnouncement(
+  audio: { announce(text: string): Promise<void> } | undefined,
+  line: string | undefined,
+  what: "call transfer" | "warm transfer",
+  log: (line: string) => void,
+): Promise<void> {
+  if (line === undefined) return;
+  if (!audio) {
+    log(`[curb] ${what}: this call has no voice output, so the announcement was not said`);
+    return;
+  }
+  try {
+    await audio.announce(line);
+  } catch (error) {
+    // KEEP-JUSTIFIED: an announcement that failed to play must not keep the caller from
+    // the person they asked for. The cause is logged; the transfer goes on.
+    log(`[curb] ${what}: the announcement could not be played: ${errorText(error)}`);
+  }
+}
+
+/** Ask the host for a transfer: its reply, or why none came when it neither accepted nor refused
+ * in time. */
+export async function askHostForTransfer(
+  messages: AppMessages,
+  name: string,
+  payload: Record<string, unknown>,
+): Promise<{ reply: Record<string, unknown> } | { noReply: string }> {
+  try {
+    return { reply: await messages.send.askHost(name, payload, { timeoutMs: TRANSFER_REPLY_TIMEOUT_MS }) };
+  } catch (error) {
+    if (error instanceof HostTimeoutError || error instanceof HostUnavailableError) return { noReply: error.message };
+    throw error;
+  }
+}
+
+/**
+ * The host's `call.transfer.result` messages. Listen BEFORE asking: the result of a quick
+ * failure may arrive in the same pass as the acceptance, and a result nobody listens for is
+ * refused `no_handler`. `of` hands one transfer's results to `listener`, the one that came
+ * before its acceptance named it first.
+ */
+export function transferResults(messages: AppMessages) {
+  const early = new Map<string, Record<string, unknown>>();
+  let watched: { transferId: string; listener: (result: Record<string, unknown>) => void } | null = null;
+  const stop = messages.subscribe("host", CALL_TRANSFER_RESULT_MESSAGE, {
+    onMessage: (result) => {
+      if (!isRecord(result) || typeof result.transferId !== "string") return;
+      if (watched === null) early.set(result.transferId, result);
+      else if (watched.transferId === result.transferId) watched.listener(result);
+    },
+  });
+  return {
+    of(transferId: string, listener: (result: Record<string, unknown>) => void) {
+      watched = { transferId, listener };
+      const first = early.get(transferId);
+      early.clear();
+      if (first) listener(first);
+    },
+    stop,
+  };
 }

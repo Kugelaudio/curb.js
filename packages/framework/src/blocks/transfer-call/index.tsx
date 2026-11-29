@@ -3,7 +3,7 @@ import { AUTHORING_DIAGNOSTIC_CODES, AgentAuthoringError } from "../../authoring
 import { callTraceOf, type CallTrace } from "../../call-trace.js";
 import type { AgentInfo, AgentInfoStore } from "../../info-store.js";
 import { useAgentInfoStore } from "../../info-context.js";
-import { HostTimeoutError, HostUnavailableError, useAppMessages, type AppMessages } from "../../messages.js";
+import { useAppMessages, type AppMessages } from "../../messages.js";
 import {
   checkTransferEndedOption,
   trackTransfer,
@@ -19,9 +19,11 @@ import {
   PHONE_CALLS_ONLY,
   TRANSFER_REPLY_TIMEOUT_MS,
   TRANSFER_RESULT_MARGIN_MS,
-  errorText,
+  askHostForTransfer,
   isRecord,
   readRefusal,
+  sayAnnouncement,
+  transferResults,
 } from "./protocol.js";
 import {
   MAX_CONSULT_TIMEOUT_SECONDS,
@@ -225,17 +227,8 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
     return refused("transfer_unsupported_session", PHONE_CALLS_ONLY);
   }
 
-  // Listening BEFORE asking: the result of a quick failure may arrive in the same pass as
-  // the acceptance, and a result nobody listens for is refused no_handler.
-  const results = new Map<string, Record<string, unknown>>();
-  let waiting: { transferId: string; settle: (result: Record<string, unknown>) => void } | null = null;
-  const unsubscribe = deps.messages.subscribe("host", CALL_TRANSFER_RESULT_MESSAGE, {
-    onMessage: (result) => {
-      if (!isRecord(result) || typeof result.transferId !== "string") return;
-      if (waiting !== null && waiting.transferId === result.transferId) waiting.settle(result);
-      else results.set(result.transferId, result);
-    },
-  });
+  // Listening before asking, for the result of a quick failure.
+  const results = transferResults(deps.messages);
   const audio = deps.audio?.();
   let stopRingback = () => {};
   // Tracked from the acceptance on: the target may join, and leave, before its answered
@@ -243,31 +236,12 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
   let tracked: string | null = null;
   let answered = false;
   try {
-    if (announcement !== undefined) {
-      if (!audio) logError("[curb] call transfer: this call has no voice output, so the announcement was not said");
-      else {
-        try {
-          await audio.announce(announcement);
-        } catch (error) {
-          // KEEP-JUSTIFIED: an announcement that failed to play must not keep the caller from
-          // the person they asked for. The cause is logged; the transfer goes on.
-          logError(`[curb] call transfer: the announcement could not be played: ${errorText(error)}`);
-        }
-      }
-    }
+    await sayAnnouncement(audio, announcement, "call transfer", logError);
     // From here until the outcome the caller hears a ringback, never silence.
     if (audio) stopRingback = audio.ringback();
-    let reply: Record<string, unknown>;
-    try {
-      reply = await deps.messages.send.askHost(CALL_TRANSFER_MESSAGE, payload, {
-        timeoutMs: TRANSFER_REPLY_TIMEOUT_MS,
-      });
-    } catch (error) {
-      if (error instanceof HostTimeoutError || error instanceof HostUnavailableError) {
-        return noReply(`the host did not accept or refuse the transfer: ${error.message}`);
-      }
-      throw error;
-    }
+    const asked = await askHostForTransfer(deps.messages, CALL_TRANSFER_MESSAGE, payload);
+    if ("noReply" in asked) return noReply(`the host did not accept or refuse the transfer: ${asked.noReply}`);
+    const { reply } = asked;
 
     const refusal = readRefusal(reply);
     if (refusal) return refused(refusal.code, refusal.message);
@@ -285,22 +259,13 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
     tracked = transferId;
     const ringSeconds = request.ringTimeoutSeconds ?? DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS;
     const waitMs = ringSeconds * 1000 + TRANSFER_RESULT_MARGIN_MS;
-    const result =
-      results.get(transferId) ??
-      (await new Promise<Record<string, unknown> | null>((resolve) => {
-        const timer = setTimeout(() => {
-          waiting = null;
-          resolve(null);
-        }, waitMs);
-        waiting = {
-          transferId,
-          settle: (value) => {
-            clearTimeout(timer);
-            waiting = null;
-            resolve(value);
-          },
-        };
-      }));
+    const result = await new Promise<Record<string, unknown> | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), waitMs);
+      results.of(transferId, (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+    });
     if (result === null) {
       return noReply(`no ${CALL_TRANSFER_RESULT_MESSAGE} for transfer ${transferId} within ${waitMs} ms`, transferId);
     }
@@ -318,7 +283,7 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
     };
   } finally {
     stopRingback();
-    unsubscribe();
+    results.stop();
     if (tracked !== null && !answered) deps.tracking?.untrack(tracked);
   }
 }
