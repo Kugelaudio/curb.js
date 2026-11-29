@@ -163,6 +163,8 @@ record writes none of them.
 | `curb.transfer_resumed`, `curb.transfer_ended_call` | the target left: the agent has the call back, or the transfer ended the call | `{}` |
 | `curb.message_to_client` | every `useSend().toClient` message that left for the caller's app | `{key, id, payload, truncated?}` |
 | `curb.reply_to_client` | every reply the agent gave to the app's `curb.message` RPC (an `ask`) | `{key, id, reply, truncated?}` |
+| `curb.agent_audio_started` | once per call, when the agent's first audio frame is published into the room, the moment the caller can first hear it | `{startedAt, opening, interruptible?}`; see below |
+| `curb.latency` | per stage of each agent reply, when the reply is committed to the conversation (after it has played) | `{metric: "turn_detection" \| "stt" \| "model" \| "tts" \| "first_audio" \| "end_to_end"}`; `durationMs` is that stage's time |
 | `curb.messages` | once, just before `curb.ended`, only when something is non-zero | `{undeliveredToClient: {[key]: n}, refusedQueuedHostMessages: n}` |
 | `curb.ended` | last | `{reason}` |
 
@@ -183,6 +185,20 @@ paragraph). A result with neither a message nor data has no `result`.
 event's `payload` is an open object, so a host built before it reads the event as it did and
 passes over the field it does not know. An event from an earlier runner has no `result`; read
 that as "not reported", not as "the tool returned nothing".
+
+**When the caller first heard the agent.** Measure "call start to first answer" with
+`curb.agent_audio_started`, not with a `curb.latency` record: a reply is committed, and its
+`curb.latency` records written, only once it has finished playing, so their `at` includes the
+whole greeting. `startedAt` is milliseconds since the Unix epoch on the runner's clock, taken
+when LiveKit reported the first agent frame captured for playout; the body's `at` is when the
+record was written, a millisecond or so later. `opening` is true when that audio is the call's
+opening line (`firstTurn: "agent"` or `firstTurn: { say }`) and false when the caller spoke
+first. `interruptible` is whether the caller could interrupt that reply (a cascaded call's
+opening never can). The record is written when the audio starts, so a greeting cut short later
+(the caller hung up) still has it; a greeting that never produced audio has none, and the first
+reply that does is the record, with `opening: false`. A call whose agent never spoke has no
+record, and neither has a call from a runner before v1.30.0: read that as "not reported". The
+runner's `first-audio` lifecycle record marks the same moment on the runner's monotonic clock.
 
 **`arguments` and `result` can hold personal data.** They carry what the caller told the agent
 and what your systems answered: a name, a phone number, an address, an appointment. Store, show
