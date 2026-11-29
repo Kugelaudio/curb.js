@@ -39,7 +39,9 @@ KugelAudio. `model: "auto"` is KugelAudio's own LLM; any other model id the gate
 too ([`kugelaudio`](./providers/kugelaudio.md)). Nothing beyond the conversation, the tools and the
 sampling options you set is sent. Every request goes to `KUGELAUDIO_API_BASE` (default
 `https://api.eu.kugelaudio.com`) plus `/v1/ai`. An organization the gateway does not serve gets
-403 `MODEL_NOT_ENABLED`, which `curb dev` reports when it starts.
+403 `MODEL_NOT_ENABLED`, which `curb dev` reports when it starts; one without KugelAudio's own
+models (`auto`, `kugel-llm-1`, `qwen3.8-27b`, `mistral-medium-3.5-128b`) gets 403
+`LLM_NOT_ENABLED` on its turns.
 
 To run your own model, see [Your own LLM](./custom-llm.md). For one model that both hears and speaks, see [Speech-to-speech models](./speech-to-speech.md).
 
