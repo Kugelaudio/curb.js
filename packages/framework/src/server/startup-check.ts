@@ -1,4 +1,5 @@
 import { formatAuthoringDiagnostic } from "../authoring.js";
+import { WEB_SEARCH_BLOCK } from "../blocks/web-search/index.js";
 import {
   DEFAULT_AZURE_SPEECH_REGION,
   hostKeyPendingFix,
@@ -7,6 +8,7 @@ import {
   kugelaudioSpeechBase,
   LLM_KEYS,
   s2sKey,
+  searchKey,
   SPEECH_KEYS,
   type Env,
   type ProviderVariable,
@@ -70,6 +72,9 @@ export type StartupProviders = {
   tts?: TtsDescriptor;
   /** Set for an `<Agent s2s>`: the model hears and speaks, so no `stt` or `tts` is used. */
   s2s?: S2sDescriptor | null;
+  /** The keys the agent level's `<WebSearch provider>`s declare. Only their presence is
+   * checked: a search is asked only when the model searches. */
+  search?: readonly { provider: string; key: string }[];
 };
 
 export type StartupFetch = (
@@ -428,6 +433,7 @@ export async function checkProviders(
   else for (const probe of speechProbes(stt, tts, env)) add(probe);
   // A key an `<Agent s2s>` reads but no probe asks (another endpoint) is still required.
   const required: ProviderVariable[] = s2s && !s2sProbe(s2s) ? [s2sKey(s2s)] : [];
+  for (const { key } of input.providers.search ?? []) required.push(searchKey(key));
 
   const problems: StartupProblem[] = [];
   const missing = new Map<string, ProviderVariable>();
@@ -481,7 +487,10 @@ export async function checkAgentStartup(
   try {
     const { runtime } = await createAgentRuntime(hosted.id);
     const { llm, stt, tts } = runtime.settings.current();
-    providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null };
+    const search = runtime.markedTools(WEB_SEARCH_BLOCK).flatMap(({ mark }) =>
+      typeof mark.key === "string" ? [{ provider: String(mark.provider), key: mark.key }] : [],
+    );
+    providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null, ...(search.length > 0 ? { search } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { problems: [{ setting: "src/agent", reason: "invalid_agent", message: message.replace(/\s*\n\s*/g, " ") }] };

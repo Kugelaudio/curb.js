@@ -83,6 +83,7 @@
 . ProviderSlot
 . RouteProvider
 . RuntimeSnapshot
+. SearchProvider
 . SemanticNode
 . SessionUpdate
 . SessionView
@@ -253,10 +254,12 @@
 ./providers OpenaiTtsOptions
 ./providers ProviderProps
 ./providers S2sDescriptor
+./providers SearchProvider
 ./providers SttDescriptor
 ./providers SttProviderId
 ./providers TtsDescriptor
 ./providers TtsProviderId
+./providers WebSearchResult
 ./providers anthropic
 ./providers azure
 ./providers cartesia

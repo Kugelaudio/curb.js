@@ -12,6 +12,7 @@
  */
 
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
+import { kugelaudioSearch } from "./kugelaudio-search.js";
 
 /** The speech language when a provider's `language` option is not set. */
 export const DEFAULT_VOICE_LANGUAGE = "en";
@@ -169,6 +170,26 @@ export type LlmDescriptor =
   | { provider: "openai"; kind: "llm"; options: { model: string } }
   | { provider: "openai-compatible"; kind: "llm"; options: OpenaiCompatibleOptions };
 
+/** One web search result, as `<WebSearch>` hands it to the model. */
+export type WebSearchResult = { title: string; url: string; snippet: string };
+
+/**
+ * The search behind `<WebSearch provider>`: `kugelaudio.search()` (the default), or an object of
+ * your own with the same three members. `<WebSearch>` keeps the query schema, time limit, call
+ * limit and failure handling for every provider: it aborts `signal` when the time is up, and a
+ * search that throws, rejects or runs out of time becomes a failed result the model answers
+ * around.
+ */
+export interface SearchProvider {
+  /** Names the search in the developer log and in `curb check`: "kugelaudio", "my-search". */
+  readonly id: string;
+  /** The environment variable the search reads its key from. `curb check` lists it, `curb dev`
+   * refuses to start without it, and `<WebSearch>` does not call `search` while it is unset. */
+  readonly key?: string;
+  /** At most `count` results for `query`. Stop when `signal` aborts. */
+  search(query: string, options: { count: number; signal: AbortSignal }): Promise<WebSearchResult[]>;
+}
+
 /** OpenAI's speech-to-speech models. Key: `OPENAI_API_KEY`, or the variable `apiKeyEnv` names. */
 export type OpenaiS2sOptions = {
   /** `openai.live()` only, on an endpoint that takes `expects_reply` on a commentary. The model
@@ -315,6 +336,10 @@ export const kugelaudio = {
     }
     return { provider: "kugelaudio", kind: "llm", options: defined({ model, temperature, topP, seed }) };
   },
+  /** Web search on KugelAudio's AI gateway, the default of `<WebSearch provider>`. Key:
+   * `KUGELAUDIO_API_KEY`; endpoint: `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com,
+   * plus `/v1/ai/search`. The gateway searches with its own keys. */
+  search: (): SearchProvider => kugelaudioSearch(),
   tts: (options?: KugelaudioTtsOptions): TtsDescriptor => ({
     provider: "kugelaudio",
     kind: "tts",

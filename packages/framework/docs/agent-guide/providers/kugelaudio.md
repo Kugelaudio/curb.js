@@ -6,6 +6,7 @@ Runs on one key, `KUGELAUDIO_API_KEY`.
 import { kugelaudio } from "curb/providers";
 
 kugelaudio.llm(options?: KugelaudioLlmOptions): LlmDescriptor;
+kugelaudio.search(): SearchProvider;
 kugelaudio.stt(options?: KugelaudioSttOptions): SttDescriptor;
 kugelaudio.tts(options?: KugelaudioTtsOptions): TtsDescriptor;
 ```
@@ -35,6 +36,16 @@ without the network; `curb dev` asks the gateway for the model when it starts an
 does not serve to your key, or serves on another endpoint.
 
 Turn on web search with [`<WebSearch />`](../components/web-search.md), on the same key.
+
+## `kugelaudio.search()`
+
+Web search on KugelAudio's AI gateway (`/v1/ai/search` on `KUGELAUDIO_API_BASE`), the default of
+[`<WebSearch provider>`](../components/web-search.md). It reads `KUGELAUDIO_API_KEY`; the gateway
+searches with its own keys, and each search is billed once to your project.
+
+```tsx
+<WebSearch provider={kugelaudio.search()} />   // the same as <WebSearch />
+```
 
 For runs you compare, such as `curb test` against a changed prompt, pin the sampling:
 
@@ -76,6 +87,7 @@ Kugel Ear 1.
 
 | Version | Changes |
 |---|---|
+| Unreleased | `kugelaudio.search()` added |
 | Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
 | Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |
 | Unreleased | `kugelaudio.llm()` takes `temperature`, `topP` and `seed`, and `model: "auto"`, which sends no model name so KugelAudio runs the model it picks for the account; a new project starts on `model: "auto"`, and `kugelaudio.llm()` without `model` still runs `qwen3.8-27b` |

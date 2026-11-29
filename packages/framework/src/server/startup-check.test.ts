@@ -125,6 +125,17 @@ describe("checkProviders", () => {
     expect(problems[0]!.message).not.toMatch(/Replace KUGELAUDIO_API_KEY|curb login/);
   });
 
+  it("fails a key a <WebSearch provider> declares when it is unset, and asks nothing about it", async () => {
+    const fetch = network();
+    const search = [{ provider: "intranet", key: "INTRANET_TOKEN" }];
+    const problems = await checkProviders({ providers: { ...kugel, search }, env: { KUGELAUDIO_API_KEY: KEY }, fetch });
+    expect(problems).toEqual([
+      expect.objectContaining({ setting: "INTRANET_TOKEN", reason: "missing", message: expect.stringMatching(/^INTRANET_TOKEN is not set/) }),
+    ]);
+    expect(fetch.seen.some((request) => request.url.includes("intranet"))).toBe(false);
+    expect(await checkProviders({ providers: { ...kugel, search }, env: { KUGELAUDIO_API_KEY: KEY, INTRANET_TOKEN: "t" }, fetch })).toEqual([]);
+  });
+
   it("fails a voice the speech service does not have", async () => {
     const problems = await checkProviders({
       providers: kugel,

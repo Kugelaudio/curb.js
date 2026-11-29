@@ -96,7 +96,7 @@ export type { TransferCall, TransferCallRequest, TransferCallToolProps, Transfer
 export type { TransferEnded, TransferEndedDecision, TransferEndedOption } from "./blocks/transfer-call/ended.js";
 export { WebSearch } from "./blocks/web-search/index.js";
 export type { WebSearchProps, WebSearchToolData } from "./blocks/web-search/index.js";
-export type { WebSearchResult } from "./blocks/web-search/search.js";
+export type { SearchProvider, WebSearchResult } from "./providers.js";
 export type { GetState, SetState, StoreInitializer, UseAgentStore } from "./agent-state.js";
 export { listPublicMarkdown, preloadPublicMarkdown, resolvePublicMarkdown } from "./public-context.js";
 export { AgentSiteRuntime } from "./runtime.js";

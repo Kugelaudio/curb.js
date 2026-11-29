@@ -45,6 +45,11 @@ export function s2sKey(descriptor: S2sDescriptor): ProviderVariable {
   return name ? variable(name) : OPENAI_API_KEY;
 }
 
+/** The variable a `<WebSearch provider>` declares as its `key`, read like every provider key. */
+export function searchKey(name: string): ProviderVariable {
+  return name === KUGELAUDIO_API_KEY.name ? KUGELAUDIO_API_KEY : variable(name);
+}
+
 /** What the hosting platform provisions for every hosted agent of an organisation: setting
  * them is refused (or pointless), and a hosted agent needs none of them pushed. */
 export const PLATFORM_PROVIDED: ReadonlySet<string> = new Set(["KUGELAUDIO_API_KEY", "KUGELAUDIO_API_BASE"]);

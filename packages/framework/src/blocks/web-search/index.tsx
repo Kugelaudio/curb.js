@@ -1,26 +1,35 @@
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "../../authoring.js";
+import { kugelaudio, type SearchProvider, type WebSearchResult } from "../../providers.js";
 import { ToolInputError, type ToolResult } from "../../types.js";
 import {
   DEFAULT_WEB_SEARCH_RESULTS,
   MAX_WEB_SEARCH_QUERY_CHARS,
   MAX_WEB_SEARCH_RESULTS,
-  searchWeb,
+  runWebSearch,
+  searchProviderProblem,
   webSearchQueryProblem,
   type WebSearchDeps,
-  type WebSearchResult,
 } from "./search.js";
 
 /**
- * Web search: a ready tool the model calls to look something up on the web, through KugelAudio's
- * AI gateway on the project's `KUGELAUDIO_API_KEY`. Off unless rendered: an agent searches only
- * where `<WebSearch />` is, in the agent or in one skill.
+ * Web search: a ready tool the model calls to look something up on the web, on its `provider`:
+ * `kugelaudio.search()` by default (KugelAudio's AI gateway on the project's
+ * `KUGELAUDIO_API_KEY`), or a {@link SearchProvider} of the author's own. Off unless rendered: an
+ * agent searches only where `<WebSearch />` is, in the agent or in one skill.
  *
  *   <WebSearch />
  *   <WebSearch description="Look up today's opening hours of a branch." results={3} maxCallsPerConversation={5} />
+ *   <WebSearch provider={{ id: "intranet", key: "INTRANET_TOKEN", search: (query, { count, signal }) => ... }} />
  *
- * A search that fails or takes too long returns a failed result telling the model to answer
- * without it, so the call goes on; the developer log says why. Browser-safe: no Node imports.
+ * The query schema, time limit, call limit and failure handling are this component's, for every
+ * provider: a search that fails or takes too long returns a failed result telling the model to
+ * answer without it, so the call goes on; the developer log says why. The tool carries a mark
+ * ({@link WEB_SEARCH_BLOCK}) with the provider's declared key, which `curb check` and `curb dev`'s
+ * startup check read. Browser-safe: no Node imports.
  */
+
+/** The block id the tool is marked with (`runtime.markedTools`). */
+export const WEB_SEARCH_BLOCK = "web-search";
 
 /** `<WebSearch>`: what the model may call and how much it gets back. */
 export interface WebSearchProps {
@@ -33,6 +42,8 @@ export interface WebSearchProps {
   results?: number;
   /** The most searches in one conversation, as on `<Tool>`. Default: no limit. */
   maxCallsPerConversation?: number;
+  /** Where the search runs. Default `kugelaudio.search()`. */
+  provider?: SearchProvider;
 }
 
 /** What the model gets back from a search. */
@@ -43,6 +54,7 @@ export async function webSearchToolResult(
   name: string,
   input: Record<string, unknown>,
   results: number,
+  provider: SearchProvider,
   deps: WebSearchDeps & { error?: (line: string) => void } = {},
 ): Promise<ToolResult> {
   const query = typeof input.query === "string" ? input.query.trim() : "";
@@ -52,7 +64,7 @@ export async function webSearchToolResult(
       `${name} needs query: a short web search in plain words, at most ${MAX_WEB_SEARCH_QUERY_CHARS} characters (${problem}). Nothing was searched.`,
     );
   }
-  const outcome = await searchWeb(query, results, deps);
+  const outcome = await runWebSearch(provider, query, results, deps);
   if (!outcome.ok) {
     (deps.error ?? ((line: string) => console.error(line)))(outcome.log);
     return { ok: false, message: outcome.message };
@@ -69,7 +81,20 @@ export async function webSearchToolResult(
 }
 
 /** `<WebSearch />`: the model can search the web while this is rendered. */
-export function WebSearch({ name, description, results, maxCallsPerConversation }: WebSearchProps) {
+export function WebSearch({ name, description, results, maxCallsPerConversation, provider }: WebSearchProps) {
+  const providerProblem = provider === undefined ? null : searchProviderProblem(provider);
+  if (providerProblem) {
+    throw new AgentAuthoringError({
+      code: AUTHORING_DIAGNOSTIC_CODES.invalidProp,
+      severity: "error",
+      message: `WebSearch got a provider that is not a search provider: ${providerProblem}.`,
+      location: { component: "WebSearch" },
+      fix:
+        "Leave provider out for kugelaudio.search(), or pass { id, key?, search(query, { count, signal }) } " +
+        "where search resolves to [{ title, url, snippet }] and key names the environment variable it reads.",
+    });
+  }
+  const search = provider ?? kugelaudio.search();
   if (results !== undefined && !(Number.isInteger(results) && results >= 1 && results <= MAX_WEB_SEARCH_RESULTS)) {
     throw new AgentAuthoringError({
       code: AUTHORING_DIAGNOSTIC_CODES.invalidProp,
@@ -104,7 +129,8 @@ export function WebSearch({ name, description, results, maxCallsPerConversation 
         additionalProperties: false,
       }}
       maxCallsPerConversation={maxCallsPerConversation}
-      onCall={(input: Record<string, unknown>) => webSearchToolResult(toolName, input, count)}
+      mark={{ block: WEB_SEARCH_BLOCK, provider: search.id, ...(search.key === undefined ? {} : { key: search.key }) }}
+      onCall={(input: Record<string, unknown>) => webSearchToolResult(toolName, input, count, search)}
     />
   );
 }
