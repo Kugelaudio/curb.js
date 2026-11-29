@@ -29,7 +29,12 @@ type Reading = { decision: string; say?: string } | Error;
  * after `askMs` (a function gets which request it is, from 1); each line plays for `sayMs`. */
 function fakeHost(
   readings: Reading[] = [],
-  options: { join?: "fail"; askMs?: number | ((request: number) => number); sayMs?: number } = {},
+  options: {
+    join?: "fail";
+    joinMs?: number;
+    askMs?: number | ((request: number) => number);
+    sayMs?: number;
+  } = {},
 ) {
   const log: string[] = [];
   const requests: AgentRunRequest[] = [];
@@ -69,6 +74,7 @@ function fakeHost(
     openConsult: async (ticket, transferId) => {
       log.push(`join ${ticket.url} ${transferId}`);
       if (options.join === "fail") throw new Error("the room refused the token");
+      if (options.joinMs) await new Promise((resolve) => setTimeout(resolve, options.joinMs));
       return leg;
     },
     ask: async (request, signal): Promise<AgentRunResponse> => {
@@ -365,7 +371,7 @@ describe("warm transfer", () => {
     expect(lines.some((line) => line.includes("the brief had not finished after 30000 ms"))).toBe(true);
   });
 
-  it("reads a reply the model takes too long over as unclear, and asks again", async () => {
+  it("asks again when the model takes too long over a reply, and does not count it as unclear", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
     // The first reading never comes back; the second is immediate.
@@ -384,12 +390,30 @@ describe("warm transfer", () => {
     fake.says("Yes, put them through.");
     await vi.advanceTimersByTimeAsync(0);
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
-    expect(events.filter((event) => event.kind === "decision")).toMatchObject([
-      { decision: "unclear", attempt: 1, readMs: 10_000 },
-      { decision: "yes", attempt: 2 },
-    ]);
+    // The model's delay is no reply of the person: no decision is recorded for it, and the next
+    // reading is still the first attempt.
+    expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "yes", attempt: 1 }]);
     fake.handOff();
     await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("fails, and never declines for the person, when the model is too slow twice", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([], { askMs: 600_000 });
+    const { outcome, events } = start(call, fake, REQUEST, { greetingMs: 0, readingMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("Yes, sure.");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2);
+    fake.says("Yes, I said yes.");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: "The consultation failed." });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
+    expect(events.some((event) => event.kind === "decision")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "error" });
   });
 
   it("says how long a reply waited for the agent's line and how long its reading took", async () => {
@@ -504,6 +528,37 @@ describe("warm transfer", () => {
     expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "error" });
   });
 
+  it("leaves a consultation room it finished joining after the transfer had ended", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([], { joinMs: 5_000 });
+    const { outcome } = start(call, fake);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The line is busy while the agent is still joining the room.
+    await call.result({ transferId: "t-1", outcome: "busy", dialStatus: "BUSY" });
+    await expect(outcome).resolves.toMatchObject({ outcome: "busy" });
+    expect(fake.log).not.toContain("leave consultation");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fake.log.filter((line) => line === "leave consultation")).toHaveLength(1);
+  });
+
+  it("does not take the host's report that the person picked up for the hand-off", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "no", say: "Thank you, goodbye." }]);
+    const { outcome, lines } = start(call, fake);
+    await untilJoined(fake);
+    await call.result({ transferId: "t-1", outcome: "answered" });
+    fake.joined();
+    await call.result({ transferId: "t-1", outcome: "answered" });
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("No, not now.");
+    // The consultation went on, and the caller is back with the agent.
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(fake.log.at(-1)).toBe("resume");
+    expect(lines.filter((line) => line.includes('reported "answered" before the agent asked it to connect'))).toHaveLength(2);
+  });
+
   it("ends the person's call when the caller hangs up during the consultation", async () => {
     const call = phoneCall();
     const fake = fakeHost();
@@ -545,18 +600,20 @@ describe("warm transfer", () => {
     expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "failed", reason: "caller_left" });
   });
 
-  it("takes the host's word that the person is with the caller", async () => {
+  it("takes the host's word that the person is with the caller, once it asked for that", async () => {
     const call = phoneCall();
-    const fake = fakeHost();
+    const fake = fakeHost([{ decision: "yes" }]);
     const { outcome } = start(call, fake);
     await untilJoined(fake);
     fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Yes.");
+    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     await call.result({ transferId: "t-1", outcome: "answered" });
-    await expect(outcome).resolves.toEqual({ outcome: "answered", transferId: "t-1" });
-    expect(call.decisions()).toEqual([]);
-    // Handed off: the agent leaves the consultation and stays quiet on the call.
-    expect(fake.log.slice(-2)).toEqual(["hold stopped", "leave consultation"]);
-    expect(fake.log).not.toContain("resume");
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered", transferId: "t-1" });
+    // Handed off: the agent has left the consultation and stays quiet on the call.
+    expect(fake.log.slice(-2)).toEqual(["leave consultation", "hold stopped"]);
   });
 
   it("reads a failed or declined dial as the host reports it", async () => {
