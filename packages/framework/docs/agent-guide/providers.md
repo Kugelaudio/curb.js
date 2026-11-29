@@ -15,7 +15,7 @@ The LLM and the speech providers are props, imported from `curb/providers`. Keys
 | [`cartesia`](./providers/cartesia.md) | `cartesia.tts()` |
 | `defaultKugelVoice` | `defaultKugelVoice(language?)`: the default voice of a language |
 | `DEFAULT_VOICE_LANGUAGE` | The language with none set, `"en"` |
-| `KUGELAUDIO_LLM_MODELS` | The models `kugelaudio.llm()` accepts |
+| `KUGELAUDIO_LLM_MODELS` | The model ids of KugelAudio's AI gateway that `kugelaudio.llm()` knows; it takes any other id the gateway serves too |
 | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The one it uses by default |
 
 ## Next steps

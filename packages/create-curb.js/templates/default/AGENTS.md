@@ -13,8 +13,9 @@ machine without a browser). Run it in the background and read its output unpiped
 `| head` holds the link back until the command ends. There is no key to copy; never ask for a key in the chat. A `KUGELAUDIO_API_KEY` the user sets in `.env` or the environment (an
 API key from the dashboard, for CI or a server) also works and wins over the login. Another
 LLM (`anthropic()`, `openai()`, `openaiCompatible()`) is one `llm` prop away and brings its
-own key. A turn answered 403 `LLM_NOT_ENABLED` means the user's organization does not have
-KugelAudio's LLM yet (it comes with hosted agents): they ask
+own key. `kugelaudio.llm({ model })` takes any model id of KugelAudio's AI gateway on the same
+login, and `<WebSearch />` lets the model search the web on it. A turn answered 403
+`MODEL_NOT_ENABLED` means the gateway does not serve the user's organization yet: they ask
 hello@kugelaudio.com, or the agent uses another LLM meanwhile.
 
 **Without a shell** (claude.ai, the Claude desktop chat), or when the person asks for it, build

@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { keyPageSentence, kugelaudioLlmBaseUrl, kugelaudioSpeechBase, LLM_KEYS } from "./provider-keys.js";
+import { keyPageSentence, kugelaudioGatewayUrl, kugelaudioSpeechBase, LLM_KEYS } from "./provider-keys.js";
 
 describe("KugelAudio base URLs", () => {
-  it("default to the speech API and the EU LLM ingress", () => {
+  it("default to the speech API and the AI gateway on the EU API", () => {
     expect(kugelaudioSpeechBase({})).toBe("https://api.kugelaudio.com");
-    expect(kugelaudioLlmBaseUrl({})).toBe("https://api.eu.kugelaudio.com/v1");
+    expect(kugelaudioGatewayUrl({})).toBe("https://api.eu.kugelaudio.com/v1/ai");
   });
 
   it("take KUGELAUDIO_API_BASE without its surrounding space or trailing slashes", () => {
     const env = { KUGELAUDIO_API_BASE: " https://kugel.example/// " };
     expect(kugelaudioSpeechBase(env)).toBe("https://kugel.example");
-    expect(kugelaudioLlmBaseUrl(env)).toBe("https://kugel.example/v1");
+    expect(kugelaudioGatewayUrl(env)).toBe("https://kugel.example/v1/ai");
   });
 
   it("trim a long run of slashes in linear time", () => {

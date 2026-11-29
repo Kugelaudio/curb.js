@@ -319,7 +319,7 @@ describe("openaiCompatible request body", () => {
 });
 
 describe("kugelaudio.llm request", () => {
-  it("posts the conversation to KUGELAUDIO_API_BASE/v1 with the KugelAudio key, and no thinking field or sampling field it was not given", async () => {
+  it("posts the conversation to the AI gateway at KUGELAUDIO_API_BASE/v1/ai with the KugelAudio key, and no thinking field or sampling field it was not given", async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", `${endpoint.origin}/`);
     vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
@@ -330,8 +330,8 @@ describe("kugelaudio.llm request", () => {
       expect(streamed.text).toBe("Hallo.");
       expect(generated.text).toBe("Hallo.");
       expect(endpoint.requests).toEqual([
-        { path: "/v1/chat/completions", authorization: "Bearer test-kugel-key" },
-        { path: "/v1/chat/completions", authorization: "Bearer test-kugel-key" },
+        { path: "/v1/ai/chat/completions", authorization: "Bearer test-kugel-key" },
+        { path: "/v1/ai/chat/completions", authorization: "Bearer test-kugel-key" },
       ]);
       expect(endpoint.bodies.map((body) => body.model)).toEqual(["qwen3.8-27b", "mistral-medium-3.5-128b"]);
       for (const body of endpoint.bodies) {
@@ -347,7 +347,7 @@ describe("kugelaudio.llm request", () => {
     }
   });
 
-  it('sends no model name for model "auto", so KugelAudio picks the account\'s, and still sends qwen3.8-27b without a model', async () => {
+  it('sends model "auto" as written, for the gateway to resolve to KugelAudio\'s own LLM, and any other id as written too', async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", endpoint.origin);
     vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
@@ -355,16 +355,18 @@ describe("kugelaudio.llm request", () => {
       const llm = kugelaudio.llm({ model: "auto", temperature: 0.7 });
       const streamed = await drain(streamAiSdkAgent(turn, { llm }));
       const generated = await runAiSdkAgent(turn, { llm });
-      await runAiSdkAgent(turn, { llm: kugelaudio.llm() });
+      await runAiSdkAgent(turn, { llm: kugelaudio.llm({ model: "a-model-the-types-do-not-know" }) });
 
       expect(streamed.text).toBe("Hallo.");
       expect(generated.text).toBe("Hallo.");
-      expect(endpoint.bodies).toHaveLength(3);
-      expect(endpoint.bodies[0]).toMatchObject({ stream: true, temperature: 0.7 });
-      expect(endpoint.bodies[0]).not.toHaveProperty("model");
-      expect(endpoint.bodies[1]).toMatchObject({ temperature: 0.7 });
-      expect(endpoint.bodies[1]).not.toHaveProperty("model");
-      expect(endpoint.bodies[2]).toMatchObject({ model: "qwen3.8-27b" });
+      expect(endpoint.requests.map((request) => request.path)).toEqual([
+        "/v1/ai/chat/completions",
+        "/v1/ai/chat/completions",
+        "/v1/ai/chat/completions",
+      ]);
+      expect(endpoint.bodies[0]).toMatchObject({ model: "auto", stream: true, temperature: 0.7 });
+      expect(endpoint.bodies[1]).toMatchObject({ model: "auto", temperature: 0.7 });
+      expect(endpoint.bodies[2]).toMatchObject({ model: "a-model-the-types-do-not-know" });
     } finally {
       await endpoint.close();
     }

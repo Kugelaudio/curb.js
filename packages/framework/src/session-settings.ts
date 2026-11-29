@@ -277,9 +277,16 @@ export function adjustableFromTree(root: SemanticNode | null): Adjustable {
     });
   };
   if (typeof value !== "object" || value === null || Array.isArray(value)) fail("it must be an object");
-  const result: { client?: AdjustablePath[]; host?: AdjustablePath[] } = {};
+  const result: { client?: AdjustablePath[]; host?: AdjustablePath[]; clientLlmModels?: string[] } = {};
   for (const [origin, paths] of Object.entries(value as Record<string, unknown>)) {
-    if (origin !== "client" && origin !== "host") fail(`"${origin}" is not an origin; use client or host`);
+    if (origin === "clientLlmModels") {
+      if (!Array.isArray(paths) || !paths.every((id) => typeof id === "string" && /^\S+$/.test(id))) {
+        fail("clientLlmModels must be an array of model ids");
+      }
+      result.clientLlmModels = [...(paths as string[])];
+      continue;
+    }
+    if (origin !== "client" && origin !== "host") fail(`"${origin}" is not an origin; use client, host or clientLlmModels`);
     if (!Array.isArray(paths)) fail(`${origin} must be an array of paths`);
     for (const path of paths as unknown[]) {
       if (!ADJUSTABLE_PATHS.includes(path as AdjustablePath)) fail(`${JSON.stringify(path)} is not an adjustable path`);

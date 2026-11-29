@@ -39,7 +39,7 @@ describe("checkProviders", () => {
     expect(problems).toEqual([]);
     // One key, asked once per endpoint it is used on, with the key as a bearer token.
     expect(fetch.seen.map((request) => request.url).sort()).toEqual([
-      "https://api.eu.kugelaudio.com/v1/models",
+      "https://api.eu.kugelaudio.com/v1/ai/models/qwen3.8-27b",
       "https://api.kugelaudio.com/v1/voices/1072",
     ]);
     expect(fetch.seen.every((request) => request.headers.Authorization === `Bearer ${KEY}`)).toBe(true);
@@ -71,6 +71,58 @@ describe("checkProviders", () => {
     expect(problems[0]!.message).toMatch(/refused KUGELAUDIO_API_KEY \(HTTP 401\)/);
     expect(JSON.stringify(problems)).not.toContain(KEY);
     expect(formatStartupReport(problems).join("\n")).not.toContain(KEY);
+  });
+
+  it("asks the AI gateway for the agent's model, and names a model it does not serve to this key", async () => {
+    const problems = await checkProviders({
+      providers: { ...kugel, llm: kugelaudio.llm({ model: "some-new-model" }) },
+      env: { KUGELAUDIO_API_KEY: KEY },
+      fetch: network((url) => (url.endsWith("/v1/ai/models/some-new-model") ? 404 : 200)),
+    });
+    expect(problems).toEqual([
+      expect.objectContaining({ setting: 'kugelaudio.llm({ model: "some-new-model" })', reason: "not_found" }),
+    ]);
+    expect(problems[0]!.message).toMatch(/GET \/v1\/ai\/models/);
+  });
+
+  it("names a model the gateway serves only on another endpoint than the one kugelaudio.llm() calls", async () => {
+    const fetch = (async (input: string) =>
+      new Response(
+        JSON.stringify(
+          input.endsWith("/v1/ai/models/other-format-model")
+            ? { id: "other-format-model", kugelaudio: { endpoint: "/another/endpoint" } }
+            : { id: "x", kugelaudio: { endpoint: "/chat/completions" } },
+        ),
+        { status: 200 },
+      )) as unknown as StartupFetch;
+    const ok = await checkProviders({ providers: { ...kugel, llm: kugelaudio.llm({ model: "gpt-oss-120b" }) }, env: { KUGELAUDIO_API_KEY: KEY }, fetch });
+    expect(ok).toEqual([]);
+    const problems = await checkProviders({
+      providers: { ...kugel, llm: kugelaudio.llm({ model: "other-format-model" }) },
+      env: { KUGELAUDIO_API_KEY: KEY },
+      fetch,
+    });
+    expect(problems).toEqual([
+      expect.objectContaining({ setting: 'kugelaudio.llm({ model: "other-format-model" })', reason: "not_found" }),
+    ]);
+    expect(problems[0]!.message).toMatch(/serves "other-format-model" on \/another\/endpoint, not on \/chat\/completions/);
+  });
+
+  it('lists the models for "auto", which the gateway resolves per request', async () => {
+    const fetch = network();
+    await checkProviders({ providers: { ...kugel, llm: kugelaudio.llm({ model: "auto" }) }, env: { KUGELAUDIO_API_KEY: KEY }, fetch });
+    expect(fetch.seen.map((request) => request.url)).toContain("https://api.eu.kugelaudio.com/v1/ai/models");
+  });
+
+  it("says the gateway does not serve the organization yet instead of calling a good key refused", async () => {
+    const fetch = (async (input: string) =>
+      input.includes("/v1/ai/")
+        ? new Response(JSON.stringify({ error: { code: "MODEL_NOT_ENABLED", message: "not enabled" } }), { status: 403 })
+        : new Response("{}", { status: 200 })) as unknown as StartupFetch;
+    const problems = await checkProviders({ providers: kugel, env: { KUGELAUDIO_API_KEY: KEY }, fetch });
+    expect(problems).toEqual([expect.objectContaining({ setting: "KUGELAUDIO_API_KEY", reason: "rejected" })]);
+    expect(problems[0]!.message).toMatch(/does not serve this key's organization yet/);
+    expect(problems[0]!.message).not.toMatch(/Replace KUGELAUDIO_API_KEY|curb login/);
   });
 
   it("fails a voice the speech service does not have", async () => {

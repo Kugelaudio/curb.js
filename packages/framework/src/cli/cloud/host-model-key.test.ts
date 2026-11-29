@@ -141,7 +141,7 @@ describe("the kugelaudio providers on the host's key", () => {
     expect(resolveLlmProvider(kugelaudio.llm(), env)).toMatchObject({
       kind: "kugelaudio",
       apiKey: "sk-kug-proj_first",
-      baseUrl: "https://models.example/v1",
+      baseUrl: "https://models.example/v1/ai",
     });
 
     write({ kugelaudioApiKey: "sk-kug-proj_renewed", kugelaudioApiBase: "https://models.example" });

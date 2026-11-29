@@ -123,6 +123,10 @@
 . UseAgentStore
 . UseMessageWithSchema
 . UseMessageWithoutSchema
+. WebSearch
+. WebSearchProps
+. WebSearchResult
+. WebSearchToolData
 . Weekday
 . ZodObjectSchema
 . compileSite

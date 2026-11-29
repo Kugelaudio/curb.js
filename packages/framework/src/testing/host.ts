@@ -2,7 +2,7 @@ import type { AgentLlmClient, AgentSession } from "../agent-session.js";
 import type { AgentFirstTurn } from "../config.js";
 import { experimentDeclarations, type ExperimentDeclaration } from "../experiments.js";
 import type { AgentModelUsage } from "../llm/ai-sdk.js";
-import { anthropic, kugelaudio, openai, type KugelaudioLlmModel, type LlmDescriptor } from "../providers.js";
+import { anthropic, kugelaudio, openai, type LlmDescriptor } from "../providers.js";
 import { NO_MCP_TOOLS, type McpToolsSnapshot } from "../mcp/snapshot.js";
 import type { AgentSiteRuntime } from "../runtime.js";
 import { ANSWER_TIMEOUT_MS } from "./caller.js";
@@ -99,7 +99,7 @@ export function modelFor(spec: string | undefined, llm: LlmDescriptor): LlmDescr
     case "anthropic":
       return anthropic(id);
     case "kugelaudio":
-      return kugelaudio.llm({ model: id as KugelaudioLlmModel });
+      return kugelaudio.llm({ model: id });
     default:
       return llm.provider === "openai-compatible" ? { ...llm, options: { ...llm.options, model: id } } : llm;
   }

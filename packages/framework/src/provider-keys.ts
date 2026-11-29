@@ -78,14 +78,13 @@ function withoutTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
-/** Where `kugelaudio.llm()` is served when `KUGELAUDIO_API_BASE` is unset: the EU ingress, the
- * only one that serves the LLM. */
-export const DEFAULT_KUGELAUDIO_LLM_BASE = "https://api.eu.kugelaudio.com";
+/** Where KugelAudio's AI gateway is served when `KUGELAUDIO_API_BASE` is unset: the EU API. */
+export const DEFAULT_KUGELAUDIO_GATEWAY_BASE = "https://api.eu.kugelaudio.com";
 
-/** The OpenAI-compatible base URL of `kugelaudio.llm()`: `KUGELAUDIO_API_BASE` (else the EU
- * ingress) plus `/v1`. */
-export function kugelaudioLlmBaseUrl(env: Env): string {
-  return `${withoutTrailingSlashes(env.KUGELAUDIO_API_BASE?.trim() || DEFAULT_KUGELAUDIO_LLM_BASE)}/v1`;
+/** The AI gateway every `kugelaudio.llm()` request and every web search goes to:
+ * `KUGELAUDIO_API_BASE` (else the EU API) plus `/v1/ai`. Chat is `/chat/completions` under it. */
+export function kugelaudioGatewayUrl(env: Env): string {
+  return `${withoutTrailingSlashes(env.KUGELAUDIO_API_BASE?.trim() || DEFAULT_KUGELAUDIO_GATEWAY_BASE)}/v1/ai`;
 }
 
 export const LLM_KEYS: Record<LlmProviderId, ProviderKeys> = {

@@ -33,19 +33,35 @@ export function defaultKugelVoice(language?: string): number {
   return DEFAULT_KUGEL_VOICES[base] ?? DEFAULT_KUGEL_VOICES[DEFAULT_VOICE_LANGUAGE]!;
 }
 
-/** The models `kugelaudio.llm()` runs, KugelAudio's EU-hosted LLMs. `"auto"` sends no model
- * name, so KugelAudio runs the model it picks for the account. */
-export const KUGELAUDIO_LLM_MODELS = ["qwen3.8-27b", "mistral-medium-3.5-128b", "auto"] as const;
-export type KugelaudioLlmModel = (typeof KUGELAUDIO_LLM_MODELS)[number];
+/**
+ * Model ids of KugelAudio's AI gateway that `kugelaudio.llm()` knows without asking it: your
+ * editor offers them, and they need no lookup. Any other id the gateway serves works too, as
+ * a plain string (`GET /v1/ai/models` lists the ones your organization may use). `"auto"` is
+ * KugelAudio's own LLM, resolved by the gateway.
+ */
+export const KUGELAUDIO_LLM_MODELS = [
+  "auto",
+  "kugel-llm-1",
+  "qwen3.8-27b",
+  "mistral-medium-3.5-128b",
+  "gpt-oss-120b",
+  "gemma-4-31b",
+  "gpt-5.4-mini",
+  "gpt-6.1-terra",
+] as const;
+/** A model id of KugelAudio's AI gateway: one of {@link KUGELAUDIO_LLM_MODELS}, or any other id
+ * it serves. */
+export type KugelaudioLlmModel = (typeof KUGELAUDIO_LLM_MODELS)[number] | (string & {});
 /** The model of a `kugelaudio.llm()` without `model`, which is also the agent's LLM when no
  * `llm` prop is given. */
 export const DEFAULT_KUGELAUDIO_LLM_MODEL: KugelaudioLlmModel = "qwen3.8-27b";
 
-/** KugelAudio's LLM, hosted in the EU, on the same `KUGELAUDIO_API_KEY` as its speech. Thinking
- * is off on the service's side. */
+/** A model of KugelAudio's AI gateway, billed to the project's `KUGELAUDIO_API_KEY` like its
+ * speech. */
 export type KugelaudioLlmOptions = {
-  /** Default {@link DEFAULT_KUGELAUDIO_LLM_MODEL}. `"auto"`: the model KugelAudio picks for the
-   * account, which can change without a change to the project. */
+  /** Default {@link DEFAULT_KUGELAUDIO_LLM_MODEL}. `"auto"`: KugelAudio's own LLM, which the
+   * gateway picks and may move to a newer version without a change to the project. Any model
+   * id the gateway serves works, known to {@link KUGELAUDIO_LLM_MODELS} or not. */
   model?: KugelaudioLlmModel;
   /** Sampling temperature, 0 to 2, sent as `temperature`. Lower is more repeatable; 0 picks
    * the likeliest word every time. Unset: the service's default for the model. */
@@ -271,19 +287,21 @@ function s2sOptions(factory: string, options: OpenaiS2sOptions | undefined): Ope
 const LANGUAGE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
 export const kugelaudio = {
-  /** KugelAudio's EU-hosted LLM. Key: `KUGELAUDIO_API_KEY`; endpoint: `KUGELAUDIO_API_BASE`,
-   * else https://api.eu.kugelaudio.com. */
+  /** A model of KugelAudio's AI gateway. Key: `KUGELAUDIO_API_KEY`; endpoint:
+   * `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com, plus `/v1/ai`. */
   llm: (options?: KugelaudioLlmOptions): LlmDescriptor => {
     const model = options?.model ?? DEFAULT_KUGELAUDIO_LLM_MODEL;
-    if (!KUGELAUDIO_LLM_MODELS.includes(model)) {
+    // Any id: whether the gateway serves it to this key is the gateway's answer, at the
+    // first request (and in `curb dev`'s startup check), so `curb check` needs no network.
+    if (typeof model !== "string" || model.trim() === "" || /\s/.test(model)) {
       throw new AgentAuthoringError({
         code: AUTHORING_DIAGNOSTIC_CODES.invalidProp,
         severity: "error",
-        message: `kugelaudio.llm() got model ${JSON.stringify(model)}, which KugelAudio does not serve.`,
+        message: `kugelaudio.llm() got model ${JSON.stringify(model)}, which is not a model id.`,
         location: { source: "src/agent/agent.tsx", component: "kugelaudio.llm" },
         fix:
-          `Use one of ${KUGELAUDIO_LLM_MODELS.map((id) => JSON.stringify(id)).join(", ")}, or leave model unset ` +
-          `for ${JSON.stringify(DEFAULT_KUGELAUDIO_LLM_MODEL)}.`,
+          `Pass a model id of KugelAudio's AI gateway, for example ${KUGELAUDIO_LLM_MODELS.map((id) => JSON.stringify(id)).join(", ")}, ` +
+          `or leave model unset for ${JSON.stringify(DEFAULT_KUGELAUDIO_LLM_MODEL)}.`,
       });
     }
     const { temperature, topP } = sampling("kugelaudio.llm", options ?? {});

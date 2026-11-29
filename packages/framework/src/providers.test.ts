@@ -81,20 +81,25 @@ describe("curb/providers factories", () => {
     expect(() => openaiCompatible({ baseURL: " ", model: "llama3.3" })).toThrow(/needs a baseURL/);
   });
 
-  it("refuse a model KugelAudio does not serve, listing the ones it does", () => {
-    let thrown: unknown;
-    try {
-      kugelaudio.llm({ model: "gpt-5.2" as "qwen3.8-27b" });
-    } catch (error) {
-      thrown = error;
+  it("take any model id of the AI gateway without asking the network, and refuse what is not an id", () => {
+    // Known ids, an id the types do not know (a plain string), and "auto", as written.
+    expect(kugelaudio.llm({ model: "gpt-oss-120b" }).options.model).toBe("gpt-oss-120b");
+    expect(kugelaudio.llm({ model: "a-model-added-next-month" }).options.model).toBe("a-model-added-next-month");
+    expect(kugelaudio.llm({ model: "auto" }).options.model).toBe("auto");
+    expect(kugelaudio.llm().options.model).toBe("qwen3.8-27b");
+    for (const model of ["", " ", "two words"]) {
+      let thrown: unknown;
+      try {
+        kugelaudio.llm({ model });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(AgentAuthoringError);
+      const diagnostic = (thrown as AgentAuthoringError).diagnostic;
+      expect(diagnostic.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
+      expect(diagnostic.message).toBe(`kugelaudio.llm() got model ${JSON.stringify(model)}, which is not a model id.`);
+      expect(diagnostic.fix).toMatch(/^Pass a model id of KugelAudio's AI gateway, for example "auto", "kugel-llm-1", "qwen3.8-27b"/);
     }
-    expect(thrown).toBeInstanceOf(AgentAuthoringError);
-    const diagnostic = (thrown as AgentAuthoringError).diagnostic;
-    expect(diagnostic.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
-    expect(diagnostic.message).toBe('kugelaudio.llm() got model "gpt-5.2", which KugelAudio does not serve.');
-    expect(diagnostic.fix).toBe(
-      'Use one of "qwen3.8-27b", "mistral-medium-3.5-128b", "auto", or leave model unset for "qwen3.8-27b".',
-    );
   });
 });
 

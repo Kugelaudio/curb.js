@@ -14,7 +14,7 @@ tree.
 
 | Factory | Options | Key (env) |
 |---|---|---|
-| `kugelaudio.llm(...)` | `model`: `"qwen3.8-27b"` (default), `"mistral-medium-3.5-128b"` or `"auto"` (no model name is sent: KugelAudio runs the model it picks for the account); `temperature`, `topP`, `seed` | `KUGELAUDIO_API_KEY` |
+| `kugelaudio.llm(...)` | `model`: any model id of KugelAudio's AI gateway: `"qwen3.8-27b"` (default), `"auto"` (KugelAudio's own LLM), `"mistral-medium-3.5-128b"`, ...; `temperature`, `topP`, `seed` | `KUGELAUDIO_API_KEY` |
 | `anthropic(model)` | | `ANTHROPIC_API_KEY` |
 | `openai(model)` | | `OPENAI_API_KEY` |
 | `openaiCompatible({ baseURL, model, ... })` | `reasoningEffort`, `temperature`, `topP`, `body` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`, else none |
@@ -33,12 +33,13 @@ English 1072 for any other language, so give such an agent a `voice`
 (`defaultKugelVoice(language)` from `"curb/providers"` returns the default). A chosen provider
 whose key is missing fails with an error naming the variable.
 
-`kugelaudio.llm()` is KugelAudio's LLM, hosted in the EU, on the same `KUGELAUDIO_API_KEY` as
+`kugelaudio.llm()` runs a model of KugelAudio's AI gateway on the same `KUGELAUDIO_API_KEY` as
 its speech, so an agent on KugelAudio needs no other key; a hosted agent gets that key from
-KugelAudio. Thinking is off on KugelAudio's side, and nothing beyond the conversation, the
-tools and the sampling options you set is sent. It is served at `KUGELAUDIO_API_BASE`
-(default `https://api.eu.kugelaudio.com`) plus `/v1`. An organization gets it with hosted
-agents; without them its turns answer 403 `LLM_NOT_ENABLED`.
+KugelAudio. `model: "auto"` is KugelAudio's own LLM; any other model id the gateway serves works
+too ([`kugelaudio`](./providers/kugelaudio.md)). Nothing beyond the conversation, the tools and the
+sampling options you set is sent. Every request goes to `KUGELAUDIO_API_BASE` (default
+`https://api.eu.kugelaudio.com`) plus `/v1/ai`. An organization the gateway does not serve gets
+403 `MODEL_NOT_ENABLED`, which `curb dev` reports when it starts.
 
 To run your own model, see [Your own LLM](./custom-llm.md). For one model that both hears and speaks, see [Speech-to-speech models](./speech-to-speech.md).
 
