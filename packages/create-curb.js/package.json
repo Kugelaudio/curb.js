@@ -1,7 +1,7 @@
 {
   "name": "create-curb.js",
   "version": "1.0.1",
-  "description": "Create a Curb voice agent with one command. Voice agents your coding agent can build and improve.",
+  "description": "Create a Curb voice agent with one command. Voice agents, ready for production.",
   "keywords": [
     "curb",
     "curb.js",
