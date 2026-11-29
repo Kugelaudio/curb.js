@@ -10,6 +10,7 @@ import {
   resolveImplicitAuth,
   setMcpOAuthSignInUrl,
 } from "./manager.js";
+import { parseMcpToolsSnapshot } from "./snapshot.js";
 import { mcpToolToDefinition, namespacedToolName, normalizeMcpResult } from "./to-tool-definition.js";
 
 describe("mcp tool mapping", () => {
@@ -295,5 +296,23 @@ describe("inline <Mcp url> declaration", () => {
     manager.ensureServer({ id: "linear", url: "https://changed.test/mcp", enabled: false });
     expect(manager.serverIds()).toEqual(["linear"]);
     expect(manager.summaries()[0]).toMatchObject({ id: "linear", status: "disconnected" });
+  });
+});
+
+describe("mcp manager offering tools from mcp.tools.json", () => {
+  it("treats a server the file omits as missing, also when its id names a property every object inherits", () => {
+    const snapshot = parseMcpToolsSnapshot(
+      JSON.stringify({ format: "curb.mcp-tools", version: 1, servers: { orders: { tools: [{ name: "find_order", description: "Find an order.", inputSchema: { type: "object" } }] } } }),
+    );
+    const manager = new McpManager([
+      { id: "orders", url: "http://127.0.0.1:9/mcp", auth: { kind: "none" } },
+      { id: "constructor", url: "http://127.0.0.1:9/mcp", auth: { kind: "none" } },
+    ]).withSnapshot(snapshot);
+
+    expect(manager.resolve("orders")).toMatchObject({ status: "ready", tools: [{ name: "find_order" }] });
+    expect(manager.resolve("constructor")).toMatchObject({
+      status: "error",
+      message: expect.stringContaining('[MCP_TOOLS_MISSING] MCP server "constructor" is not in mcp.tools.json'),
+    });
   });
 });

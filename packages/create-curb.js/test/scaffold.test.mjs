@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
+const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
 const templates = fileURLToPath(new URL("../templates", import.meta.url));
 const template = join(templates, "default");
 const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena" };
@@ -40,7 +41,9 @@ function scaffold(t, flags = []) {
 function run(cwd, args) {
   return spawnSync(
     process.execPath,
-    [bin, ...args, "--skip-install", "--skip-git", "--framework", "file:/unused"],
+    // Unless the test pins one, the framework beside this copy, as a repo checkout pins it:
+    // nothing is installed.
+    [bin, ...args, "--skip-install", "--skip-git", ...(args.includes("--framework") ? [] : ["--framework", `file:${localFramework}`])],
     // No provider keys: the test must not write a developer's real keys to disk.
     { cwd, env: { PATH: process.env.PATH, HOME: cwd }, encoding: "utf8" },
   );
@@ -143,7 +146,7 @@ test("the default agent runs on KugelAudio's LLM, Kugel Ear and Kugel TTS, all o
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(
     agent,
-    /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+    /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
   );
   assert.match(agent, /import \{ kugelaudio \} from "curb\/providers";/);
   const manifest = readJson(join(project, "package.json"));
@@ -162,7 +165,7 @@ for (const stdin of ["closed", "tty-less pipe"]) {
     const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const project = join(root, "app");
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", "file:/unused"], {
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", `file:${localFramework}`], {
       cwd: root,
       env: { PATH: process.env.PATH, HOME: root },
       encoding: "utf8",
@@ -177,7 +180,7 @@ for (const stdin of ["closed", "tty-less pipe"]) {
     const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
     assert.match(
       agent,
-      /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
     );
   });
 }
@@ -200,7 +203,13 @@ test("a target that cannot be created is refused with a message, not a stack tra
 
 test("--yes is accepted and changes nothing", (t) => {
   const project = scaffold(t, ["--yes"]);
-  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\)\}/);
+  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
+});
+
+test("a new project names its KugelAudio model, the framework's default one too", (t) => {
+  const project = scaffold(t, ["--model", "qwen3.8-27b"]);
+  const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
+  assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
 });
 
 test("--model picks the other KugelAudio model, and one KugelAudio does not serve is refused", (t) => {
@@ -212,7 +221,7 @@ test("--model picks the other KugelAudio model, and one KugelAudio does not serv
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const refused = run(root, [join(root, "app"), "--model", "claude-haiku-4-5"]);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /Invalid --model "claude-haiku-4-5"\. Choose one of: qwen3\.8-27b, mistral-medium-3\.5-128b\./);
+  assert.match(refused.stderr, /Invalid --model "claude-haiku-4-5"\. Choose one of: auto, qwen3\.8-27b, mistral-medium-3\.5-128b\./);
 });
 
 test("--llm anthropic still writes Claude and asks for its key", (t) => {
@@ -442,7 +451,7 @@ test("each template's simulated scenario runs three times and needs two of them,
 });
 
 /** Runs this package as npm installs it at `version`: no framework checkout beside it. */
-function scaffoldFromPublishedCopy(t, version, flags = []) {
+function scaffoldFromPublishedCopy(t, version, flags = [], read = (project) => readJson(join(project, "package.json"))) {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-published-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pkg = join(root, "create-curb.js");
@@ -459,7 +468,7 @@ function scaffoldFromPublishedCopy(t, version, flags = []) {
     { cwd: root, env: { PATH: process.env.PATH, HOME: root }, encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);
-  return readJson(join(project, "package.json"));
+  return read(project);
 }
 
 // `npm create curb.js` and `npm create curb.js@preview` differ only in the version npm picks.
@@ -473,6 +482,77 @@ for (const version of ["1.15.0", "1.16.0-preview.3"]) {
 test("--framework takes a bare version as a curb.js version, never npm's unrelated curb package", (t) => {
   const manifest = scaffoldFromPublishedCopy(t, "1.15.0", ["--framework", "1.14.1"]);
   assert.equal(manifest.dependencies.curb, "npm:curb.js@1.14.1");
+});
+
+const agentOf = (project) => readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
+
+test('a published copy starts its project on model "auto", which the curb.js it pins takes', (t) => {
+  assert.match(scaffoldFromPublishedCopy(t, "1.31.0", [], agentOf), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
+  assert.match(scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.31.0"], agentOf), /model: "auto"/);
+});
+
+test("a project pinned to another curb.js version starts on qwen3.8-27b, since that version may refuse auto", (t) => {
+  const agent = scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.29.0"], agentOf);
+  assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
+});
+
+test("a project pinned by file: to a curb.js other than the one beside this copy starts on qwen3.8-27b", (t) => {
+  const older = mkdtempSync(join(tmpdir(), "create-curb-js-older-curb-"));
+  t.after(() => rmSync(older, { recursive: true, force: true }));
+  const project = scaffold(t, ["--framework", `file:${older}`]);
+  assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
+  assert.doesNotMatch(readFileSync(join(project, "AGENTS.md"), "utf8"), /model: "auto"/);
+});
+
+test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "create-curb-js-relative-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const model = (cwd, project, spec) => {
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+      cwd,
+      env: { PATH: process.env.PATH, HOME: root },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
+  };
+  // From the framework's parent directory "file:framework" is the framework beside this copy;
+  // from the new project it is a path that holds no curb.js.
+  const parent = dirname(localFramework);
+  assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
+  const project = join(root, "near");
+  assert.equal(model(root, project, `file:${relative(project, localFramework)}`), "auto");
+});
+
+test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  symlinkSync(localFramework, join(home, "curb"));
+  const model = (spec) => {
+    const project = join(home, "projects", spec.replace(/\W/g, "-"));
+    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+      cwd: home,
+      env: { PATH: process.env.PATH, HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
+  };
+  assert.equal(model("file:~/curb"), "auto");
+  assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
+});
+
+test("--model auto with another curb.js version is refused, naming the models it can take", () => {
+  const root = mkdtempSync(join(tmpdir(), "create-curb-js-auto-"));
+  try {
+    const result = spawnSync(process.execPath, [bin, join(root, "app"), "--skip-install", "--skip-git", "--framework", "1.29.0", "--model", "auto"], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--model auto needs curb\.js .*npm:curb\.js@1\.29\.0 does not take it\. Choose one of: qwen3\.8-27b, mistral-medium-3\.5-128b\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("--framework passes a file: spec through", (t) => {
@@ -511,7 +591,7 @@ for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
     assert.match(agent, new RegExp(`You are ${agentName},`));
     assert.match(
       agent,
-      /<Agent llm=\{kugelaudio\.llm\(\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
     );
     assert.deepEqual(readJson(join(project, "package.json")).curb.requiredRuntimeSecrets, ["KUGELAUDIO_API_KEY"]);
     assert.deepEqual([...symlinks(project)], []);

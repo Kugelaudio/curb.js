@@ -1,0 +1,8 @@
+{
+  "name": "curb-framework-test-declared-mcp",
+  "private": true,
+  "type": "module",
+  "curb": {
+    "requiredRuntimeSecrets": []
+  }
+}

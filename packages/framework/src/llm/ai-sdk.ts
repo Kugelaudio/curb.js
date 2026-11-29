@@ -52,6 +52,11 @@ export type AiSdkAgentOptions = {
 /** The model fields of an AI SDK call: the model, its sampling and its provider options. */
 type ModelCall = Pick<Parameters<typeof streamText>[0], "model" | "providerOptions" | "temperature" | "topP" | "seed">;
 
+/** A Chat Completions body without its `model`. */
+function withoutModel({ model: _model, ...body }: Record<string, unknown>): Record<string, unknown> {
+  return body;
+}
+
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
 function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall {
@@ -68,6 +73,8 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
           apiKey: config.apiKey,
           includeUsage: streamUsage,
           fetch: keepAliveFetch,
+          // "auto" names no model, so KugelAudio runs the one it picks for the account.
+          ...(modelName === "auto" ? { transformRequestBody: withoutModel } : {}),
         })(modelName),
         temperature: config.temperature,
         topP: config.topP,
@@ -261,6 +268,7 @@ export async function runAiSdkAgent(
     return {
       text: normalizeLlmPunctuation(result.text),
       toolCalls: mapToolCalls(result.toolCalls),
+      ...(result.finishReason === "length" ? { cutOff: true as const } : {}),
     };
   });
   for (;;) {
@@ -299,6 +307,7 @@ export async function* readAgentStream(
   onUsage?: (usage: AgentModelUsage) => void,
 ): AsyncGenerator<AgentStreamPart, AgentRunResponse> {
   let raw = "";
+  let cutOff = false;
   const toolCalls: SdkToolCall[] = [];
   for await (const part of parts) {
     switch (part.type) {
@@ -316,6 +325,7 @@ export async function* readAgentStream(
         toolCalls.push(part);
         break;
       case "finish":
+        cutOff = part.finishReason === "length";
         onUsage?.(modelUsage(part.totalUsage));
         break;
       case "error":
@@ -327,6 +337,7 @@ export async function* readAgentStream(
   return {
     text: normalizeLlmPunctuation(raw.trim()),
     toolCalls: mapToolCalls(toolCalls),
+    ...(cutOff ? { cutOff: true as const } : {}),
   };
 }
 

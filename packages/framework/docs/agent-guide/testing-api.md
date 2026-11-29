@@ -13,6 +13,7 @@ exports `curb test` and `curb review` use, for a test of your own in any test ru
 | 1 | [`inParallel`](#inparallel) | Many at once, slowing down on a rate limit |
 | 1 | [`report`](#report), [`passRate`](#passrate) | Results for the terminal, Markdown, CI and JSON, and the exit code |
 | 1 | [`projectHost`](#projecthost) | What all of them run on |
+| 1 | [`withReplyStore`](#reply-store), [`localReplyStore`](#reply-store), [`remoteReplyStore`](#reply-store), [`asRun`](#reply-store) | Replies the model gave before, so an unchanged test calls no model |
 | 2 | [`simulatedCaller`](#simulatedcaller), [`scriptedCaller`](#scriptedcaller), [`personas`](#personas) | Callers |
 | 2 | [`callerFromCall`](#callerfromcall), [`replayCall`](#replaycall) | A real call as a test |
 | 2 | [`callersFor`](#callersfor) | Callers for an agent that has had no calls yet |
@@ -36,7 +37,7 @@ itself.
 ## `startCall`
 
 ```ts
-startCall(options?: { fakes?, client?, experiments?, host? }): Promise<Call>
+startCall(options?: { fakes?, client?, experiments?, hermetic?, host? }): Promise<Call>
 ```
 
 ```ts
@@ -60,9 +61,10 @@ Conversation recording is off, and the framework's own log lines go to stderr.
 
 | Option | What it does |
 |---|---|
-| `fakes` | Tools that must not run for real, as in a scenario |
+| `fakes` | Tools that must not run for real, as in a scenario. A fake for a tool the agent does not have rejects before turn 1 (`[CURB_TEST_UNKNOWN_FAKE]`) |
 | `client` | Page info the call starts with |
 | `experiments` | The variant per experiment, `{ greeting: "casual" }`, or a function of the agent's experiments (`[{ name, variants: [{ name, weight }] }]`) that returns them. An experiment left out draws its variant as a call would |
+| `hermetic` | `true`: a call of a tool without a fake ends the call as an error before the tool runs (the turn reports it, `say` rejects after it), and MCP tools come from `mcp.tools.json` ([hermetic runs](./testing.md#hermetic-runs)) |
 | `start` | `{ skills, info }`: call info set and skills opened before the opening and turn 1, as in a scenario ([Starting inside a skill](./testing.md#starting-inside-a-skill)). A skill that is not one of the agent's, or more skills than the agent keeps loaded, is refused |
 | `spoken` | `false` plays every turn as typed text, without the spoken-reply rules, as a host's `user_text` does without a live call. Default: `true` |
 | `host` | What the agent runs on. Default: [`projectHost()`](#projecthost) |
@@ -185,8 +187,14 @@ projectHost(): TestHost
 
 The host every function here runs on when given none: the project's agent, built the way a call
 builds it, and its LLM provider, with one rate limit for all their requests. A hermetic test passes
-a `host` of its own: `createBundle()` builds the agent, `simulator(llm, role, onUsage, model?)`
-returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared.
+a `host` of its own: `createBundle(options?)` builds the agent, `simulator(llm, role, onUsage, model?)`
+returns the client a `testModel` sends to, `models()` names them, and `throttle` is shared. For a
+`hermetic` call, `options.mcpTools` holds the tools of `mcp.tools.json`: pass it on as
+`new AgentSiteRuntime(app, { mcpTools: options?.mcpTools })`, so the agent offers them on an MCP
+connection of its own, and set `mcpSnapshots: true` on the host to say it does. A hermetic call
+refuses a host without `mcpSnapshots` before it builds an agent, and one whose agent does not
+offer the snapshot before turn 1 (`[CURB_TEST_HOST_NOT_HERMETIC]`), whether or not any MCP server
+is configured: a skill opened later could declare one inline.
 
 ## `simulatedCaller`
 
@@ -490,7 +498,8 @@ export default scenario({
 | `maxTurns` | `number` | 12 for a simulated caller | The most caller turns, at most 100 for a simulated caller |
 | `client` | object | | Page info the call starts with |
 | `experiments` | object | | The variant, by experiment name. An experiment left out is covered by repeated runs |
-| `fakes` | list or object | | Tools that must not run for real: a list of [`fake(tool, result)`](#fake), or an object of tool name to result. A result is what its calls get, or a function of the input that returns one. A tool without a fake runs for real on every run, so fake one that sends, books or charges |
+| `fakes` | list or object | | Tools that must not run for real: a list of [`fake(tool, result)`](#fake), or an object of tool name to result. A result is what its calls get, or a function of the input that returns one. A tool without a fake runs for real on every run, so fake one that sends, books or charges. A fake for a tool the agent does not have is an error before turn 1 |
+| `hermetic` | `boolean` | false | `true`: a call of a tool without a fake ends the run as an error before the tool runs, and MCP tools come from `mcp.tools.json` without contacting a server ([hermetic runs](./testing.md#hermetic-runs)). `curb test --hermetic` sets it for every scenario |
 | `runs` | `number` | 1 | How often the scenario runs, 1 to 100. `curb test --runs` overrides it. Its tools without a fake run that many times |
 | `minPassRate` | `number` | 1 | The share of completed runs that must pass, above 0 and at most 1 |
 | `expectations` | `string[]` | | Sentences about the call that a judge answers with yes, no or unknown. A no fails the run. At most 12 |
@@ -650,13 +659,66 @@ Builds a valid event from a type and the fields you care about. The rest is a pl
 It throws on what no real call produces, such as `goals` on a `call.ended` event or a `transcript` on
 a call whose `content` is `not_stored`.
 
-## Coming next: skill tests and the reply store
+## Reply store
+
+```ts
+withReplyStore(host: TestHost, stores: ReplyStore[]): TestHost
+localReplyStore(options?: { dir? }): ReplyStore
+remoteReplyStore(options?: { url?, token? }): ReplyStore
+asRun<T>(run: number, play: () => T): T
+```
+
+```ts
+import { asRun, localReplyStore, projectHost, remoteReplyStore, startCall, withReplyStore } from "curb/testing";
+
+const host = withReplyStore(projectHost(), [localReplyStore(), remoteReplyStore()]);
+const call = await asRun(0, () => startCall({ host }));
+await call.say("I was charged twice for my last order.");
+```
+
+`curb test` runs every scenario on such a host, so a second run with nothing changed calls no
+model. `withReplyStore(host, stores)` answers each model request of the agent, the simulated
+caller and the judge from the first store that holds its reply, and asks the model only on a miss;
+a hit from a later store is copied to the earlier ones. A reply is stored under the sha256 of the
+request's canonical JSON: the role (`agent`, `caller` or `judge`), the model and its settings, the
+system prompt, the messages, the tools and the run. Two identical requests at once make one model
+call.
+
+- **The first miss makes the rest of the call live.** Once one request of a call is new, every later
+  request of that call goes to the model, since its replies would only match by chance, even one
+  another call already had answered. A call is everything played inside one `asRun`, or one
+  `startCall` or caller outside of it.
+- **`asRun(run, play)`** plays `play` as sample `run` (0, 1, 2, ...) of a scenario with several
+  runs, so each sample keeps replies of its own instead of all of them replaying the first.
+- **Errors and cut-off replies are never stored**, nor a reply stopped at the model's output
+  limit.
+- **The clock is fixed.** On a host with a reply store the agent sees the scenario's or
+  `startCall`'s `now`, else `CURB_TEST_NOW`, else 2026-06-03T15:00:00Z, so the date line of its
+  system prompt does not change the request every minute. On a host without one it sees the real
+  clock unless `now` is given.
+
+`localReplyStore({ dir })` keeps each reply as an unchanging gzip file `<dir>/v1/<aa>/<key>.json.gz`
+outside the checkout; `dir` defaults to `CURB_REPLY_STORE_DIR`, else
+`$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies`. No file is ever replaced, so when two
+processes store the same key at once, the first reply stays. A damaged file, or a reply whose tool
+calls are damaged, counts as a miss. The file stays, and the next reply goes beside it as
+`<key>.1.json.gz`, up to `<key>.7.json.gz`. A file appears whole, by a hard link, so on a file system
+without hard links nothing is stored and every request asks the model.
+`remoteReplyStore({ url, token })` reads and writes a server that speaks the
+[reply store protocol](./reply-store.md), from `CURB_REPLY_STORE_URL` and `CURB_REPLY_STORE_TOKEN`
+when not given; `curb test` adds it when `CURB_REPLY_STORE_URL` is set. A store that fails never
+fails a test: the host goes on with the other stores, else the model, and prints one note.
+
+A `ReplyStore` is `{ get(key), put(key, reply) }` of `StoredReply` records, so a store of your own is
+two functions.
+
+## Coming next: skill tests
 
 These are declared in `curb/testing` so their types can be used, and throw until a later version
 implements them.
 
-- `scenario` and `startCall` take `hermetic: true` (a tool call without a fake is an error) and
-  `now` (the date and time the agent sees). `start` and `spoken` work now: see
+- `scenario` and `startCall`: `hermetic` works now (see above), `now` sets the date and time the
+  agent sees, and `start` and `spoken` work now: see
   [Starting inside a skill](./testing.md#starting-inside-a-skill). `start.info` must carry the keys
   the started skills' `meta.info` requires, when that `meta` is written with `satisfies SkillMeta`
   ([Agents and skills](./agents-and-skills.md)). Write `skills` in place or `as const`: a list of
@@ -666,25 +728,13 @@ implements them.
   `fakes` an object of tool name to result. `called`, `notCalled` and `calledInOrder` take a
   tool's value as well as its name. `opened(skill)` and `notOpened(skill?)` work now.
 
-### Reply store
-
-```ts
-import { localReplyStore, projectHost, remoteReplyStore, withReplyStore } from "curb/testing";
-
-const host = withReplyStore(projectHost(), [localReplyStore(), remoteReplyStore()]);
-```
-
-`withReplyStore(host, stores)` answers each model request from the first store that holds its
-reply and asks the model only on a miss. `localReplyStore({ dir? })` keeps replies as files outside
-the checkout; `remoteReplyStore({ url?, token? })` uses a server that speaks the
-[reply store protocol](./reply-store.md). A `ReplyStore` is `{ get(key), put(key, reply) }` of
-`StoredReply` records.
-
 ## Version history
 
 | Version | Changes |
 |---|---|
+| v1.30.0 | `hermetic` works on `scenario` and `startCall`. A fake for a tool the agent does not have is an error before turn 1, no longer a note |
 | v1.30.0 | `fake` added; `fakes` takes a list of `fake(tool, result)`. `called`, `notCalled` and `calledInOrder` take a tool's value. A skill that opens without the info its `meta.info` requires fails the turn (`SKILL_INFO_MISSING`) |
+| v1.30.0 | `withReplyStore`, `localReplyStore`, `remoteReplyStore` and `asRun` work, and `curb test` keeps replies in a local store; `now` on `scenario` and `startCall` sets the agent's clock |
 | v1.30.0 | Declared: `start`, `spoken`, `hermetic` and `now` on `scenario` and `startCall`, `fake`, `opened`, `notOpened`, tool values in `called`, `notCalled` and `calledInOrder`, and `withReplyStore`, `localReplyStore`, `remoteReplyStore`, `ReplyStore` and `StoredReply` |
 | v1.27.0 | `affectedScenarios` added. `judge` does not count `claimed_without_tool` when the tool it names ran and succeeded in the turn of the claim or before (`judge.promptVersion` 4). `simulatedCaller` ends the call once its goal is done, also when asked whether there is anything else (`simulatedCaller.promptVersion` 4) |
 | v1.25.0 | `loadCalls` reads a Calls export's tool result given as `{ message, data }` beside the tool call's `ok`, and a line's length from `durationSeconds` |

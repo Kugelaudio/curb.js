@@ -1,5 +1,6 @@
 import { assignExperiments, forcedVariant } from "../../experiments.node.js";
 import {
+  asRun,
   converse,
   inParallel,
   scriptedCaller,
@@ -86,13 +87,16 @@ export type ScenarioRunParams = {
   /** `--caller-model` and `--judge-model`. */
   callerModel?: string;
   judgeModel?: string;
+  /** `--hermetic`: every run is hermetic, whatever the scenario says. */
+  hermetic?: boolean;
 };
 
 /**
  * One run of a scenario (`run` from 0): a call as a call runs, the scenario's fakes in place and
  * its page info and the run's variants on it before the agent opens, played with its caller
  * until the agent hangs up, the caller hangs up or runs out of lines, `maxTurns` is reached, or a
- * turn reports an error; then assessed. A tool without a fake runs for real. `onCall` hears the
+ * turn reports an error; then assessed. A tool without a fake runs for real, unless the run is
+ * hermetic (the scenario's `hermetic` or `--hermetic`): then calling it ends the run as an error. `onCall` hears the
  * call when it starts, `onDeclared` the agent's experiments, `onTurn` each turn as it ends.
  */
 export async function playRun(
@@ -103,13 +107,20 @@ export async function playRun(
     onDeclared?: (declared: readonly ExperimentDeclaration[]) => void;
   },
 ): Promise<SavedConversation> {
+  // Every model request of the run is keyed by it: `runs: 3` keeps three samples of each.
+  return asRun(params.run, () => playRunAs(params));
+}
+
+async function playRunAs(params: Parameters<typeof playRun>[0]): Promise<SavedConversation> {
   const { scenario, name, file, host, run } = params;
   const call = await startCall({
     host,
     ...(scenario.fakes ? { fakes: scenario.fakes } : {}),
     ...(scenario.client ? { client: scenario.client } : {}),
+    ...(params.hermetic || scenario.hermetic ? { hermetic: true } : {}),
     ...(scenario.start ? { start: scenario.start } : {}),
     ...(scenario.spoken === undefined ? {} : { spoken: scenario.spoken }),
+    ...(scenario.now === undefined ? {} : { now: scenario.now }),
     experiments: (declared) => {
       params.onDeclared?.(declared);
       return runVariants({ file, name }, declared, scenario, run);

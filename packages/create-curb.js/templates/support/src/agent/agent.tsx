@@ -116,7 +116,7 @@ export function App() {
   // The providers Mara talks through; their keys live in .env. She listens and speaks in
   // English: another language sets `language` on both stt and tts, with a voice that speaks it.
   return (
-    <Agent llm={kugelaudio.llm()} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
+    <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
         You are Mara, the phone support agent of Northwind Outdoor, an online shop for hiking gear.
 

@@ -33,8 +33,9 @@ export function defaultKugelVoice(language?: string): number {
   return DEFAULT_KUGEL_VOICES[base] ?? DEFAULT_KUGEL_VOICES[DEFAULT_VOICE_LANGUAGE]!;
 }
 
-/** The models `kugelaudio.llm()` runs, KugelAudio's EU-hosted LLMs. */
-export const KUGELAUDIO_LLM_MODELS = ["qwen3.8-27b", "mistral-medium-3.5-128b"] as const;
+/** The models `kugelaudio.llm()` runs, KugelAudio's EU-hosted LLMs. `"auto"` sends no model
+ * name, so KugelAudio runs the model it picks for the account. */
+export const KUGELAUDIO_LLM_MODELS = ["qwen3.8-27b", "mistral-medium-3.5-128b", "auto"] as const;
 export type KugelaudioLlmModel = (typeof KUGELAUDIO_LLM_MODELS)[number];
 /** The model of a `kugelaudio.llm()` without `model`, which is also the agent's LLM when no
  * `llm` prop is given. */
@@ -43,7 +44,8 @@ export const DEFAULT_KUGELAUDIO_LLM_MODEL: KugelaudioLlmModel = "qwen3.8-27b";
 /** KugelAudio's LLM, hosted in the EU, on the same `KUGELAUDIO_API_KEY` as its speech. Thinking
  * is off on the service's side. */
 export type KugelaudioLlmOptions = {
-  /** Default {@link DEFAULT_KUGELAUDIO_LLM_MODEL}. */
+  /** Default {@link DEFAULT_KUGELAUDIO_LLM_MODEL}. `"auto"`: the model KugelAudio picks for the
+   * account, which can change without a change to the project. */
   model?: KugelaudioLlmModel;
   /** Sampling temperature, 0 to 2, sent as `temperature`. Lower is more repeatable; 0 picks
    * the likeliest word every time. Unset: the service's default for the model. */

@@ -6,7 +6,11 @@ import {
   affectedScenarios,
   inParallel,
   loadRun,
+  localReplyStore,
   projectHost,
+  remoteReplyStore,
+  withReplyStore,
+  type ReplyStore,
   saveRun,
   scenario as accepted,
   simulatedCaller,
@@ -75,7 +79,11 @@ provider failed, the simulated caller got stuck or made up a fact, the judge cou
 read): it is left out of the pass rate. A rate limit of the provider is no error: the run
 waits for it, goes on more slowly, and the report says how long it waited.
 
-A tool runs for real on every run unless the scenario fakes it (fakes).
+A tool runs for real on every run unless the scenario fakes it (fakes). A fake for a tool the
+agent does not have is an error before the first turn. In a hermetic run (the scenario's
+hermetic, or --hermetic) a call of a tool without a fake ends the run as an error before the
+tool runs, and MCP tools come from mcp.tools.json (curb mcp snapshot) without contacting any
+server.
 
   <filter>               run only the scenarios whose name or file contains it (ignoring case)
   --changed <ref>        run only the scenarios a change since <ref> (a branch or commit, such
@@ -93,6 +101,8 @@ A tool runs for real on every run unless the scenario fakes it (fakes).
   --report <file>        also write the report as Markdown (GITHUB_STEP_SUMMARY gets it too)
   --rejudge <run>        check the conversations of a saved run again, without running the
                          agent: "latest", a run's id, or the path of its file
+  --hermetic             run every scenario hermetic: no tool without a fake runs, and no MCP
+                         server is contacted
   --json                 print one JSON object instead:
                          { passed, scenarios: [{ name, file, mode, passed, endedBy, durationMs,
                            turns, checks, notes, outcome, flaky, stats, checkStats, findings,
@@ -126,6 +136,8 @@ Scenarios are described in node_modules/curb/docs/agent-guide/testing.md.`;
 export type TestArgs = {
   filter: string;
   json: boolean;
+  /** Every scenario runs hermetic. */
+  hermetic: boolean;
   runs?: number;
   concurrency?: number;
   callerModel?: string;
@@ -139,7 +151,7 @@ export type TestArgs = {
 };
 
 /** The options that take no value. */
-const FLAGS = ["--json"];
+const FLAGS = ["--json", "--hermetic"];
 /** The options that take one, each with what it is. */
 const VALUES: Readonly<Record<string, string>> = {
   "--runs": "<n>",
@@ -205,6 +217,7 @@ export function parseTestArgs(args: readonly string[]): TestArgs {
   return {
     filter: words.join(" ").trim(),
     json: flags.has("--json"),
+    hermetic: flags.has("--hermetic"),
     runs,
     concurrency: concurrency(),
     callerModel: values.get("--caller-model"),
@@ -351,10 +364,21 @@ export async function testCommand(
     for (const file of files) loaded.push(...(await loadScenarios(projectRoot, file)));
     const host = () => options.host ?? projectHost();
     const session = { projectRoot, run, out, loaded, started, env };
-    return run.rejudge === undefined ? await runScenarios(session, host) : await rejudge(session, run.rejudge, host);
+    // Scenarios play on the reply store: a request answered before is answered again without a
+    // model. A rejudge asks the judge again on purpose, so it goes to the model.
+    const stored = () => options.host ?? withReplyStore(projectHost(), replyStores(env));
+    return run.rejudge === undefined ? await runScenarios(session, stored) : await rejudge(session, run.rejudge, host);
   } finally {
     restoreConsole();
   }
+}
+
+/** The stores `curb test` keeps replies in: the local one, then the remote one
+ * `CURB_REPLY_STORE_URL` names. */
+function replyStores(env: Readonly<Record<string, string | undefined>>): ReplyStore[] {
+  const url = env.CURB_REPLY_STORE_URL;
+  const token = env.CURB_REPLY_STORE_TOKEN;
+  return [localReplyStore(env.CURB_REPLY_STORE_DIR ? { dir: env.CURB_REPLY_STORE_DIR } : {}), ...(url ? [remoteReplyStore({ url, ...(token ? { token } : {}) })] : [])];
 }
 
 type TestSession = {
@@ -479,7 +503,11 @@ async function runScenarios(session: TestSession, hostOf: () => TestHost): Promi
 
   const host = hostOf();
   const before = host.throttle?.stats();
-  const choice = { ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }), ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }) };
+  const choice = {
+    ...(run.callerModel === undefined ? {} : { callerModel: run.callerModel }),
+    ...(run.judgeModel === undefined ? {} : { judgeModel: run.judgeModel }),
+    ...(run.hermetic ? { hermetic: true } : {}),
+  };
   const printed = inOrder(run.json ? () => {} : out, selected.length);
   const reports: ScenarioReport[] = [];
   const settingsOf: Array<SavedScenarioSettings | undefined> = [];

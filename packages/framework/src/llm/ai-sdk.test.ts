@@ -347,6 +347,29 @@ describe("kugelaudio.llm request", () => {
     }
   });
 
+  it('sends no model name for model "auto", so KugelAudio picks the account\'s, and still sends qwen3.8-27b without a model', async () => {
+    const endpoint = await fakeChatEndpoint();
+    vi.stubEnv("KUGELAUDIO_API_BASE", endpoint.origin);
+    vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
+    try {
+      const llm = kugelaudio.llm({ model: "auto", temperature: 0.7 });
+      const streamed = await drain(streamAiSdkAgent(turn, { llm }));
+      const generated = await runAiSdkAgent(turn, { llm });
+      await runAiSdkAgent(turn, { llm: kugelaudio.llm() });
+
+      expect(streamed.text).toBe("Hallo.");
+      expect(generated.text).toBe("Hallo.");
+      expect(endpoint.bodies).toHaveLength(3);
+      expect(endpoint.bodies[0]).toMatchObject({ stream: true, temperature: 0.7 });
+      expect(endpoint.bodies[0]).not.toHaveProperty("model");
+      expect(endpoint.bodies[1]).toMatchObject({ temperature: 0.7 });
+      expect(endpoint.bodies[1]).not.toHaveProperty("model");
+      expect(endpoint.bodies[2]).toMatchObject({ model: "qwen3.8-27b" });
+    } finally {
+      await endpoint.close();
+    }
+  });
+
   it("sends every tool strict, so the endpoint decodes its arguments under the schema", async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", endpoint.origin);
