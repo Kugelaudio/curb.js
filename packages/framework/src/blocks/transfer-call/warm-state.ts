@@ -191,7 +191,9 @@ export function step(state: WarmState, event: WarmEvent): WarmStep {
         case "target_joined":
           return stay({ phase: "consulting", unclear: 0 });
         case "dial_result":
-          if (event.outcome === "answered") return stay({ phase: "handed_off" });
+          // `answered` is the hand-off, which only follows `connect`: before it, it can only be a
+          // host reporting that the person picked up, and nobody is with the caller.
+          if (event.outcome === "answered") return stay(state);
           if (event.outcome === "declined") return end("declined", "decline", "declined", { send: false });
           return dialEnded(event.outcome);
         case "dial_timeout":
@@ -251,7 +253,7 @@ export function step(state: WarmState, event: WarmEvent): WarmStep {
         case "caller_left":
           return end("failed", "failed", "caller_left");
         case "dial_result":
-          if (event.outcome === "answered") return stay({ phase: "handed_off" });
+          if (event.outcome === "answered") return stay(state);
           if (event.outcome === "declined") return end("declined", "decline", "declined", { send: false });
           return dialEnded(event.outcome);
         default:
