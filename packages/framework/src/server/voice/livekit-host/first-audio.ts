@@ -23,15 +23,22 @@ import { logError } from "../../log.js";
 /** A reply as the first-audio record describes it. LiveKit's `SpeechHandle` fits. */
 export type StartedReply = { readonly allowInterruptions: boolean };
 
-/** The subset of `voice.AgentSession` the watch needs, so it is testable. */
+/**
+ * The subset of `voice.AgentSession` the watch needs, so it is testable.
+ *
+ * `_activity.currentSpeech` is the reply whose first frame moved the agent to `speaking`:
+ * LiveKit enters `speaking` only from `tryStartAgentSpeech`, which first checks that the
+ * speech starting to play IS the activity's current speech. A reply queued behind it (a second
+ * `say` before the greeting's first frame) is not current yet, so it cannot be mistaken for the
+ * one being heard. `_activity` is LiveKit's internal accessor for code coupled to the session;
+ * the dependency is pinned exactly, and the type here fails to compile if it goes away.
+ */
 export type AgentAudioSource = {
   on(event: typeof voice.AgentSessionEventTypes.AgentStateChanged, listener: (event: AgentStateChange) => void): unknown;
   off(event: typeof voice.AgentSessionEventTypes.AgentStateChanged, listener: (event: AgentStateChange) => void): unknown;
-  on(event: typeof voice.AgentSessionEventTypes.SpeechCreated, listener: (event: SpeechCreated) => void): unknown;
-  off(event: typeof voice.AgentSessionEventTypes.SpeechCreated, listener: (event: SpeechCreated) => void): unknown;
+  readonly _activity: { readonly currentSpeech: StartedReply | undefined } | undefined;
 };
 type AgentStateChange = { newState: string; createdAt?: number };
-type SpeechCreated = { speechHandle: StartedReply };
 
 /** The payload of `curb.agent_audio_started`. */
 export type AgentAudioStarted = {
@@ -60,20 +67,12 @@ export function watchFirstAgentAudio(session: AgentAudioSource, options: FirstAg
   const now = options.now ?? (() => performance.now());
   const wallClock = options.wallClock ?? (() => Date.now());
   const STATE = voice.AgentSessionEventTypes.AgentStateChanged;
-  const CREATED = voice.AgentSessionEventTypes.SpeechCreated;
 
-  // While a reply plays no other speech starts (an interruption replaces it), so the newest
-  // handle is the one whose first frame moved the agent to `speaking`.
-  let latest: StartedReply | null = null;
-  const created = (event: SpeechCreated) => {
-    latest = event.speechHandle;
-  };
   const changed = (change: AgentStateChange) => {
     if (change.newState !== "speaking") return;
     session.off(STATE, changed);
-    session.off(CREATED, created);
     const monotonicMs = now();
-    const reply = latest;
+    const reply = session._activity?.currentSpeech ?? null;
     try {
       const payload: AgentAudioStarted = {
         startedAt: Math.round(change.createdAt ?? wallClock()),
@@ -91,6 +90,5 @@ export function watchFirstAgentAudio(session: AgentAudioSource, options: FirstAg
       );
     }
   };
-  session.on(CREATED, created);
   session.on(STATE, changed);
 }
