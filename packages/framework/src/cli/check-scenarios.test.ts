@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiscoveredAgent } from "../agent.node.js";
@@ -12,6 +12,7 @@ import { configureMcp, McpManager } from "../mcp/manager.js";
 import { diagnoseMcpToolsStale } from "../mcp-tools-stale.js";
 import { diagnoseScenarios } from "../scenario-diagnostics.js";
 import type { Scenario } from "../testing/scenario.js";
+import { startOrdersMcpServer } from "../test-fixtures/orders-mcp-process.js";
 import { checkProject, listReachableMcpTools } from "./check.js";
 import { createTestProject } from "./test-project.js";
 
@@ -505,6 +506,48 @@ describe("MCP_TOOLS_STALE", () => {
       await checkProject(project, { env: {}, typeCheck: noTypeCheck, listMcpTools });
       expect(listMcpTools).not.toHaveBeenCalled();
     } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("warns for an inline <Mcp url> server the offline render found, which defineAgent does not declare", async () => {
+    configureMcp([]);
+    const server = await startOrdersMcpServer();
+    vi.stubEnv("ORDERS_MCP_URL", server.url);
+    // The snapshot describes find_order "(from mcp.tools.json)"; the server does not.
+    const project = createTestProject({
+      "src/agent/agent.tsx": [
+        'import { Agent, GlobalTools, Mcp, SystemPrompt, defineAgent } from "curb";',
+        "",
+        "export function App() {",
+        "  return (",
+        "    <Agent>",
+        "      <SystemPrompt>You help customers with their orders.</SystemPrompt>",
+        "      <GlobalTools>",
+        '        <Mcp id="orders" url={process.env.ORDERS_MCP_URL} auth={{ kind: "none" }} />',
+        "      </GlobalTools>",
+        "    </Agent>",
+        "  );",
+        "}",
+        "",
+        "export const agent = defineAgent({ app: App });",
+        "",
+      ].join("\n"),
+      "mcp.tools.json": readFileSync(new URL("../test-fixtures/declared-mcp-project/mcp.tools.json", import.meta.url), "utf8"),
+    });
+    vi.stubEnv("AGENT_PROJECT_DIR", project);
+    try {
+      const report = await checkProject(project, { env: {}, typeCheck: noTypeCheck });
+
+      expect(summary(report.diagnostics, "MCP_")).toEqual([
+        'MCP_TOOLS_STALE warning mcp.tools.json:- mcp.tools.json is out of date for MCP server "orders": "find_order" has another description or input schema. A hermetic test run offers the file\'s tools, not the server\'s.',
+      ]);
+      // Listed once the render was done, and disconnected afterwards: the render itself sent nothing.
+      expect(server.requests.some((request) => request.startsWith("POST tools/list"))).toBe(true);
+      expect(server.requests.filter((request) => request.startsWith("POST tools/call"))).toEqual([]);
+    } finally {
+      server.child.kill();
+      configureMcp([]);
       rmSync(project, { recursive: true, force: true });
     }
   }, 60_000);

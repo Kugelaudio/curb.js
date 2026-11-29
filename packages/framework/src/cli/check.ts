@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { agentLoadFailure, discoverAgent, type DiscoveredAgent } from "../agent.node.js";
-import { agentToolInventory, diagnoseAgentAuthoring, type DiagnosableAgent } from "../authoring-diagnostics.js";
+import { agentToolInventory, diagnoseAgentAuthoring, type AgentToolInventory, type DiagnosableAgent } from "../authoring-diagnostics.js";
 import {
   AUTHORING_DIAGNOSTIC_CODES,
   formatAuthoringDiagnostic,
@@ -9,7 +9,7 @@ import {
   type AuthoringDiagnostic,
 } from "../authoring.js";
 import { experimentDeclarations } from "../experiments.js";
-import { isRemoteConfig, type McpAnyServerConfig } from "../mcp/config.js";
+import { isRemoteConfig, type McpAnyServerConfig, type McpServerConfig } from "../mcp/config.js";
 import { getMcpManager } from "../mcp/manager.js";
 import type { McpToolInfo } from "../mcp/to-tool-definition.js";
 import { MCP_TOOLS_FILE, parseMcpToolsSnapshot, type McpToolsSnapshot } from "../mcp/snapshot.js";
@@ -82,9 +82,12 @@ export async function checkProject(
     };
     diagnostics.push(...diagnoseAgentAuthoring(diagnosable));
     const mcp = readProjectMcpSnapshot(root, notes);
-    diagnostics.push(...(await checkScenarios(root, diagnosable, mcp, notes)));
+    // One offline render: the scenarios are checked against it, and its inline <Mcp url> servers
+    // are listed with the declared ones.
+    const inventory = agentToolInventory(diagnosable);
+    diagnostics.push(...(await checkScenarios(root, diagnosable, inventory, mcp, notes)));
     if (mcp) {
-      const listed = await (options.listMcpTools ?? listReachableMcpTools)(agent);
+      const listed = await (options.listMcpTools ?? listReachableMcpTools)(agent, inventory.renderedMcpServers);
       diagnostics.push(...diagnoseMcpToolsStale({ agentId: agent.id, snapshot: mcp, listed }));
     }
   }
@@ -140,6 +143,7 @@ function readProjectMcpSnapshot(root: string, notes: string[]): McpToolsSnapshot
 async function checkScenarios(
   root: string,
   agent: DiagnosableAgent,
+  inventory: AgentToolInventory,
   mcp: McpToolsSnapshot | null,
   notes: string[],
 ): Promise<AuthoringDiagnostic[]> {
@@ -170,7 +174,6 @@ async function checkScenarios(
       scenarios.push({ file, name, exportName, scenario, source, ...(variants ? { runVariants: variants } : {}) });
     }
   }
-  const inventory = agentToolInventory(agent);
   // An agent that does not render has its error already; its tools are not all known.
   if (!inventory.rendered) return [];
   return diagnoseScenarios({
@@ -199,14 +202,17 @@ const MCP_LIST_TIMEOUT_MS = 10_000;
 
 /**
  * What each MCP server of the agent lists now, by server id: those `defineAgent({ mcpServers })`
- * declares and each `<Mcp url>` the diagnostic render registered, without those set
- * `enabled: false`. A server that does not answer
- * in time, fails, or needs a sign-in is left out: it is not compared. Every server is
+ * declares and each `<Mcp url>` the diagnostic render registered (`rendered`, from
+ * `agentToolInventory`: that render is offline, so they are connected here). A server that does
+ * not answer in time, fails, or needs a sign-in is left out: it is not compared. Every server is
  * disconnected afterwards, so the check exits.
  */
-export async function listReachableMcpTools(agent: DiscoveredAgent): Promise<Record<string, McpToolInfo[]>> {
+export async function listReachableMcpTools(
+  agent: DiscoveredAgent,
+  rendered: readonly McpServerConfig[] = [],
+): Promise<Record<string, McpToolInfo[]>> {
   const manager = getMcpManager();
-  for (const server of (agent.definition.mcpServers ?? []) as McpAnyServerConfig[]) {
+  for (const server of [...((agent.definition.mcpServers ?? []) as McpAnyServerConfig[]), ...rendered]) {
     // A server the agent turns off is not opened, as at startup (`connectAll`).
     if (server.enabled === false) continue;
     if (isRemoteConfig(server)) manager.ensureServer(server);

@@ -48,9 +48,20 @@ model plays. `npx curb test --runs 3` plays each three times and reports how oft
 it passed, what a judge found and how the agent talks. Text tests do not cover audio, timing or
 interruptions: listen to a call in `npm run dev` for those.
 
-`.github/workflows/curb-test.yml` runs `curb check` and `curb test` on every pull request, and
-fails until the repository has `KUGELAUDIO_API_KEY` as a secret (Settings > Secrets and variables >
-Actions). Details: `node_modules/curb/docs/agent-guide/testing.md`.
+`src/agent/calendar/calendar.scenario.ts` is a skill test: it starts inside the calendar skill
+with a fixed date, fakes the skill's one tool, and is `hermetic`, so a tool it did not fake stops
+the run instead of running. `npx curb test` keeps every model reply in a reply store, so a second
+run with nothing changed answers from it and calls no model.
+
+`.github/workflows/curb-test.yml` runs `curb check` and `curb test --hermetic` on every pull
+request: every scenario fakes the tools it calls and checks the calls, so no test reaches a real
+system. Give a new tool a fake in each scenario that may call it. The workflow fails until the
+repository has `KUGELAUDIO_API_KEY` as a secret (Settings > Secrets and variables > Actions). It
+keeps the reply store between runs only when you turn that on: with the repository variable
+`CURB_REPLY_CACHE` set to `true` it uses the Actions cache, which any run in the repository can
+read, a fork's pull request too, so do that only when the scenarios hold made-up data. For
+anything private, use a remote reply store with a token (`CURB_REPLY_STORE_URL` and the secret
+`CURB_REPLY_STORE_TOKEN`). Details: `node_modules/curb/docs/agent-guide/testing.md`.
 
 ## Deploy to KugelAudio
 

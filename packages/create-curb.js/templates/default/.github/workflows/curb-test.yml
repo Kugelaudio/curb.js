@@ -8,6 +8,23 @@ name: curb test
 # Without that secret the job fails on a pull request from this repository and on a run started
 # by hand, so a missing key never passes as green. A pull request from a fork gets no secrets, so
 # the scenarios are skipped there and only `curb check` runs.
+#
+# The reply store keeps every model reply the scenarios got, by the exact request, in
+# ~/.cache/curb/replies, so a scenario whose requests did not change gets its replies from there
+# and calls no model: a rerun with no change makes no model call at all, and a change pays only
+# from the turn it touched. A CI job starts with an empty store; keep it between runs one of
+# two ways:
+#
+# - The Actions cache, off until the repository variable CURB_REPLY_CACHE is "true" (Settings >
+#   Secrets and variables > Actions > Variables). Any run in this repository can read what the
+#   default branch cached, a pull request from a fork that edits this workflow too. The store
+#   keeps each request only as a hash, but its replies hold the agent's answers with the
+#   arguments of every tool it called, what the simulated callers said and the judge's verdicts,
+#   and a reply can repeat what its request held (a tool result, a line of the prompt). Turn it
+#   on only when all of that is made-up test data you would publish.
+# - A remote reply store that asks for a token (docs: reply-store.md, "Sharing a store"): set
+#   the variable CURB_REPLY_STORE_URL and the secret CURB_REPLY_STORE_TOKEN. A fork gets no
+#   secrets, so it cannot read it. Use this when the replies hold anything private.
 
 on:
   pull_request:
@@ -26,6 +43,8 @@ jobs:
     timeout-minutes: 30
     env:
       KUGELAUDIO_API_KEY: ${{ secrets.KUGELAUDIO_API_KEY }}
+      CURB_REPLY_STORE_URL: ${{ vars.CURB_REPLY_STORE_URL }}
+      CURB_REPLY_STORE_TOKEN: ${{ secrets.CURB_REPLY_STORE_TOKEN }}
       # CPU binaries ship in npm; this skips a download the tests do not need.
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
@@ -42,12 +61,31 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npx curb check
+      # restore-keys brings back the newest store this branch or the base branch saved.
+      - name: Restore the reply store
+        if: vars.CURB_REPLY_CACHE == 'true' && env.KUGELAUDIO_API_KEY != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb/replies
+          key: curb-replies-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: curb-replies-
       # Each scenario says how often it runs and how many runs must pass (runs, minPassRate).
-      # The report lands in the job summary.
-      - name: npx curb test
+      # The report lands in the job summary, with each scenario's replies: stored, or live from
+      # the turn where a request changed. --hermetic runs no tool without a fake: a scenario that
+      # calls a tool it does not fake fails, so no test reaches a real system. Give a new tool a
+      # fake in every scenario that may call it.
+      - name: npx curb test --hermetic
         if: env.KUGELAUDIO_API_KEY != ''
-        run: npx curb test
+        run: npx curb test --hermetic
         # To take the simulated caller and the judge off the agent's provider, run them on OpenAI
         # with OPENAI_API_KEY as a repository secret: replace the run line above with these two.
         # env: { OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}" }
-        # run: npx curb test --caller-model openai:gpt-5.4-mini --judge-model openai:gpt-5.4-mini
+        # run: npx curb test --hermetic --caller-model openai:gpt-5.4-mini --judge-model openai:gpt-5.4-mini
+      # A new key on every run, so each run saves the replies it added, also when a scenario
+      # failed: a stored reply is kept whether or not the test passed.
+      - name: Save the reply store
+        if: always() && vars.CURB_REPLY_CACHE == 'true' && env.KUGELAUDIO_API_KEY != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb/replies
+          key: curb-replies-${{ github.run_id }}-${{ github.run_attempt }}
