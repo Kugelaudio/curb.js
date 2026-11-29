@@ -132,7 +132,11 @@ function calendarDay(year: string, month: string, day: string): boolean {
   const y = Number(year.length === 2 ? `20${year}` : year);
   const m = Number(month);
   const d = Number(day);
-  return m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+  if (m < 1 || m > 12 || d < 1) return false;
+  // Date.UTC reads years 0-99 as 1900-1999; set the written year itself.
+  const lastDay = new Date(Date.UTC(2000, 0, 1));
+  lastDay.setUTCFullYear(y, m, 0);
+  return d <= lastDay.getUTCDate();
 }
 
 /**

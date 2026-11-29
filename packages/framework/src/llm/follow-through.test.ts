@@ -161,10 +161,10 @@ describe("inventedNumber: a check call fills no long number the conversation nev
 
   it("leaves only real calendar days alone as dates", () => {
     const heard = ["tomorrow at ten"];
-    for (const date of ["2026-11-25", "2028-02-29", "25.11.2026", "25/11/2026", "11/25/2026", "01/02/26"]) {
+    for (const date of ["2026-11-25", "2028-02-29", "0000-02-29", "25.11.2026", "25/11/2026", "11/25/2026", "01/02/26"]) {
       expect(inventedNumber({ day: date }, heard)).toBeUndefined();
     }
-    for (const id of ["1234-56-78", "2026-13-01", "2026-02-30", "2027-02-29", "11.25.2026", "32/11/2026", "13/13/2026"]) {
+    for (const id of ["1234-56-78", "2026-13-01", "2026-02-30", "2027-02-29", "0100-02-29", "11.25.2026", "32/11/2026", "13/13/2026"]) {
       expect(inventedNumber({ reference: id }, heard)).toBe(id);
     }
   });
