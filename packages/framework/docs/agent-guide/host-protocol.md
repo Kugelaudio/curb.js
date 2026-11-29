@@ -431,9 +431,9 @@ the host never receives it.
 On acceptance, dial the target into the consultation room. The agent joins it with the ticket
 within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, move the target
 into the call's room: their arrival there hands the call to them and the agent leaves the
-consultation. The agent waits 30 s for that arrival; after it, the transfer ended `failed` and the
-agent is talking to the caller again, so a target that cannot be moved in that time is hung up,
-never put through late. On any other decision, hang the target up. A `call.transfer.result` the host sends
+consultation. The agent waits 45 s for that arrival, or for a `call.transfer.result` that says it
+failed; after it, the transfer ended `failed` and the agent is talking to the caller again, so a
+target that cannot be moved is hung up well within that time, never put through late. On any other decision, hang the target up. A `call.transfer.result` the host sends
 before a decision (nobody answered, the line was busy) ends the consultation with that outcome.
 The agent decides within `consultTimeoutSeconds` of its brief having played. Counted from the
 target's answer, that is at most 30 s more for the brief and 10 s for reading the last reply,

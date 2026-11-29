@@ -7,6 +7,7 @@ import { CONSULT_DECISION_TOOL, isConsultDecisionRequest } from "./consult-decis
 import { transferToolResult } from "./index.js";
 import { CALL_TRANSFER_DECIDE_MESSAGE, CALL_TRANSFER_RESULT_MESSAGE, CALL_TRANSFER_WARM_MESSAGE } from "./protocol.js";
 import {
+  CONNECT_WAIT_MS,
   attachWarmTransferHost,
   warmTransfer,
   type ConsultLeg,
@@ -722,6 +723,27 @@ describe("warm transfer", () => {
     fake.says("Yes, put them through.");
     await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("did not put them through") });
     expect(fake.log.at(-1)).toBe("resume");
+  });
+
+  it("waits 45 s for the host to put the person through before it takes the caller back", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes" }]);
+    const { outcome } = start(call, fake, REQUEST, { connectMs: CONNECT_WAIT_MS });
+    await vi.advanceTimersByTimeAsync(10);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.advanceTimersByTimeAsync(10);
+    fake.says("Yes.");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    let over = false;
+    void outcome.then(() => (over = true));
+    // A host may still be moving the person well past 30 s.
+    await vi.advanceTimersByTimeAsync(44_900);
+    expect(over).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("did not put them through") });
   });
 
   it("passes a refusal through and dials nobody", async () => {
