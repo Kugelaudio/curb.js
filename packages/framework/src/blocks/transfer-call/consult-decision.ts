@@ -7,11 +7,19 @@ import type { ConsultDecision } from "./warm-state.js";
  * nothing is read from the words themselves. The request carries the consultation so far and one
  * tool, {@link CONSULT_DECISION_TOOL}; the decision is that tool's `decision`, from a fixed enum.
  * A reply without a valid call of it reads as `unclear`, which `warm-state.ts` counts.
+ *
+ * The tool asks first what kind of reply it is (`reply`), then what it means. Only a reply that
+ * answers the question can be a yes: someone who greets, or checks whether anyone is there, has
+ * agreed to nothing, whatever word they begin with ("Ja, hallo?"). A yes the model gives a reply
+ * it does not call an answer reads as `unclear`, and the caller is not put through.
  */
 
 export const CONSULT_DECISION_TOOL = "decide_transfer";
 
 const DECISIONS: readonly ConsultDecision[] = ["yes", "no", "unclear", "voicemail"];
+
+/** What kind of reply the person's latest words are. Only an `answer` can be a yes. */
+const REPLY_KINDS = ["answer", "greeting", "question", "other"] as const;
 
 const TITLE = "warm transfer consultation";
 
@@ -19,8 +27,14 @@ const INSTRUCTION = [
   "You are on a phone call for an agent who wants to put a caller through to the person you called.",
   "You told the person who is calling and why, and asked whether they can take the call now.",
   `Read the consultation below and call ${CONSULT_DECISION_TOOL} once with what the person's latest reply means. Never answer with text.`,
+  "reply: what kind of reply their latest words are. Decide this first.",
+  "- answer: they answer your question whether they can take the call now.",
+  "- greeting: they greet you, or check whether someone is there, and say nothing about taking the call.",
+  "- question: they ask you something.",
+  "- other: anything else.",
+  "Someone who greets or says they are listening has not agreed to anything, also when it begins with a word like yes, as when a person picks up a phone. That is a greeting, and its decision is unclear. A plain yes to your question is a yes.",
   "decision:",
-  "- yes: they agree to take the call now, in any words.",
+  "- yes: they agree to take the call now, in any words. Only an answer can be a yes.",
   "- no: they cannot or will not take it now.",
   "- voicemail: a mailbox, an answering machine or a recorded announcement answered, not a person.",
   "- unclear: anything else, such as a greeting, a question or a reply you cannot place.",
@@ -41,10 +55,16 @@ const DECISION_TOOL: ToolDefinition = {
   inputSchema: {
     type: "object",
     properties: {
+      reply: {
+        type: "string",
+        enum: [...REPLY_KINDS],
+        description:
+          "What kind of reply the latest words are: an answer to your question, a greeting or a check whether someone is there, a question, or something else.",
+      },
       decision: {
         type: "string",
         enum: [...DECISIONS],
-        description: "What the latest reply means.",
+        description: "What the latest reply means. Only an answer can be a yes.",
       },
       say: {
         type: "string",
@@ -55,7 +75,7 @@ const DECISION_TOOL: ToolDefinition = {
         description: "One short question asking again whether they can take the call now, in their language.",
       },
     },
-    required: ["decision", "say", "ask"],
+    required: ["reply", "decision", "say", "ask"],
     additionalProperties: false,
   },
 };
@@ -104,6 +124,12 @@ export function readConsultDecision(response: AgentRunResponse): ConsultReading 
     if (decision === undefined) continue;
     const say = typeof call.input.say === "string" ? call.input.say.trim() : "";
     const ask = typeof call.input.ask === "string" ? call.input.ask.trim() : "";
+    // A yes to a reply the model itself calls a greeting, a question or something else is no
+    // agreement. What is said next is the question again, never that the caller is put through.
+    const kind = REPLY_KINDS.find((known) => known === call.input.reply);
+    if (decision === "yes" && kind !== undefined && kind !== "answer") {
+      return { decision: "unclear", ...(ask ? { say: ask, ask } : {}) };
+    }
     return { decision, ...(say ? { say } : {}), ...(ask ? { ask } : {}) };
   }
   return null;
