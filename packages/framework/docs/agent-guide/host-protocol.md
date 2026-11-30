@@ -435,9 +435,10 @@ consultation. The agent waits 45 s for that arrival, or for a `call.transfer.res
 failed; after it, the transfer ended `failed` and the agent is talking to the caller again, so a
 target that cannot be moved is hung up well within that time, never put through late. On any other decision, hang the target up. A `call.transfer.result` the host sends
 before a decision (nobody answered, the line was busy) ends the consultation with that outcome.
-The agent decides within `consultTimeoutSeconds` of its brief having played. Counted from the
-target's answer, that is at most 30 s more for the brief and 10 s for reading the last reply,
-plus one closing line, so a limit of your own on the consultation should allow for them.
+`consultTimeoutSeconds` is the target's own time to answer: it counts from the end of the agent's
+brief and stands still while the agent speaks or reads a reply. Counted from the target's answer,
+the agent decides within `consultTimeoutSeconds` and 40 s more, plus one closing line after a yes
+or a no, so a limit of your own on the consultation should allow for them.
 The room and the messages are separate channels, so the room may end first: when it ends, or
 cannot be joined, before the target answers, the agent waits up to 15 s for that result and
 uses it, and only without one ends the transfer `failed`.
