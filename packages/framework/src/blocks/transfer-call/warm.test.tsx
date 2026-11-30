@@ -23,7 +23,7 @@ afterEach(() => {
 
 const BRIEF = "Hello, this is the booking assistant. I have a caller about a damaged parcel. Can you take the call now?";
 
-type Reading = { decision: string; say?: string; ask?: string } | Error;
+type Reading = { decision: string; say?: string; ask?: string; reply?: string } | Error;
 
 /** The voice host's side, recording into `log`. The model answers each reading from `readings`,
  * after `askMs`; each line plays for `sayMs`. */
@@ -508,6 +508,36 @@ describe("warm transfer", () => {
     ]);
     fake.handOff();
     await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("puts nobody through on a greeting the model called a yes, long after its question", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    // The person heard the whole question, said nothing for ten seconds, then "Ja, hallo?".
+    const fake = fakeHost(
+      [{ reply: "greeting", decision: "yes", say: "Ich stelle Sie jetzt durch.", ask: "Können Sie das Gespräch jetzt übernehmen?" }],
+      { sayMs: 1_000 },
+    );
+    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 30 }, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(11_000);
+    fake.speaks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("Ja, hallo.");
+    await vi.advanceTimersByTimeAsync(100);
+    // Not spoken over the question, so timing has nothing to say: the reading itself is no yes.
+    expect(events.filter((event) => event.kind === "turn" && event.speaker === "target")).toEqual([
+      { kind: "turn", transferId: "t-1", speaker: "target", text: "Ja, hallo." },
+    ]);
+    expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "unclear", attempt: 1 }]);
+    expect(call.decisions()).toEqual([]);
+    expect(fake.log).not.toContain("say Ich stelle Sie jetzt durch.");
+    expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?");
+    // They say nothing more: the consultation runs out, and the caller is offered a callback.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
   });
 
   it("takes a no the person began over its question", async () => {
