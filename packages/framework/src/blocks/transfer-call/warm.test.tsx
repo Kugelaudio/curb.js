@@ -518,7 +518,7 @@ describe("warm transfer", () => {
       [{ reply: "greeting", decision: "yes", say: "Ich stelle Sie jetzt durch.", ask: "Können Sie das Gespräch jetzt übernehmen?" }],
       { sayMs: 1_000 },
     );
-    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 30 }, { greetingMs: 0 });
+    const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 30 }, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(11_000);
@@ -530,7 +530,11 @@ describe("warm transfer", () => {
     expect(events.filter((event) => event.kind === "turn" && event.speaker === "target")).toEqual([
       { kind: "turn", transferId: "t-1", speaker: "target", text: "Ja, hallo." },
     ]);
-    expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "unclear", attempt: 1 }]);
+    // The record shows what the model called the reply, and that its yes was not taken.
+    expect(events.filter((event) => event.kind === "decision")).toEqual([
+      { kind: "decision", transferId: "t-1", decision: "unclear", attempt: 1, reply: "greeting", modelDecision: "yes" },
+    ]);
+    expect(lines.some((line) => line.includes("read the reply as unclear (reply greeting, the model said yes)"))).toBe(true);
     expect(call.decisions()).toEqual([]);
     expect(fake.log).not.toContain("say Ich stelle Sie jetzt durch.");
     expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?");

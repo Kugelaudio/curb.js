@@ -645,9 +645,21 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
           break;
         case "decided": {
           if (live.asking?.seq !== input.seq) break;
-          const { overlapped } = live.asking;
+          const { overlapped, at } = live.asking;
           live.asking = null;
           const reading = input.reading;
+          // What the model called the reply and what it decided, for the record and the log:
+          // `decision` is what the transfer takes, which is not always what the model said.
+          const record = (decision: string, modelDecision = reading?.modelDecision) => {
+            log(
+              `[curb] warm transfer ${id}: read the reply as ${decision} (reply ${reading?.reply ?? "not named"}` +
+                `${modelDecision ? `, the model said ${modelDecision}` : ""}) in ${Date.now() - at} ms`,
+            );
+            return {
+              ...(reading?.reply ? { reply: reading.reply } : {}),
+              ...(modelDecision ? { modelDecision } : {}),
+            };
+          };
           // Whatever the words: a reply begun before the question had played is no answer to it.
           // A no or a mailbox is taken as it is. A yes is asked for again, with the short question
           // the model wrote, and is never counted as an unclear reply: the person did not fail to
@@ -656,7 +668,13 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
             log(`[curb] warm transfer ${id}: the person's reply began before the agent's line had played, so it is no yes; asking again`);
             live.reading = reading.ask ? { decision: "unclear", say: reading.ask } : { decision: "unclear" };
             if (state.phase !== "consulting") break;
-            trace?.consult({ kind: "decision", transferId: id, decision: "unclear", attempt: decisionAttempt(state) });
+            trace?.consult({
+              kind: "decision",
+              transferId: id,
+              decision: "unclear",
+              attempt: decisionAttempt(state),
+              ...record("unclear", "yes"),
+            });
             apply({ type: "overlapped_yes" });
             break;
           }
@@ -668,6 +686,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
             transferId: id,
             decision,
             attempt: decisionAttempt(state),
+            ...record(decision),
           });
           apply({ type: "decision", decision });
           break;

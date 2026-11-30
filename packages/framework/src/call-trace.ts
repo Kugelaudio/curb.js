@@ -37,7 +37,17 @@ export type ConsultTraceEvent =
   | { kind: "started"; transferId: string }
   | { kind: "answered"; transferId: string; durationMs: number }
   | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string; overlapped?: boolean }
-  | { kind: "decision"; transferId: string; decision: string; attempt: 1 | 2 }
+  | {
+      kind: "decision";
+      transferId: string;
+      /** What the transfer took the reply as. */
+      decision: string;
+      attempt: 1 | 2;
+      /** What kind of reply the model called it, when it said. */
+      reply?: string;
+      /** The model's own decision, when the transfer did not take it. */
+      modelDecision?: string;
+    }
   | { kind: "ended"; transferId: string; decision: string; reason: string; durationMs?: number };
 
 export type CallTrace = {
