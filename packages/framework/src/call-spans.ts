@@ -146,6 +146,8 @@ export function startCallTrace(
         attributes["curb.transfer.attempt"] = event.attempt;
         attributes["curb.transfer.read_ms"] = event.readMs;
         attributes["curb.transfer.waited_ms"] = event.waitedMs;
+        if (event.reply !== undefined) attributes["curb.transfer.reply"] = event.reply;
+        if (event.modelDecision !== undefined) attributes["curb.transfer.model_decision"] = event.modelDecision;
       }
       if (event.kind === "ended") {
         attributes["curb.transfer.decision"] = event.decision;

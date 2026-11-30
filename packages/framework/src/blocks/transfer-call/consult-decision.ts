@@ -22,6 +22,7 @@ const DECISIONS: readonly ConsultDecision[] = ["yes", "no", "unclear", "voicemai
 
 /** What kind of reply the person's latest words are. Only an `answer` can be a yes. */
 const REPLY_KINDS = ["answer", "greeting", "question", "other"] as const;
+export type ConsultReplyKind = (typeof REPLY_KINDS)[number];
 
 const TITLE = "warm transfer consultation";
 
@@ -96,6 +97,11 @@ export type ConsultReading = {
   say?: string;
   /** The short question that asks again, for when the agent's question has to be repeated. */
   ask?: string;
+  /** What kind of reply the model called it, when it said. */
+  reply?: ConsultReplyKind;
+  /** The model's own decision, when this reading did not take it (a yes to a reply it did not
+   * call an answer). */
+  modelDecision?: ConsultDecision;
 };
 
 /** The request that reads the person's latest reply: the instruction, the consultation and the tool. */
@@ -130,9 +136,9 @@ export function readConsultDecision(response: AgentRunResponse): ConsultReading 
     // agreement. What is said next is the question again, never that the caller is put through.
     const kind = REPLY_KINDS.find((known) => known === call.input.reply);
     if (decision === "yes" && kind !== undefined && kind !== "answer") {
-      return { decision: "unclear", ...(ask ? { say: ask, ask } : {}) };
+      return { decision: "unclear", ...(ask ? { say: ask, ask } : {}), reply: kind, modelDecision: decision };
     }
-    return { decision, ...(say ? { say } : {}), ...(ask ? { ask } : {}) };
+    return { decision, ...(say ? { say } : {}), ...(ask ? { ask } : {}), ...(kind === undefined ? {} : { reply: kind }) };
   }
   return null;
 }
