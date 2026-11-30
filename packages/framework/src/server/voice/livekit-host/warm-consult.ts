@@ -83,12 +83,13 @@ export async function joinConsultRoom(
   }
 }
 
+/** After a stretch of speech with no words in it ended: how long past the wait for a turn's end
+ * (the endpointing min delay, which is what ends a turn here) it still counts as the start of
+ * what the person says next. */
+const WORDLESS_SPEECH_MARGIN_MS = 500;
+
 /** The consultation's agent: speaks only what it is told, and hands every turn of the person
  * on, never answering one itself. */
-/** After the person stopped speaking: how long past the longest wait for a turn's end a start of
- * speech still belongs to a turn to come. */
-const SPEECH_START_SLACK_MS = 1_000;
-
 class ConsultAgent extends voice.Agent {
   constructor(private readonly heard: (text: string) => void) {
     // Never reaches a model: no reply is ever generated in this session.
@@ -191,23 +192,38 @@ export async function startConsultLeg(options: ConsultLegOptions): Promise<Consu
     }
   };
   // When the person began the speech a turn completes: the transfer tells words begun over its
-  // question from an answer to it by this. A start no turn follows (a cough, line noise) is
-  // forgotten: past the longest wait for a turn's end, the next start is a new one, and a turn
-  // that only comes then names none. A pause inside what they say keeps the first start.
-  const forgetMs = Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000) + SPEECH_START_SLACK_MS;
-  const speech: { beganAt: number | null; endedAt: number | null } = { beganAt: null, endedAt: null };
-  const stale = (now: number) => speech.endedAt !== null && now - speech.endedAt > forgetMs;
+  // question from an answer to it by this. A stretch of speech no turn follows (a cough, line
+  // noise) must not pass for the start of the answer after it, and it is told by its words, not
+  // by time alone: speech recognition reported none for it. Once a turn of its own would have
+  // ended (this session ends one the endpointing min delay after the speech, plus a margin), it
+  // is forgotten. Speech with words in it is kept until its turn comes, however late the
+  // transcript is: forgetting that would take words begun over a line for an answer to it. A
+  // pause inside what they say keeps the first start.
+  const forgetMs = Number(env.VOICE_ENDPOINTING_MIN_MS ?? 300) + WORDLESS_SPEECH_MARGIN_MS;
+  const speech: { beganAt: number | null; endedAt: number | null; words: boolean } = {
+    beganAt: null,
+    endedAt: null,
+    words: false,
+  };
+  const wordless = (now: number) => !speech.words && speech.endedAt !== null && now - speech.endedAt > forgetMs;
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
     if (closed) return;
     const now = Date.now();
     if (event.newState === "speaking") {
-      if (speech.beganAt === null || stale(now)) speech.beganAt = now;
+      if (speech.beganAt === null || wordless(now)) {
+        speech.beganAt = now;
+        speech.words = false;
+      }
       speech.endedAt = null;
     } else if (speech.beganAt !== null && speech.endedAt === null) speech.endedAt = now;
   });
+  session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
+    if (!closed && speech.beganAt !== null && event.transcript.trim() !== "") speech.words = true;
+  });
   const heard = (text: string) => {
-    const beganAt = stale(Date.now()) ? null : speech.beganAt;
+    const beganAt = wordless(Date.now()) ? null : speech.beganAt;
     speech.beganAt = speech.endedAt = null;
+    speech.words = false;
     events.emit({ type: "turn", text, ...(beganAt === null ? {} : { beganAt }) });
   };
   try {
