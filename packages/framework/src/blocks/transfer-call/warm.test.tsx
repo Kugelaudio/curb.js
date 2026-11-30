@@ -106,6 +106,8 @@ function fakeHost(
     target,
     joined: () => target({ type: "joined" }),
     says: (text: string) => target({ type: "turn", text }),
+    /** The person begins to speak; their words follow with `says` once the turn is complete. */
+    speaks: () => target({ type: "speaking" }),
     callerLeaves: () => callerLeft.forEach((listener) => listener()),
     handOff: () => handedOff.forEach((listener) => listener()),
   };
@@ -153,7 +155,9 @@ function fakeTrace() {
 }
 
 const REQUEST: WarmRequest = { to: "+493012345678", brief: BRIEF, consultTimeoutSeconds: 30, announce: "One moment please." };
-const TIMING = { greetingMs: 5, connectMs: 200, lingerMs: 0, resultWaitMs: 20 };
+// `overlapMs: 0`: the person of these tests answers the instant a line has played; the tests of
+// replies begun over a line set the margin themselves.
+const TIMING = { greetingMs: 5, connectMs: 200, lingerMs: 0, resultWaitMs: 20, overlapMs: 0 };
 
 function start(
   call: ReturnType<typeof phoneCall>,
@@ -317,7 +321,7 @@ describe("warm transfer", () => {
   it("reads a reply heard in time once its own line has played, even past the consultation time", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }, { decision: "yes" }], {
+    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }, { decision: "no" }], {
       askMs: 2_000,
       sayMs: 9_000,
     });
@@ -327,14 +331,14 @@ describe("warm transfer", () => {
     // The brief plays until 9 s, so the time runs out at 19 s.
     await vi.advanceTimersByTimeAsync(9_500);
     fake.says("What?");
-    // Read as unclear at 11.5 s; the question asked again plays until 20.5 s.
+    // Read as unclear at 11.5 s; the question asked again plays until 20.5 s. Said over it, a
+    // reply could not be a yes, but it can be a no.
     await vi.advanceTimersByTimeAsync(8_500);
-    fake.says("Yes, put them through.");
+    fake.says("No, not now.");
     await vi.advanceTimersByTimeAsync(4_500);
-    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
     expect(lines.some((line) => line.includes("ran out while a reply waited for the agent's line"))).toBe(true);
-    fake.handOff();
-    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
 
   it("counts the consultation time from the end of the brief", async () => {
@@ -420,17 +424,16 @@ describe("warm transfer", () => {
   it("says how long a reply waited for the agent's line and how long its reading took", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "yes" }], { askMs: 2_000, sayMs: 3_000 });
+    const fake = fakeHost([{ decision: "no" }], { askMs: 2_000, sayMs: 3_000 });
     const { outcome, events } = start(call, fake, REQUEST, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(1_000);
     // Said over the brief, which plays until 3 s; read from then until 5 s.
-    fake.says("Yes, go ahead.");
+    fake.says("No, not now.");
     await vi.advanceTimersByTimeAsync(4_000);
-    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "yes", waitedMs: 2_000, readMs: 2_000 });
-    fake.handOff();
-    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "no", waitedMs: 2_000, readMs: 2_000 });
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
 
   it("gives a reading one grace past the consultation time, and no more", async () => {
@@ -471,6 +474,95 @@ describe("warm transfer", () => {
     expect(fake.log).not.toContain("say Sorry, can you take the call now?");
     expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "unclear" }]);
     expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "no_answer", reason: "consult_timeout", durationMs: 12_000 });
+  });
+
+  it("never takes words the person began before its question had played for a yes", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    // Read after the whole brief, a bare "Ja." looks like a yes.
+    const fake = fakeHost([{ decision: "yes", say: "Ich stelle Sie jetzt durch." }, { decision: "yes" }], { sayMs: 10_000 });
+    const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 60 }, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    // The brief plays for 10 s. The person starts their "Ja, hallo?" 1.3 s before its end,
+    // without having heard the question, and their turn is complete 2 s after it.
+    await vi.advanceTimersByTimeAsync(8_700);
+    fake.speaks();
+    await vi.advanceTimersByTimeAsync(3_300);
+    fake.says("Ja.");
+    await vi.advanceTimersByTimeAsync(100);
+    // Nobody is put through, the model's "putting you through" is not said, the question is asked again.
+    expect(call.decisions()).toEqual([]);
+    expect(fake.log).not.toContain("say Ich stelle Sie jetzt durch.");
+    expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2);
+    expect(fake.requests[0]!.stateSnapshot).toEqual([`you: ${BRIEF}`, "person (began while you were still speaking): Ja."]);
+    expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "unclear", attempt: 1 }]);
+    expect(events.filter((event) => event.kind === "turn" && event.speaker === "target")).toMatchObject([{ text: "Ja.", overlapped: true }]);
+    expect(lines.some((line) => line.includes("began before the agent's line had played"))).toBe(true);
+    // The question plays again until about 22 s; a yes begun after it counts.
+    await vi.advanceTimersByTimeAsync(11_000);
+    fake.speaks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("Ja, stellen Sie durch.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    expect(fake.requests[1]!.stateSnapshot).toEqual([
+      `you: ${BRIEF}`,
+      "person (began while you were still speaking): Ja.",
+      `you: ${BRIEF}`,
+      "person: Ja, stellen Sie durch.",
+    ]);
+    fake.handOff();
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("takes a yes begun once its question had played, and none begun in the moment after", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes" }], { sayMs: 1_000 });
+    const { outcome } = start(call, fake, REQUEST, { greetingMs: 0, overlapMs: 300 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    // The brief plays until 1 s; they begin half a second after it.
+    await vi.advanceTimersByTimeAsync(1_500);
+    fake.speaks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("Ja, gerne.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
+    fake.handOff();
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+
+    // Begun 100 ms after the line ended: the line's end had not crossed the phone line yet.
+    const second = phoneCall();
+    const quick = fakeHost([{ decision: "yes" }], { sayMs: 1_000 });
+    start(second, quick, REQUEST, { greetingMs: 0, overlapMs: 300 });
+    await vi.advanceTimersByTimeAsync(0);
+    quick.joined();
+    await vi.advanceTimersByTimeAsync(1_100);
+    quick.speaks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    quick.says("Ja.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(second.decisions()).toEqual([]);
+    quick.callerLeaves();
+    await vi.advanceTimersByTimeAsync(100);
+  });
+
+  it("takes a no the person began over its question", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "no" }], { sayMs: 5_000 });
+    const { outcome } = start(call, fake, REQUEST, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(3_000);
+    fake.speaks();
+    await vi.advanceTimersByTimeAsync(3_000);
+    fake.says("Nein, keine Zeit.");
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
   });
 
   it("takes the host's own dial result while it rings, without a decision", async () => {
