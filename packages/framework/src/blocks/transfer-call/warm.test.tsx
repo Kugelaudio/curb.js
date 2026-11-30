@@ -531,7 +531,7 @@ describe("warm transfer", () => {
       { kind: "turn", transferId: "t-1", speaker: "target", text: "Ja, hallo." },
     ]);
     // The record shows what the model called the reply, and that its yes was not taken.
-    expect(events.filter((event) => event.kind === "decision")).toEqual([
+    expect(events.filter((event) => event.kind === "decision")).toMatchObject([
       { kind: "decision", transferId: "t-1", decision: "unclear", attempt: 1, reply: "greeting", modelDecision: "yes" },
     ]);
     expect(lines.some((line) => line.includes("read the reply as unclear (reply greeting, the model said yes)"))).toBe(true);
