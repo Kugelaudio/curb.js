@@ -186,6 +186,11 @@ export async function startConsultLeg(options: ConsultLegOptions): Promise<Consu
       if (result.status === "rejected") options.log(`closing the consultation left something behind: ${errorText(result.reason)}`);
     }
   };
+  // When the person begins to speak: the transfer tells words begun over its question from an
+  // answer to it by this.
+  session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
+    if (!closed && event.newState === "speaking") events.emit({ type: "speaking" });
+  });
   try {
     await room.startSession({
       session,

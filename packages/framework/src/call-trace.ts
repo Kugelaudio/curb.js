@@ -35,7 +35,7 @@ export type TransferTrace = {
 export type ConsultTraceEvent =
   | { kind: "started"; transferId: string }
   | { kind: "answered"; transferId: string; durationMs: number }
-  | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string }
+  | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string; overlapped?: true }
   | { kind: "decision"; transferId: string; decision: string; attempt: 1 | 2 }
   | { kind: "ended"; transferId: string; decision: string; reason: string; durationMs?: number };
 

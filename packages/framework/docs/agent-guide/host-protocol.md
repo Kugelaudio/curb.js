@@ -161,7 +161,7 @@ record writes none of them.
 | `curb.transfer` | a transfer request got its outcome | `{outcome: "answered" \| "declined" \| "no_answer" \| "busy" \| "failed" \| "refused", to?, warm?}`; `durationMs` is the time since the request, `to` the number the request named, as written, `warm: true` for a [warm transfer](#warm-transfer-on-your-own-host), the only kind that can end `declined` |
 | `curb.transfer_consult_started` | a warm transfer's target is being dialed into its consultation room | `{transferId}` |
 | `curb.transfer_consult_answered` | the target joined the consultation room | `{transferId}`; `durationMs` is how long it rang |
-| `curb.transfer_consult_turn` | one line of the consultation | `{transferId, speaker: "agent" \| "target", text}`; the target's lines are never caller turns |
+| `curb.transfer_consult_turn` | one line of the consultation | `{transferId, speaker: "agent" \| "target", text}`; the target's lines are never caller turns. `overlapped: true` on a target line they began before the agent's line had played to its end: it is never taken as a yes |
 | `curb.transfer_consult_decision` | the model read one reply of the target | `{transferId, decision: "yes" \| "no" \| "unclear" \| "voicemail", attempt: 1 \| 2}` |
 | `curb.transfer_consult_ended` | the consultation is over | `{transferId, decision: "connect" \| "decline" \| "no_answer" \| "failed", reason}`; `reason` is `confirmed`, `declined`, `unclear_twice`, `voicemail`, `consult_timeout`, `target_left`, `dial_no_answer`, `dial_busy`, `dial_failed`, `join_failed`, `error` or `caller_left`; `durationMs` is how long it ran since the target answered, absent when nobody did |
 | `curb.transfer_handed_off` | the transfer target is on the line and the agent stays quiet | `{}` |
