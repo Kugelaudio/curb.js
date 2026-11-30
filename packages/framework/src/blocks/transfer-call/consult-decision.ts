@@ -32,6 +32,7 @@ const INSTRUCTION = [
   "- no: thank them and say goodbye.",
   "- unclear: answer their question if they asked one, then ask again whether they can take the call now.",
   "- voicemail: leave it empty.",
+  "ask: one short question that asks the person again whether they can take the call now, in the language they speak. Always give it: it is said when your question has to be repeated.",
 ].join("\n");
 
 const DECISION_TOOL: ToolDefinition = {
@@ -51,8 +52,12 @@ const DECISION_TOOL: ToolDefinition = {
         type: "string",
         description: "The one sentence you say to the person next; empty for voicemail.",
       },
+      ask: {
+        type: "string",
+        description: "One short question asking again whether they can take the call now, in their language.",
+      },
     },
-    required: ["decision", "say"],
+    required: ["decision", "say", "ask"],
     additionalProperties: false,
   },
 };
@@ -66,7 +71,12 @@ export type ConsultTurn = {
 };
 
 /** What the model decided about the latest reply, and the line it says next, when it wrote one. */
-export type ConsultReading = { decision: ConsultDecision; say?: string };
+export type ConsultReading = {
+  decision: ConsultDecision;
+  say?: string;
+  /** The short question that asks again, for when the agent's question has to be repeated. */
+  ask?: string;
+};
 
 /** The request that reads the person's latest reply: the instruction, the consultation and the tool. */
 export function consultDecisionRequest(turns: readonly ConsultTurn[]): AgentRunRequest {
@@ -95,7 +105,8 @@ export function readConsultDecision(response: AgentRunResponse): ConsultReading 
     const decision = DECISIONS.find((known) => known === call.input.decision);
     if (decision === undefined) continue;
     const say = typeof call.input.say === "string" ? call.input.say.trim() : "";
-    return say ? { decision, say } : { decision };
+    const ask = typeof call.input.ask === "string" ? call.input.ask.trim() : "";
+    return { decision, ...(say ? { say } : {}), ...(ask ? { ask } : {}) };
   }
   return null;
 }

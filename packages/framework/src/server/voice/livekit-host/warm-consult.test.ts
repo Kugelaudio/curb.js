@@ -148,13 +148,93 @@ describe("startConsultLeg", () => {
     expect(events).toEqual([{ type: "joined" }, { type: "turn", text: "Yes, put them through." }, { type: "left" }]);
   });
 
-  it("says when the person begins to speak, and nothing when they stop", async () => {
-    const { fake, voiceSession, events, listen } = await leg();
-    listen();
-    fake.join("sip_consult-1");
-    voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, { oldState: "listening", newState: "speaking" });
-    voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, { oldState: "speaking", newState: "listening" });
-    expect(events).toEqual([{ type: "joined" }, { type: "speaking" }]);
+  describe("when the person began to speak", () => {
+    const state = (newState: "speaking" | "listening") => ({ oldState: newState === "speaking" ? "listening" : "speaking", newState });
+    const turn = async (consult: Awaited<ReturnType<typeof leg>>, text: string) => {
+      await consult.fake.agent().onUserTurnCompleted(new llm.ChatContext(), userTurn(text)).catch(() => {});
+    };
+    const at = (iso: string) => vi.setSystemTime(new Date(iso));
+
+    it("comes with the turn those words complete", async () => {
+      vi.useFakeTimers();
+      try {
+        const consult = await leg();
+        consult.listen();
+        consult.fake.join("sip_consult-1");
+        at("2026-01-01T10:00:00.000Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:00.400Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("listening"));
+        at("2026-01-01T10:00:01.200Z");
+        await turn(consult, "Ja, hallo?");
+        expect(consult.events).toEqual([
+          { type: "joined" },
+          { type: "turn", text: "Ja, hallo?", beganAt: Date.parse("2026-01-01T10:00:00.000Z") },
+        ]);
+        // The next turn starts anew: with no start heard, it names none.
+        await turn(consult, "Yes.");
+        expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Yes." });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is forgotten when no turn followed it: a cough during a line is not the start of the answer after it", async () => {
+      vi.useFakeTimers();
+      try {
+        const consult = await leg();
+        consult.listen();
+        consult.fake.join("sip_consult-1");
+        // A cough while the agent speaks: speech starts and stops, and no turn comes of it.
+        at("2026-01-01T10:00:03.000Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:03.300Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("listening"));
+        // The answer, ten seconds later.
+        at("2026-01-01T10:00:13.000Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:13.600Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("listening"));
+        at("2026-01-01T10:00:14.000Z");
+        await turn(consult, "Yes, put them through.");
+        expect(consult.events.at(-1)).toEqual({
+          type: "turn",
+          text: "Yes, put them through.",
+          beganAt: Date.parse("2026-01-01T10:00:13.000Z"),
+        });
+
+        // The same cough, and an answer whose start was not heard at all: no start is named.
+        at("2026-01-01T10:00:20.000Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:20.300Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("listening"));
+        at("2026-01-01T10:00:30.000Z");
+        await turn(consult, "Yes.");
+        expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Yes." });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is the first start when they pause inside what they say", async () => {
+      vi.useFakeTimers();
+      try {
+        const consult = await leg();
+        consult.listen();
+        consult.fake.join("sip_consult-1");
+        at("2026-01-01T10:00:00.000Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:00.300Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("listening"));
+        at("2026-01-01T10:00:00.800Z");
+        consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state("speaking"));
+        at("2026-01-01T10:00:01.500Z");
+        await turn(consult, "Ja ... hallo?");
+        expect(consult.events.at(-1)).toMatchObject({ beganAt: Date.parse("2026-01-01T10:00:00.000Z") });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("takes a person already in the room, and never an agent, as the person", async () => {
