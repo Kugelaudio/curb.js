@@ -29,6 +29,7 @@ export type ConsultEndReason =
   | "confirmed"
   | "declined"
   | "unclear_twice"
+  | "spoken_over"
   | "voicemail"
   | "consult_timeout"
   | "target_left"
@@ -63,6 +64,8 @@ export type WarmEvent =
   | { type: "decision"; decision: ConsultDecision }
   /** The model did not read a reply in time. Its own delay, never the person's answer. */
   | { type: "reading_timeout" }
+  /** The person's yes began before the agent's question had played: no answer to it. */
+  | { type: "overlapped_yes" }
   /** The consultation time ran out. `replyPending`: a reply of the person heard before it ran out
    * is not decided yet (the model is reading it, or it waits for the agent's line to finish). The
    * same event again ends the grace that pending reply got. */
@@ -82,8 +85,8 @@ export type WarmState =
   | { phase: "dialing" }
   /** `unclear`: how many replies so far were unclear. `overtime`: the consultation time ran out
    * while a reply was being read; that reading is the last. `slow`: the model was too slow to
-   * read a reply once already. */
-  | { phase: "consulting"; unclear: number; overtime?: true; slow?: true }
+   * read a reply once already. `early`: a yes begun over the question was asked for again once. */
+  | { phase: "consulting"; unclear: number; overtime?: true; slow?: true; early?: true }
   | { phase: "connecting" }
   | { phase: "handed_off" }
   | {
@@ -250,6 +253,12 @@ export function step(state: WarmState, event: WarmEvent): WarmStep {
           if (state.overtime) return end("no_answer", "no_answer", "consult_timeout");
           if (state.slow) return end("failed", "failed", "error");
           return { state: { ...state, slow: true }, effects: [{ type: "ask_again" }] };
+        case "overlapped_yes":
+          // Asked again once, never counted as unclear: a second one is an answer the agent could
+          // not take, and must not end as the person declining.
+          if (state.overtime) return end("no_answer", "no_answer", "consult_timeout");
+          if (state.early) return end("failed", "failed", "spoken_over");
+          return { state: { ...state, early: true }, effects: [{ type: "ask_again" }] };
         case "consult_timeout":
           if (event.replyPending && !state.overtime)
             return { state: { ...state, overtime: true }, effects: [{ type: "grace" }] };
