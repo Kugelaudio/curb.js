@@ -83,12 +83,17 @@ function fakeHost(
       const askMs = typeof options.askMs === "function" ? options.askMs(requests.length) : options.askMs;
       if (askMs) {
         await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, askMs);
-          signal?.addEventListener("abort", () => {
+          // Aborted while the model still reads: a request that already answered is not.
+          const onAbort = () => {
             clearTimeout(timer);
             log.push("reading aborted");
             reject(new Error("aborted"));
-          });
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, askMs);
+          signal?.addEventListener("abort", onAbort);
         });
       }
       const next = readings.shift() ?? { decision: "unclear" };
@@ -382,11 +387,40 @@ describe("warm transfer", () => {
     expect(lines.some((line) => line.includes("the brief had not finished after 30000 ms"))).toBe(true);
   });
 
+  it("asks the model a second time when a reading takes long, and takes the answer that comes first", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    // The provider holds the first request; it answers the second in half a second.
+    const fake = fakeHost([{ decision: "no", say: "Thank you, goodbye." }], {
+      askMs: (request) => (request === 1 ? 600_000 : 500),
+    });
+    const { outcome, events, lines } = start(call, fake, REQUEST, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.says("No, not now.");
+    await vi.advanceTimersByTimeAsync(2_990);
+    expect(fake.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fake.requests).toHaveLength(2);
+    expect(fake.requests[1]).toEqual(fake.requests[0]);
+    await vi.advanceTimersByTimeAsync(500);
+    // Read 3.5 s after the reply, long before the 10 s a reading may take: the person is not
+    // asked again, and the request nobody waits for is cancelled.
+    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "no", attempt: 1, readMs: 3_500 });
+    expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(1);
+    expect(fake.log.filter((line) => line === "reading aborted")).toHaveLength(1);
+    expect(lines.some((line) => line.includes("asking the model a second time"))).toBe(true);
+    expect(lines.some((line) => line.includes("in 3500 ms (the second request answered)"))).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+  });
+
   it("asks again when the model takes too long over a reply, and does not count it as unclear", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    // The first reading never comes back; the second is immediate.
-    const fake = fakeHost([{ decision: "yes" }], { askMs: (request) => (request === 1 ? 600_000 : 0) });
+    // Neither request of the first reading comes back; the next reading is immediate.
+    const fake = fakeHost([{ decision: "yes" }], { askMs: (request) => (request <= 2 ? 600_000 : 0) });
     const { outcome, events, lines } = start(call, fake, REQUEST, { greetingMs: 0, readingMs: 10_000 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
