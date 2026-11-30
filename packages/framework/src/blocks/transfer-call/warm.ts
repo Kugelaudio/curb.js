@@ -532,14 +532,24 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         log(`[curb] warm transfer ${id}: the person's reply began before the agent's line had played, so it is no yes; asking again`);
       live.reading = again === null ? reading : again ? { decision: "unclear", say: again } : { decision: "unclear" };
       const decision = early ? "unclear" : (reading?.decision ?? "unclear");
+      // What the model called the reply and what it decided, for the record and the log:
+      // `decision` is what the transfer takes, which is not always what the model said.
+      const modelDecision = early ? "yes" : reading?.modelDecision;
+      const readMs = Date.now() - asking.at;
+      log(
+        `[curb] warm transfer ${id}: read the reply as ${decision} (reply ${reading?.reply ?? "not named"}` +
+          `${modelDecision ? `, the model said ${modelDecision}` : ""}) in ${readMs} ms`,
+      );
       if (state.phase !== "consulting") return;
       trace?.consult({
         kind: "decision",
         transferId: id,
         decision,
         attempt: decisionAttempt(state),
-        readMs: Date.now() - asking.at,
+        readMs,
         waitedMs: asking.waitedMs,
+        ...(reading?.reply ? { reply: reading.reply } : {}),
+        ...(modelDecision ? { modelDecision } : {}),
       });
       apply(early ? { type: "overlapped_yes" } : { type: "decision", decision });
     };
