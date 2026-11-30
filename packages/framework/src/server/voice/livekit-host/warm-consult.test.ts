@@ -54,7 +54,11 @@ function fakeRoom() {
 
 function fakeSession(log: string[]) {
   let finishPlayout: () => void = () => {};
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
   const session = {
+    on: (event: string, listener: (event: unknown) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+    },
     say: vi.fn((text: string) => {
       log.push(`say ${text}`);
       const playout = new Promise<void>((resolve) => (finishPlayout = resolve));
@@ -68,7 +72,12 @@ function fakeSession(log: string[]) {
     }),
     close: async () => void log.push("session closed"),
   };
-  return { session: session as unknown as voice.AgentSession, played: () => finishPlayout() };
+  return {
+    session: session as unknown as voice.AgentSession,
+    played: () => finishPlayout(),
+    /** The session reports one of its events. */
+    emit: (event: string, payload: unknown) => (listeners.get(event) ?? []).forEach((listener) => listener(payload)),
+  };
 }
 
 const providers = (log: string[]) =>
@@ -137,6 +146,15 @@ describe("startConsultLeg", () => {
     listen();
     fake.leave("sip_consult-1");
     expect(events).toEqual([{ type: "joined" }, { type: "turn", text: "Yes, put them through." }, { type: "left" }]);
+  });
+
+  it("says when the person begins to speak, and nothing when they stop", async () => {
+    const { fake, voiceSession, events, listen } = await leg();
+    listen();
+    fake.join("sip_consult-1");
+    voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, { oldState: "listening", newState: "speaking" });
+    voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, { oldState: "speaking", newState: "listening" });
+    expect(events).toEqual([{ type: "joined" }, { type: "speaking" }]);
   });
 
   it("takes a person already in the room, and never an agent, as the person", async () => {

@@ -24,6 +24,7 @@ const INSTRUCTION = [
   "- no: they cannot or will not take it now.",
   "- voicemail: a mailbox, an answering machine or a recorded announcement answered, not a person.",
   "- unclear: anything else, such as a greeting, a question or a reply you cannot place.",
+  'A reply marked "began while you were still speaking" was started before the person had heard all you said. It is never a yes: read it as unclear and ask your question again, unless it is a clear no or a mailbox.',
   "say: the one short sentence you say to the person next, in the language they speak.",
   "- yes: that you are putting the caller through now.",
   "- no: thank them and say goodbye.",
@@ -55,7 +56,12 @@ const DECISION_TOOL: ToolDefinition = {
 };
 
 /** One line of the consultation: the agent's, or the person's at the transfer number. */
-export type ConsultTurn = { speaker: "agent" | "target"; text: string };
+export type ConsultTurn = {
+  speaker: "agent" | "target";
+  text: string;
+  /** The person began these words before the agent's line had played to its end. */
+  overlapped?: boolean;
+};
 
 /** What the model decided about the latest reply, and the line it says next, when it wrote one. */
 export type ConsultReading = { decision: ConsultDecision; say?: string };
@@ -65,7 +71,10 @@ export function consultDecisionRequest(turns: readonly ConsultTurn[]): AgentRunR
   return {
     systemPrompt: INSTRUCTION,
     skillTitle: TITLE,
-    stateSnapshot: turns.map((turn) => `${turn.speaker === "agent" ? "you" : "person"}: ${turn.text}`),
+    stateSnapshot: turns.map((turn) => {
+      if (turn.speaker === "agent") return `you: ${turn.text}`;
+      return `person${turn.overlapped ? " (began while you were still speaking)" : ""}: ${turn.text}`;
+    }),
     tools: [DECISION_TOOL],
     messages: [],
   };
