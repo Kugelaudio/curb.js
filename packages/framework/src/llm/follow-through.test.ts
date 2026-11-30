@@ -159,6 +159,16 @@ describe("inventedNumber: a check call fills no long number the conversation nev
     expect(inventedNumber({ phone: "12345678" }, ["call me about 12345678 at 9, my order number"])).toBe("12345678");
   });
 
+  it("leaves only real calendar days alone as dates", () => {
+    const heard = ["tomorrow at ten"];
+    for (const date of ["2026-11-25", "2028-02-29", "0000-02-29", "25.11.2026", "25/11/2026", "11/25/2026", "01/02/26"]) {
+      expect(inventedNumber({ day: date }, heard)).toBeUndefined();
+    }
+    for (const id of ["1234-56-78", "2026-13-01", "2026-02-30", "2027-02-29", "0100-02-29", "11.25.2026", "32/11/2026", "13/13/2026"]) {
+      expect(inventedNumber({ reference: id }, heard)).toBe(id);
+    }
+  });
+
   it("leaves dates, times and short numbers alone", () => {
     expect(inventedNumber({ day: "2026-11-25", at: "2026-11-25T10:00:00Z", de: "25.11.2026" }, ["tomorrow at ten"])).toBeUndefined();
   });

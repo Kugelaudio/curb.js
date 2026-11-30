@@ -2,3 +2,5 @@ node_modules/
 dist/
 .astro/
 .impeccable/
+# Clash Grotesk is downloaded by scripts/fetch-fonts.mjs: its licence keeps it out of a repository.
+public/fonts/

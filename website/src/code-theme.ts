@@ -68,14 +68,3 @@ export const codeClasses: ShikiTransformer = {
     this.addClassToHast(node, name)
   },
 }
-
-/** Tags lines of a code block with the branch they belong to, for the landing page's story. */
-export function branchedLines(branches: (number | null)[]): ShikiTransformer {
-  return {
-    name: 'curb-branched-lines',
-    line(node, line) {
-      const branch = branches[line - 1]
-      if (branch) node.properties['data-branch'] = String(branch)
-    },
-  }
-}

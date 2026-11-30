@@ -1,4 +1,4 @@
-/** Tabs, copy buttons and motion. Without JavaScript every panel stays visible and every command stays selectable. */
+/** Copy buttons, the theme switch, dialogs and motion. Without JavaScript the page reads the same and nothing is hidden. */
 
 const moves = window.matchMedia('(prefers-reduced-motion: no-preference)').matches
 
@@ -23,36 +23,6 @@ function flash(button: HTMLButtonElement, message: string, label: string): void 
   window.setTimeout(() => (button.textContent = label), 1600)
 }
 
-function enhanceTabs(root: HTMLElement): void {
-  const list = root.querySelector<HTMLElement>('[role="tablist"]')
-  if (!list) return
-  const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-  const panels = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')]
-
-  const select = (tab: HTMLButtonElement, focus = false): void => {
-    for (const other of tabs) {
-      const active = other === tab
-      other.setAttribute('aria-selected', String(active))
-      other.tabIndex = active ? 0 : -1
-    }
-    for (const panel of panels) panel.hidden = panel.id !== tab.getAttribute('aria-controls')
-    if (focus) tab.focus()
-  }
-
-  list.hidden = false
-  root.dataset.enhanced = 'true'
-  select(tabs[0]!)
-  tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => select(tab))
-    tab.addEventListener('keydown', (event) => {
-      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
-      if (step === 0) return
-      event.preventDefault()
-      select(tabs[(index + step + tabs.length) % tabs.length]!, true)
-    })
-  })
-}
-
 for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
   copyButton(button, () => button.dataset.copy ?? '')
 }
@@ -70,117 +40,9 @@ for (const pre of document.querySelectorAll<HTMLElement>('.prose pre')) {
   copyButton(button, () => pre.querySelector('code')?.textContent ?? '')
 }
 
-document.querySelectorAll<HTMLElement>('[data-tabs]').forEach(enhanceTabs)
-
-/**
- * Plays a call on a loop while it is in view: the caller speaks, the variable changes, the lines that no
- * longer render are struck out and leave, and the new ones arrive. Choosing a step stops the loop.
- */
-function enhanceStory(root: HTMLElement): void {
-  const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-step-to]')]
-  const lines = [...root.querySelectorAll<HTMLElement>('.live-line')]
-  const pause = root.querySelector<HTMLButtonElement>('[data-story-pause]')!
-  const values = root.querySelector<HTMLElement>('[data-story-values]')!
-  const valueSteps = JSON.parse(values.dataset.storyValues ?? '[]') as [string, string][][]
-  const beats = moves ? { call: 900, swap: 1800, next: 4600, rest: 2200 } : { call: 0, swap: 0, next: 0, rest: 0 }
-  let timers: number[] = []
-  let playing = false
-  let visible = false
-
-  const later = (wait: number, run: () => void): void => {
-    if (wait === 0) run()
-    else timers.push(window.setTimeout(run, wait))
-  }
-  const stop = (): void => {
-    timers.forEach((timer) => window.clearTimeout(timer))
-    timers = []
-    for (const line of lines) line.classList.remove('is-new', 'is-leaving')
-  }
-  const mark = (step: number): void => {
-    root.dataset.step = String(step)
-    buttons.forEach((button, index) => {
-      if (index === step - 1) button.setAttribute('aria-current', 'step')
-      else button.removeAttribute('aria-current')
-    })
-  }
-  const setValues = (step: number): void => {
-    for (const [name, value] of valueSteps[Math.max(step - 1, 0)] ?? []) {
-      const shown = values.querySelector<HTMLElement>(`[data-value="${name}"]`)!
-      shown.classList.toggle('is-changed', shown.textContent !== value)
-      shown.textContent = value
-    }
-  }
-  const swap = (step: number): void => {
-    for (const line of lines) {
-      line.classList.remove('is-leaving')
-      const on = line.dataset.on === String(step)
-      line.classList.toggle('is-new', on && !line.classList.contains('is-on'))
-      line.classList.toggle('is-on', on)
-    }
-    root.dataset.lit = String(step)
-  }
-  const play = (step: number, loop: boolean): void => {
-    stop()
-    delete root.dataset.clock
-    void root.offsetWidth
-    root.dataset.clock = String(loop)
-    mark(step)
-    later(beats.call, () => {
-      setValues(step)
-      for (const line of lines) if (line.classList.contains('is-on')) line.classList.add('is-leaving')
-    })
-    later(beats.swap, () => swap(step))
-    if (!loop) return
-    if (step < buttons.length) later(beats.next, () => play(step + 1, true))
-    else later(beats.next + beats.rest, restart)
-  }
-  const restart = (): void => {
-    stop()
-    swap(0)
-    setValues(0)
-    later(600, () => play(1, true))
-  }
-  const run = (): void => {
-    stop()
-    delete root.dataset.clock
-    if (playing && visible) restart()
-  }
-
-  for (const [index, button] of buttons.entries()) {
-    button.disabled = false
-    button.addEventListener('click', () => {
-      playing = false
-      pause.textContent = 'Play'
-      play(index + 1, false)
-    })
-  }
-  if (!moves) return
-  pause.hidden = false
-  pause.addEventListener('click', () => {
-    playing = !playing
-    pause.textContent = playing ? 'Pause' : 'Play'
-    run()
-  })
-  playing = true
-  new IntersectionObserver(
-    ([entry]) => {
-      if (entry!.isIntersecting === visible) return
-      visible = entry!.isIntersecting
-      run()
-    },
-    { threshold: 0.2 },
-  ).observe(root)
-}
-
-document.querySelectorAll<HTMLElement>('[data-story]').forEach(enhanceStory)
-
 if (moves) {
   for (const diagram of document.querySelectorAll('.diagram')) {
     inView(diagram, (visible) => diagram.classList.toggle('is-live', visible))
-  }
-  for (const playback of document.querySelectorAll<HTMLElement>('[data-playback]')) {
-    playback.querySelectorAll<HTMLElement>('.line').forEach((line, index) => line.style.setProperty('--line', String(index)))
-    inView(playback, (visible) => playback.classList.toggle('is-playing', visible))
   }
 }
 
@@ -202,4 +64,94 @@ if (tocLinks.size > 0) {
     const heading = document.getElementById(id)
     if (heading) reading.observe(heading)
   }
+}
+
+/** Light or dark: the system decides until the reader picks one, and the pick is kept from page to page. */
+const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]')
+if (toggle) {
+  const system = window.matchMedia('(prefers-color-scheme: dark)')
+  const current = (): 'light' | 'dark' => {
+    const mode = document.documentElement.dataset.mode
+    return mode === 'light' || mode === 'dark' ? mode : system.matches ? 'dark' : 'light'
+  }
+  const label = (): void => toggle.setAttribute('aria-label', current() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme')
+  toggle.hidden = false
+  label()
+  system.addEventListener('change', label)
+  toggle.addEventListener('click', () => {
+    const next = current() === 'dark' ? 'light' : 'dark'
+    document.documentElement.dataset.mode = next
+    try {
+      window.localStorage.setItem('curb-theme', next)
+    } catch {
+      // Storage is off: the choice holds until the page changes.
+    }
+    label()
+  })
+}
+
+/**
+ * The hero's scene: one call, played once while it is in view. Each line stays once it has appeared,
+ * and so do the knowledge and tools a moment used. Leaving the view pauses it; it never starts over.
+ */
+function enhanceScene(root: HTMLElement): void {
+  if (!moves) return
+  const exchanges = [...root.querySelectorAll<HTMLElement>('[data-exchange]')]
+  const pills = [...root.querySelectorAll<HTMLElement>('[data-key]')]
+  const link = root.querySelector<HTMLElement>('.scene-link')
+  const uses = exchanges.map((exchange) => (exchange.dataset.uses ?? '').split(' ').filter(Boolean))
+  /** How long each phase stays: the caller's line, the dot on its way, the knowledge and tools, the answer. */
+  const waits = [900, 800, 700, 1500]
+  const last = waits.length - 1
+  let call = 0
+  let phase = -1
+  let timer = 0
+  let visible = false
+
+  const render = (): void => {
+    exchanges.forEach((exchange, index) => {
+      exchange.querySelector('.call-caller')?.classList.toggle('is-on', index < call || (index === call && phase >= 0))
+      exchange.querySelector('.call-agent')?.classList.toggle('is-on', index < call || (index === call && phase >= last))
+    })
+    const lit = new Set(uses.slice(0, phase >= 2 ? call + 1 : call).flat())
+    for (const pill of pills) pill.classList.toggle('is-on', lit.has(pill.dataset.key ?? ''))
+    link?.classList.toggle('is-run', phase === 1)
+  }
+  const tick = (): void => {
+    if (!visible) return
+    if (phase >= last) {
+      if (call >= exchanges.length - 1) return
+      call += 1
+      phase = -1
+    }
+    phase += 1
+    render()
+    timer = window.setTimeout(tick, waits[phase])
+  }
+
+  render()
+  root.dataset.live = ''
+  inView(root, (inside) => {
+    visible = inside
+    window.clearTimeout(timer)
+    if (inside) timer = window.setTimeout(tick, 500)
+  })
+}
+
+document.querySelectorAll<HTMLElement>('[data-scene]').forEach(enhanceScene)
+
+/** "Ask for access" opens a dialog with the address to write to. Without JavaScript the button is a mail link. */
+const access = document.querySelector<HTMLDialogElement>('[data-access]')
+if (access) {
+  for (const opener of document.querySelectorAll<HTMLAnchorElement>('[data-access-open]')) {
+    opener.addEventListener('click', (event) => {
+      event.preventDefault()
+      access.showModal()
+    })
+  }
+  access.querySelector('[data-access-close]')?.addEventListener('click', () => access.close())
+  // A click on the backdrop lands on the dialog itself.
+  access.addEventListener('click', (event) => {
+    if (event.target === access) access.close()
+  })
 }

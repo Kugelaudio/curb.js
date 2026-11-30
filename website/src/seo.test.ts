@@ -6,7 +6,6 @@ import {
   OG_IMAGE_PATH,
   SITE_DESCRIPTION,
   SITE_HEADLINE,
-  SITE_LEDE_HTML,
   SITE_TITLE,
   docsStructuredData,
   docsTitle,
@@ -77,11 +76,6 @@ describe('tagline', () => {
   it('is the title and the alt text of the share image', () => {
     expect(SITE_TITLE.toLowerCase()).toContain(tagline)
     expect(OG_IMAGE_ALT.toLowerCase()).toContain(tagline)
-  })
-
-  it('bolds phrases of the description without changing its words', () => {
-    expect(SITE_LEDE_HTML.match(/<strong>/g)).toHaveLength(5)
-    expect(SITE_LEDE_HTML.replace(/<\/?strong>/g, '')).toBe(SITE_DESCRIPTION)
   })
 
   it('points the share image at a file the site serves', () => {

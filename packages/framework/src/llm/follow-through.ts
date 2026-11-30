@@ -123,8 +123,36 @@ const OPTIONAL_TRUNK_ZERO = /^(\+\d{1,3})[ \u00a0./-]?\(0\)/;
  * dash, slash or dot between groups. Words between numbers keep them apart.
  */
 const WRITTEN_NUMBER = /\+?(?:\(\d+\)|\d)(?:[ \u00a0./-]?(?:\(\d+\)|\d))*/g;
-/** A date is not a number someone gives: the check may write tomorrow's. */
-const DATE = /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{2,4})$/;
+const ISO_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})$/;
+const DOTTED_DATE = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/;
+const SLASHED_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/;
+
+/** Whether `day` exists in `month` of `year` (a two-digit year is read as 20yy). */
+function calendarDay(year: string, month: string, day: string): boolean {
+  const y = Number(year.length === 2 ? `20${year}` : year);
+  const m = Number(month);
+  const d = Number(day);
+  if (m < 1 || m > 12 || d < 1) return false;
+  // Date.UTC reads years 0-99 as 1900-1999; set the written year itself.
+  const lastDay = new Date(Date.UTC(2000, 0, 1));
+  lastDay.setUTCFullYear(y, m, 0);
+  return d <= lastDay.getUTCDate();
+}
+
+/**
+ * A date is not a number someone gives: the check may write tomorrow's. Only a day the calendar
+ * has counts: `2026-11-25` (year-month-day), `25.11.2026` (day.month.year) and `25/11/2026` or
+ * `11/25/2026` (a slash date is a date in either order, as callers write both); `1234-56-78`
+ * is an identifier like any other.
+ */
+function isDate(written: string): boolean {
+  const iso = ISO_DATE.exec(written);
+  if (iso) return calendarDay(iso[1], iso[2], iso[3]);
+  const dotted = DOTTED_DATE.exec(written);
+  if (dotted) return calendarDay(dotted[3], dotted[2], dotted[1]);
+  const slashed = SLASHED_DATE.exec(written);
+  return !!slashed && (calendarDay(slashed[3], slashed[2], slashed[1]) || calendarDay(slashed[3], slashed[1], slashed[2]));
+}
 
 /** A number's digits; whether it was written with a leading `+`; its country code, when written apart. */
 type WrittenNumber = { written: string; digits: string; international: boolean; countryCode?: string };
@@ -234,7 +262,7 @@ function writtenNumbers(text: string): (WrittenNumber & { index: number })[] {
       international: match[0].startsWith("+"),
       countryCode: COUNTRY_CODE.exec(match[0])?.[1],
     }))
-    .filter(({ written }) => !DATE.test(written));
+    .filter(({ written }) => !isDate(written));
 }
 
 /** A word that names an identifier: an order, account, customer or contract number. */

@@ -3,23 +3,14 @@ import { GUIDE_PAGES, pageUrl, type GuidePageId } from './guide'
 export const SITE_NAME = 'Curb'
 
 // og.png shows SITE_HEADLINE as pixels: regenerate it and bump OG_IMAGE_PATH when the headline changes.
-export const SITE_HEADLINE = 'Voice agents your coding agent can build and improve.'
+export const SITE_HEADLINE = 'Voice agents, ready for production.'
 
-export const SITE_DESCRIPTION =
-  'Describe the agent you want. Your coding agent builds it, talks to it, and improves it. Run it on your own servers, or let KugelAudio host it.'
-
-const LEDE_EMPHASIS = ['builds it', 'talks to it', 'improves it', 'your own servers', 'KugelAudio host it']
-
-/** The home page's lede: SITE_DESCRIPTION with its key phrases in bold. */
-export const SITE_LEDE_HTML = LEDE_EMPHASIS.reduce(
-  (html, phrase) => html.replace(phrase, `<strong>${phrase}</strong>`),
-  SITE_DESCRIPTION,
-)
+export const SITE_DESCRIPTION = 'Knowledge and behavior orchestration for voice agents.'
 
 export const SITE_TITLE = `${SITE_NAME}: ${SITE_HEADLINE.charAt(0).toLowerCase()}${SITE_HEADLINE.slice(1, -1)}`
 
 /** Link previews are cached by image URL, so a new image needs a new version here. */
-export const OG_IMAGE_PATH = '/og.png?v=3'
+export const OG_IMAGE_PATH = '/og.png?v=4'
 
 export const OG_IMAGE_ALT = SITE_TITLE
 
