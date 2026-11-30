@@ -206,12 +206,15 @@ What happens:
 4. Otherwise the person's leg ends and the agent is back with the caller. A no, or a reply that
    is still unclear after the agent asked once more, is `declined`; a mailbox, nobody answering,
    or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
-   room that fails is `failed`. That time is the person's: it starts once the agent's brief has
-   played, so the brief never uses it up, and a reply given in time is still read, for up to
-   10 s more, and counts if it is a yes, a no or a mailbox. A reading the model has not given
-   after 3 s is requested a second time, and the answer that comes first is taken: a provider
-   can hold one request for seconds while it answers the next at once. That costs one more
-   small request, only when the first was slow. When the model still takes longer than
+   room that fails is `failed`. That time is the person's alone: it starts once the agent's brief
+   has played, and it stands still whenever the agent speaks to them or the model reads what
+   they said, so only their own silence and words use it up, and a reply given in time always
+   counts. The consultation as a whole has a limit too: counted from the person's pickup, it
+   ends `no_answer` after `consultTimeoutSeconds` and 40 s more, whatever the agent or the
+   model is doing then. A reading the model has not given
+   after 4 s is requested a second time, and the first answer of the two that carries a decision
+   is taken: a provider can hold one request for seconds while it answers the next at once. That
+   costs one more small request, only when the first was slow. When the model still takes longer than
    10 s to read a reply, the agent asks once more; that delay is the model's, never the
    person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
    the model what the person said, so it can tell the caller and offer a callback.

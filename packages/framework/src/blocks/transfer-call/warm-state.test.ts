@@ -93,9 +93,6 @@ describe("warm transfer states", () => {
       state: { phase: "ended", outcome: "failed", reason: "spoken_over" },
       effects: [{ type: "end_consult", decision: "failed", reason: "spoken_over", send: true, farewell: false }],
     });
-    // Past the consultation time nothing is asked again.
-    const late = run(...consulting, { type: "consult_timeout", replyPending: true });
-    expect(step(late.state, { type: "overlapped_yes" }).state).toMatchObject({ outcome: "no_answer", reason: "consult_timeout" });
   });
 
   it("gives up on a person who never arrives, and on a consultation room it cannot join", () => {
@@ -222,22 +219,15 @@ describe("warm transfer states", () => {
     });
   });
 
-  it("gives a reply heard in time one grace to be read, and asks nothing again in it", () => {
-    const late = run(...consulting, { type: "consult_timeout", replyPending: true });
-    expect(late).toEqual({ state: { phase: "consulting", unclear: 0, overtime: true }, effects: [{ type: "grace" }] });
-    expect(step(late.state, decide("yes")).state).toEqual({ phase: "connecting" });
-    expect(step(late.state, decide("no")).state).toMatchObject({ outcome: "declined", reason: "declined" });
-    expect(step(late.state, decide("voicemail")).state).toMatchObject({ outcome: "no_answer", reason: "voicemail" });
+  it("ends unanswered when the person's time ran out, whatever was asked again before", () => {
     const timedOut = {
       state: { phase: "ended", outcome: "no_answer", reason: "consult_timeout" },
       effects: [{ type: "end_consult", decision: "no_answer", reason: "consult_timeout", send: true, farewell: false }],
     };
-    expect(step(late.state, decide("unclear"))).toEqual(timedOut);
-    // The grace runs out, with the reply still pending or not.
-    expect(step(late.state, { type: "consult_timeout", replyPending: true })).toEqual(timedOut);
-    expect(step(late.state, { type: "consult_timeout" })).toEqual(timedOut);
-    // Nobody spoke: the deadline is the end.
-    expect(run(...consulting, { type: "consult_timeout", replyPending: false })).toEqual(timedOut);
+    expect(run(...consulting, { type: "consult_timeout" })).toEqual(timedOut);
+    for (const before of [decide("unclear"), { type: "reading_timeout" }, { type: "overlapped_yes" }] as const) {
+      expect(step(run(...consulting, before).state, { type: "consult_timeout" })).toEqual(timedOut);
+    }
   });
 
   it("asks again once when the model is too slow to read a reply, and never counts that as unclear", () => {
@@ -251,9 +241,6 @@ describe("warm transfer states", () => {
       state: { phase: "ended", outcome: "failed", reason: "error" },
       effects: [{ type: "end_consult", decision: "failed", reason: "error", send: true, farewell: false }],
     });
-    // Past the consultation time nothing is asked again.
-    const late = run(...consulting, { type: "consult_timeout", replyPending: true });
-    expect(step(late.state, { type: "reading_timeout" }).state).toMatchObject({ outcome: "no_answer", reason: "consult_timeout" });
   });
 
   it("reads a person who hangs up during the consultation as declined", () => {

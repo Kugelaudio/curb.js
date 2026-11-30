@@ -94,6 +94,35 @@ describe("a reading that is asked a second time when the first takes long", () =
     await failure;
   });
 
+  it("waits for the other request when one answers with nothing usable, and takes what came first when neither does", async () => {
+    const usable = (value: string) => value !== "";
+    const first = model();
+    const reading = askTwice(first.ask, { afterMs: 3000, signal: new AbortController().signal, usable });
+    await vi.advanceTimersByTimeAsync(3000);
+    first.sent[1]!.resolve("");
+    await vi.advanceTimersByTimeAsync(500);
+    first.sent[0]!.resolve("no");
+    await expect(reading).resolves.toEqual({ value: "no", second: false });
+
+    const neither = model();
+    const empty = askTwice(neither.ask, { afterMs: 3000, signal: new AbortController().signal, usable });
+    await vi.advanceTimersByTimeAsync(3000);
+    neither.sent[1]!.resolve("");
+    neither.sent[0]!.reject(new Error("HTTP 500"));
+    await expect(empty).resolves.toEqual({ value: "", second: true });
+  });
+
+  it("ends with the first request's answer before its time is up, usable or not", async () => {
+    const { sent, ask } = model();
+    const reading = askTwice(ask, { afterMs: 3000, signal: new AbortController().signal, usable: (value) => value !== "" });
+
+    sent[0]!.resolve("");
+
+    await expect(reading).resolves.toEqual({ value: "", second: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent).toHaveLength(1);
+  });
+
   it("fails at once, without a second request, when the first fails before its time is up", async () => {
     const { sent, ask } = model();
     const reading = askTwice(ask, { afterMs: 3000, signal: new AbortController().signal });
