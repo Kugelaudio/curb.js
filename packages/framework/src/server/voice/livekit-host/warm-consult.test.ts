@@ -154,6 +154,10 @@ describe("startConsultLeg", () => {
       await consult.fake.agent().onUserTurnCompleted(new llm.ChatContext(), userTurn(text)).catch(() => {});
     };
     const at = (iso: string) => vi.setSystemTime(new Date(iso));
+    const speaks = (consult: Awaited<ReturnType<typeof leg>>, newState: "speaking" | "listening") =>
+      consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, state(newState));
+    const transcribed = (consult: Awaited<ReturnType<typeof leg>>, transcript: string) =>
+      consult.voiceSession.emit(voice.AgentSessionEventTypes.UserInputTranscribed, { transcript, isFinal: false });
 
     it("comes with the turn those words complete", async () => {
       vi.useFakeTimers();
@@ -211,6 +215,54 @@ describe("startConsultLeg", () => {
         at("2026-01-01T10:00:30.000Z");
         await turn(consult, "Yes.");
         expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Yes." });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is the answer's own when a cough near the end of a line came a second before it", async () => {
+      vi.useFakeTimers();
+      try {
+        const consult = await leg();
+        consult.listen();
+        consult.fake.join("sip_consult-1");
+        // A short burst with no words in it, just before the agent's line ends at :10.
+        at("2026-01-01T10:00:09.600Z");
+        speaks(consult, "speaking");
+        at("2026-01-01T10:00:09.800Z");
+        speaks(consult, "listening");
+        // The yes, a second after the line: a turn of the cough's would long have ended.
+        at("2026-01-01T10:00:11.000Z");
+        speaks(consult, "speaking");
+        at("2026-01-01T10:00:11.500Z");
+        speaks(consult, "listening");
+        at("2026-01-01T10:00:12.000Z");
+        await turn(consult, "Yes.");
+        expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Yes.", beganAt: Date.parse("2026-01-01T10:00:11.000Z") });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is kept for words whose turn comes late, however long after and whatever they say meanwhile", async () => {
+      vi.useFakeTimers();
+      try {
+        const consult = await leg();
+        consult.listen();
+        consult.fake.join("sip_consult-1");
+        // Words over the agent's line: speech recognition has heard them, their turn is not complete.
+        at("2026-01-01T10:00:09.000Z");
+        speaks(consult, "speaking");
+        at("2026-01-01T10:00:09.500Z");
+        transcribed(consult, "Ja");
+        at("2026-01-01T10:00:09.800Z");
+        speaks(consult, "listening");
+        // They speak again two seconds later, before that turn has come.
+        at("2026-01-01T10:00:11.800Z");
+        speaks(consult, "speaking");
+        at("2026-01-01T10:00:12.100Z");
+        await turn(consult, "Ja, hallo?");
+        expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Ja, hallo?", beganAt: Date.parse("2026-01-01T10:00:09.000Z") });
       } finally {
         vi.useRealTimers();
       }
