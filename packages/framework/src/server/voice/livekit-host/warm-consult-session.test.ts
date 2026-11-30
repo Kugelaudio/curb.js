@@ -236,36 +236,39 @@ describe("a consultation on the real voice session, over the media relay", () =>
     await said;
   });
 
-  it("hands on what the person said, and never answers it on its own", async () => {
+  it("hands on what the person said and when they began to say it, and never answers it on its own", async () => {
+    const before = Date.now();
     await personSays("Yes, put them through.");
-    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "turn", text: "Yes, put them through." }));
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "turn", text: "Yes, put them through." }));
+    // The start of their speech comes with the turn: a transfer tells words begun over its
+    // question from an answer to it by this.
+    const turn = events.at(-1) as { beganAt?: number };
+    expect(turn.beganAt).toBeGreaterThanOrEqual(before);
+    expect(turn.beganAt).toBeLessThanOrEqual(Date.now());
     // No reply of its own: it never starts on one (which would show as "thinking"), and
     // nothing is synthesized unless the transfer says a line.
     await sleep(300);
     const states = relay.received.filter((message) => message.type === "agent_state").map((message) => message.state);
     expect(states).not.toContain("thinking");
     expect(relay.voiceFrames).toBe(0);
-    // It says when they began to speak, then what they said, once.
-    expect(events.map((event) => event.type)).toEqual(["joined", "speaking", "turn"]);
+    expect(events.map((event) => event.type)).toEqual(["joined", "turn"]);
   });
 
   it("stops a line the person speaks over, and still hears them", async () => {
     voice.ms = 2_000;
-    let ended = false;
+    let endedAt = 0;
     const said = leg!
       .say("I have a caller with a question about an order, can you take the call now?")
-      .then(() => (ended = true));
+      .then(() => (endedAt = Date.now()));
     await relay.until("audio_flush");
     const spoken = personSays("Yes, sure.");
-    // That they began to speak is known while the line is still playing: a transfer tells words
-    // begun over its question from an answer to it by this.
-    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "speaking" }));
-    expect(ended).toBe(false);
     await relay.until("audio_clear");
     relay.say({ type: "playout_cleared", playedMs: 300 });
     // No `playout_done` is ever sent, so only the interruption can finish the line.
     await said;
-    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "turn", text: "Yes, sure." }));
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "turn", text: "Yes, sure." }));
+    // Their turn names a start before the line they spoke over had ended.
+    expect((events.at(-1) as { beganAt?: number }).beganAt).toBeLessThan(endedAt);
     // Nothing of this test is still sending audio when the leg closes.
     await spoken;
   });
