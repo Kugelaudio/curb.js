@@ -22,6 +22,7 @@ import type { MessageIssue } from "./messages.js";
 import {
   anthropic,
   defaultKugelVoice,
+  KUGELAUDIO_LLM_MODELS,
   kugelaudio,
   openai,
   openaiCompatible,
@@ -50,8 +51,9 @@ export type Adjustable = {
 };
 
 /** The KugelAudio models a client with `"llm"` may switch to without `clientLlmModels`:
- * KugelAudio's own LLMs, besides the agent's own model. */
-export const CLIENT_KUGELAUDIO_LLM_MODELS: readonly string[] = ["auto", "kugel-llm-1", "qwen3.8-27b", "mistral-medium-3.5-128b"];
+ * KugelAudio's own LLMs, the first four of {@link KUGELAUDIO_LLM_MODELS}, besides the agent's
+ * own model. */
+export const CLIENT_KUGELAUDIO_LLM_MODELS: readonly string[] = KUGELAUDIO_LLM_MODELS.slice(0, 4);
 
 const voiceId = z.union([z.string().min(1), z.number().int().nonnegative()]);
 

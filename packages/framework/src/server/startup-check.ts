@@ -1,5 +1,5 @@
 import { formatAuthoringDiagnostic } from "../authoring.js";
-import { WEB_SEARCH_BLOCK } from "../blocks/web-search/index.js";
+import { webSearchKeys } from "../blocks/web-search/index.js";
 import {
   DEFAULT_AZURE_SPEECH_REGION,
   hostKeyPendingFix,
@@ -487,9 +487,7 @@ export async function checkAgentStartup(
   try {
     const { runtime } = await createAgentRuntime(hosted.id);
     const { llm, stt, tts } = runtime.settings.current();
-    const search = runtime.markedTools(WEB_SEARCH_BLOCK).flatMap(({ mark }) =>
-      typeof mark.key === "string" ? [{ provider: String(mark.provider), key: mark.key }] : [],
-    );
+    const search = webSearchKeys(runtime);
     providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null, ...(search.length > 0 ? { search } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

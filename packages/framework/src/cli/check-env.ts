@@ -6,7 +6,7 @@ import type { DiscoveredAgent } from "../agent.node.js";
 import { AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import { bundleRequiredSecrets } from "../bundler/declarations.js";
 import { LLM_KEYS, PLATFORM_PROVIDED, s2sKey, searchKey, SPEECH_KEYS, type Env, type ProviderVariable } from "../provider-keys.js";
-import { WEB_SEARCH_BLOCK } from "../blocks/web-search/index.js";
+import { webSearchKeys } from "../blocks/web-search/index.js";
 import { agentAppElement } from "../routing.js";
 import { AgentSiteRuntime } from "../runtime.js";
 import type { LlmProviderId, S2sDescriptor, SttProviderId, TtsProviderId } from "../providers.js";
@@ -236,9 +236,7 @@ function agentProviderUses(agent: DiscoveredAgent): ProviderUse[] {
 
 /** The declared keys of the `<WebSearch>` tools rendered now, as a {@link ProviderUse} field. */
 export function searchesOf(runtime: Pick<AgentSiteRuntime, "markedTools">): Pick<ProviderUse, "search"> {
-  const search = runtime.markedTools(WEB_SEARCH_BLOCK).flatMap(({ mark }) =>
-    typeof mark.key === "string" ? [{ provider: String(mark.provider), key: mark.key }] : [],
-  );
+  const search = webSearchKeys(runtime);
   return search.length > 0 ? { search } : {};
 }
 

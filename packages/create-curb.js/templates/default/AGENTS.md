@@ -15,8 +15,8 @@ API key from the dashboard, for CI or a server) also works and wins over the log
 LLM (`anthropic()`, `openai()`, `openaiCompatible()`) is one `llm` prop away and brings its
 own key. `kugelaudio.llm({ model })` takes any model id of KugelAudio's AI gateway on the same
 login, and `<WebSearch />` lets the model search the web on it. A turn answered 403
-`MODEL_NOT_ENABLED` or `LLM_NOT_ENABLED` means the user's organization does not have that model
-yet: they ask hello@kugelaudio.com, or the agent uses another LLM meanwhile.
+`MODEL_NOT_ENABLED` means the gateway does not serve the user's organization yet: they ask
+hello@kugelaudio.com, or the agent uses another LLM meanwhile.
 
 **Without a shell** (claude.ai, the Claude desktop chat), or when the person asks for it, build
 in the agent's **browser project**: the platform keeps the project, the person's own browser

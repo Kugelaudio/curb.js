@@ -1,6 +1,6 @@
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "../../authoring.js";
 import { kugelaudio, type SearchProvider, type WebSearchResult } from "../../providers.js";
-import { ToolInputError, type ToolResult } from "../../types.js";
+import { ToolInputError, type ToolMark, type ToolResult } from "../../types.js";
 import {
   DEFAULT_WEB_SEARCH_RESULTS,
   MAX_WEB_SEARCH_QUERY_CHARS,
@@ -30,6 +30,16 @@ import {
 
 /** The block id the tool is marked with (`runtime.markedTools`). */
 export const WEB_SEARCH_BLOCK = "web-search";
+
+/** The keys the `<WebSearch>` tools rendered now declare, read from their marks: what
+ * `curb check` lists and `curb dev`'s startup check requires. */
+export function webSearchKeys(runtime: {
+  markedTools(block: string): Array<{ name: string; mark: ToolMark }>;
+}): { provider: string; key: string }[] {
+  return runtime.markedTools(WEB_SEARCH_BLOCK).flatMap(({ mark }) =>
+    typeof mark.key === "string" ? [{ provider: String(mark.provider), key: mark.key }] : [],
+  );
+}
 
 /** `<WebSearch>`: what the model may call and how much it gets back. */
 export interface WebSearchProps {
