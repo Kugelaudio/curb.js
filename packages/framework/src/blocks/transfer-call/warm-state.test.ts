@@ -81,6 +81,23 @@ describe("warm transfer states", () => {
     });
   });
 
+  it("asks again once after a yes begun over the question, never counts it as unclear, and never calls it a no", () => {
+    const early = run(...consulting, { type: "overlapped_yes" });
+    expect(early).toEqual({ state: { phase: "consulting", unclear: 0, early: true }, effects: [{ type: "ask_again" }] });
+    // Still the first attempt: a real unclear reply is still asked again, a real yes still connects.
+    expect(decisionAttempt(early.state)).toBe(1);
+    expect(step(early.state, decide("unclear")).effects).toEqual([{ type: "ask_again" }]);
+    expect(step(early.state, decide("yes")).state).toEqual({ phase: "connecting" });
+    // A second one is no answer the agent can take, and not the person's no.
+    expect(step(early.state, { type: "overlapped_yes" })).toEqual({
+      state: { phase: "ended", outcome: "failed", reason: "spoken_over" },
+      effects: [{ type: "end_consult", decision: "failed", reason: "spoken_over", send: true, farewell: false }],
+    });
+    // Past the consultation time nothing is asked again.
+    const late = run(...consulting, { type: "consult_timeout", replyPending: true });
+    expect(step(late.state, { type: "overlapped_yes" }).state).toMatchObject({ outcome: "no_answer", reason: "consult_timeout" });
+  });
+
   it("gives up on a person who never arrives, and on a consultation room it cannot join", () => {
     expect(run({ type: "accepted" }, { type: "dial_timeout" }).effects).toEqual([
       {
