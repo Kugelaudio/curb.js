@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { discoverAgent } from "../agent.node.js";
 import { formatAuthoringDiagnostic } from "../authoring.js";
 import { anthropic, azure, elevenlabs, kugelaudio, openai, openaiCompatible } from "../providers.js";
-import { checkConfiguration, formatConfiguration, providerKeys } from "./check-env.js";
+import { Agent, AgentSiteRuntime, WebSearch } from "../index.js";
+import { checkConfiguration, formatConfiguration, providerKeys, searchesOf } from "./check-env.js";
 import { createTestProject } from "./test-project.js";
 
 const FIXTURE = fileURLToPath(new URL("../test-fixtures/project/", import.meta.url));
@@ -167,6 +168,42 @@ describe("what the agent's providers need", () => {
     });
     // An endpoint that needs a key takes AGENT_LLM_API_KEY, else OPENAI_API_KEY.
     expect(providerKeys([{ where: "", settings: local }], { OPENAI_API_KEY: "k" })[0]?.set).toBe(true);
+  });
+
+  it("lists the key a <WebSearch provider> declares, set or missing, without asking the network", () => {
+    const fetch = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async () => {
+      asked += 1;
+      return new Response("{}");
+    }) as typeof fetch;
+    try {
+      const search = async () => [];
+      const runtime = new AgentSiteRuntime(
+        <Agent>
+          <WebSearch provider={{ id: "intranet", key: "INTRANET_TOKEN", search }} />
+          <WebSearch name="news" provider={{ id: "keyless", search }} />
+        </Agent>,
+      );
+      const uses = [{ where: "", settings: { llm: kugelaudio.llm() }, ...searchesOf(runtime) }];
+      expect(uses[0]!.search).toEqual([{ provider: "intranet", key: "INTRANET_TOKEN" }]);
+      expect(providerKeys(uses, { KUGELAUDIO_API_KEY: "k" })).toEqual([
+        { name: "KUGELAUDIO_API_KEY", set: true, neededBy: "llm kugelaudio", optional: false },
+        { name: "INTRANET_TOKEN", set: false, neededBy: "search intranet", optional: false },
+      ]);
+      // Plain <WebSearch /> declares KugelAudio's key, which the llm already lists.
+      const plain = new AgentSiteRuntime(
+        <Agent>
+          <WebSearch />
+        </Agent>,
+      );
+      expect(providerKeys([{ where: "/news", settings: {}, ...searchesOf(plain) }], {})).toEqual([
+        { name: "KUGELAUDIO_API_KEY", set: false, neededBy: "search kugelaudio in /news", optional: false },
+      ]);
+      expect(asked).toBe(0);
+    } finally {
+      globalThis.fetch = fetch;
+    }
   });
 
   it("reads the providers from the rendered agent", async () => {

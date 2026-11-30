@@ -1,12 +1,14 @@
 import { formatAuthoringDiagnostic } from "../authoring.js";
+import { webSearchKeys } from "../blocks/web-search/index.js";
 import {
   DEFAULT_AZURE_SPEECH_REGION,
   hostKeyPendingFix,
   keyPageSentence,
-  kugelaudioLlmBaseUrl,
+  kugelaudioGatewayUrl,
   kugelaudioSpeechBase,
   LLM_KEYS,
   s2sKey,
+  searchKey,
   SPEECH_KEYS,
   type Env,
   type ProviderVariable,
@@ -70,6 +72,9 @@ export type StartupProviders = {
   tts?: TtsDescriptor;
   /** Set for an `<Agent s2s>`: the model hears and speaks, so no `stt` or `tts` is used. */
   s2s?: S2sDescriptor | null;
+  /** The keys the agent level's `<WebSearch provider>`s declare. Only their presence is
+   * checked: a search is asked only when the model searches. */
+  search?: readonly { provider: string; key: string }[];
 };
 
 export type StartupFetch = (
@@ -112,6 +117,11 @@ type Probe = {
   unreachableSetting?: string;
   /** A refusal that only says the key may not use this endpoint, not that the key is bad. */
   scopeRefusal?: (body: string) => boolean;
+  /** A 403 whose body says the key is good but its account may not use this yet: the problem
+   * to report instead of a refused key, or null for a plain refusal. */
+  notEnabled?: (body: string) => StartupProblem | null;
+  /** Reads a successful answer's JSON: the problem it shows, or null. */
+  answered?: (body: unknown) => StartupProblem | null;
   /** Set when the endpoint can run without a key and refused because none was sent. */
   optionalKeyName?: string;
 };
@@ -126,17 +136,52 @@ function withoutTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
+/** The gateway's 403 for an organization it does not serve yet (`MODEL_NOT_ENABLED`). */
+function gatewayNotEnabled(body: string): StartupProblem | null {
+  if (!body.includes("MODEL_NOT_ENABLED")) return null;
+  return {
+    setting: KUGELAUDIO.name,
+    reason: "rejected",
+    message:
+      "KugelAudio's AI gateway does not serve this key's organization yet (MODEL_NOT_ENABLED), so kugelaudio.llm() cannot answer. " +
+      "Ask KugelAudio to enable it, or use another llm provider until then.",
+  };
+}
+
+/** `kugelaudio.llm()` sends Chat Completions; the gateway's model object says where it serves a
+ * model (`kugelaudio.endpoint`), and refuses one served elsewhere at its first request. */
+function gatewayEndpointProblem(written: string, model: string, body: unknown): StartupProblem | null {
+  const endpoint = (body as { kugelaudio?: { endpoint?: unknown } } | null)?.kugelaudio?.endpoint;
+  if (typeof endpoint !== "string" || endpoint === "/chat/completions") return null;
+  return {
+    setting: written,
+    reason: "not_found",
+    message:
+      `KugelAudio's AI gateway serves ${JSON.stringify(model)} on ${endpoint}, not on /chat/completions, which kugelaudio.llm() calls. ` +
+      'Pick a model GET /v1/ai/models lists with endpoint "/chat/completions", or leave model unset.',
+  };
+}
+
 function llmProbe(llm: LlmDescriptor, env: Env): Probe | null {
   const model = llm.options.model;
   switch (llm.provider) {
-    case "kugelaudio":
+    case "kugelaudio": {
+      // "auto" is resolved per request by the gateway; every other id has a model object.
+      const written = `kugelaudio.llm({ model: ${JSON.stringify(model)} })`;
       return {
         key: KUGELAUDIO,
-        provider: "KugelAudio",
-        url: `${kugelaudioLlmBaseUrl(env)}/models`,
+        provider: "KugelAudio's AI gateway",
+        url: model === "auto" ? `${kugelaudioGatewayUrl(env)}/models` : `${kugelaudioGatewayUrl(env)}/models/${encodeURIComponent(model)}`,
         headers: bearer,
         unreachableSetting: "KUGELAUDIO_API_BASE",
+        notFound: {
+          setting: written,
+          message: `KugelAudio's AI gateway serves no model ${JSON.stringify(model)} to this key. GET /v1/ai/models lists the models it may use; or leave model unset.`,
+        },
+        notEnabled: gatewayNotEnabled,
+        answered: (body) => gatewayEndpointProblem(written, model, body),
       };
+    }
     case "openai":
       return {
         key: LLM_KEYS.openai.key,
@@ -329,8 +374,10 @@ async function runProbe(
   }
   const { status } = response;
   if (status === 401 || status === 403) {
-    const body = probe.scopeRefusal ? await response.text().catch(() => "") : "";
+    const body = probe.scopeRefusal || probe.notEnabled ? await response.text().catch(() => "") : "";
     if (probe.scopeRefusal?.(body)) return null;
+    const notEnabled = status === 403 ? (probe.notEnabled?.(body) ?? null) : null;
+    if (notEnabled) return notEnabled;
     if (!key && probe.optionalKeyName) {
       return {
         setting: probe.optionalKeyName,
@@ -344,6 +391,10 @@ async function runProbe(
       reason: "rejected",
       message: `${probe.provider} refused ${name} (HTTP ${status}). ${probe.key ? rejectedFix(probe.key) : ""}`.trim(),
     };
+  }
+  if (response.ok && probe.answered) {
+    const body: unknown = await response.json().catch(() => null);
+    return probe.answered(body);
   }
   await response.body?.cancel().catch(() => {
     // KEEP-JUSTIFIED: the status is the answer; an unread body that fails to close changes nothing.
@@ -382,6 +433,7 @@ export async function checkProviders(
   else for (const probe of speechProbes(stt, tts, env)) add(probe);
   // A key an `<Agent s2s>` reads but no probe asks (another endpoint) is still required.
   const required: ProviderVariable[] = s2s && !s2sProbe(s2s) ? [s2sKey(s2s)] : [];
+  for (const { key } of input.providers.search ?? []) required.push(searchKey(key));
 
   const problems: StartupProblem[] = [];
   const missing = new Map<string, ProviderVariable>();
@@ -435,7 +487,8 @@ export async function checkAgentStartup(
   try {
     const { runtime } = await createAgentRuntime(hosted.id);
     const { llm, stt, tts } = runtime.settings.current();
-    providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null };
+    const search = webSearchKeys(runtime);
+    providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null, ...(search.length > 0 ? { search } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { problems: [{ setting: "src/agent", reason: "invalid_agent", message: message.replace(/\s*\n\s*/g, " ") }] };

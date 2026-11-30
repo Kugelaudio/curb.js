@@ -42,7 +42,7 @@ Options:
   --stt <provider>     kugelaudio | azure | deepgram | elevenlabs | openai   (default kugelaudio)
   --llm <provider>     kugelaudio | anthropic | openai | openai-compatible   (default kugelaudio)
   --tts <provider>     kugelaudio | cartesia | elevenlabs | openai (default kugelaudio)
-  --model <id>         LLM model id (default auto on KugelAudio: the model KugelAudio picks for the account)
+  --model <id>         LLM model id (default auto on KugelAudio: KugelAudio's own LLM, on its AI gateway)
   --stt-model <id>     STT model id (deepgram, elevenlabs, or openai only)
   --tts-model <id>     TTS model id (provider default otherwise)
   --llm-base-url <url> Endpoint for --llm openai-compatible
@@ -319,7 +319,11 @@ function applyCliSelections() {
   if (answers.llm === "kugelaudio" && answers.agentModel === "auto" && !FRAMEWORK_TAKES_AUTO) {
     fail(`--model auto needs curb.js ${ownVersion}; ${frameworkSpec} does not take it. Choose one of: ${KUGELAUDIO_LLM_MODELS.join(", ")}.`);
   }
-  if (answers.llm === "kugelaudio") validate("model", answers.agentModel, KUGELAUDIO_LLM_MODELS);
+  // This version's framework takes any model id of KugelAudio's AI gateway; an older one only its list.
+  if (answers.llm === "kugelaudio" && FRAMEWORK_TAKES_AUTO && !/^\S+$/.test(answers.agentModel)) {
+    fail(`Invalid --model "${answers.agentModel}". Pass a model id of KugelAudio's AI gateway, for example ${KUGELAUDIO_LLM_MODELS.join(", ")}.`);
+  }
+  if (answers.llm === "kugelaudio" && !FRAMEWORK_TAKES_AUTO) validate("model", answers.agentModel, KUGELAUDIO_LLM_MODELS);
   if (cli.llmBaseUrl) answers.llmBaseUrl = cli.llmBaseUrl;
   if (cli.sttModel !== undefined && (answers.stt === "kugelaudio" || answers.stt === "azure")) {
     fail(`--stt-model does not apply to --stt ${answers.stt}. Omit --stt-model for this provider.`);

@@ -52,6 +52,16 @@ turn, not to the reply in the turn that opened the skill:
 <Agent adjustable={{ client: ["tts.voice"], host: ["tts.voice", "stt.language", "llm"] }}>
 ```
 
+A client with `"llm"` may switch `kugelaudio.llm()` only to KugelAudio's own models (`"auto"`,
+`"kugel-llm-1"`, `"qwen3.8-27b"`, `"mistral-medium-3.5-128b"`) and the agent's own model, because
+every model is billed to the project's key. List any other model it may pick in `clientLlmModels`:
+
+```tsx
+<Agent adjustable={{ client: ["llm"], clientLlmModels: ["gpt-oss-120b"] }}>
+```
+
+The host is not limited by it.
+
 The caller's app then calls `agent.update({ tts: { voice: 17 } })` from `curb/client`, and your own
 host sends `PATCH /v1/sessions/{id}` ([Host protocol](./host-protocol.md#live-session-settings)). A hosted
 agent has no published route for your server yet: there, change settings from the caller's app

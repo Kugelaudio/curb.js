@@ -12,8 +12,9 @@ export const RELAY_UPSTREAM = "https://api.eu.kugelaudio.com";
 /** The path prefix the page sends relayed requests under. */
 export const RELAY_PREFIX = "/kugel/";
 
-/** What the browser runtime asks the API for over HTTP: `kugelaudio.llm()`'s chat. */
-export const RELAY_HTTP_PATHS: readonly string[] = ["/v1/chat/completions"];
+/** What the browser runtime asks the API for over HTTP: KugelAudio's AI gateway, for
+ * `kugelaudio.llm()`'s chat and `<WebSearch>`. */
+export const RELAY_HTTP_PATHS: readonly string[] = ["/v1/ai/chat/completions", "/v1/ai/search"];
 /** Its sockets: Kugel TTS and Kugel Ear STT. */
 export const RELAY_SOCKET_PATHS: readonly string[] = ["/ws/tts/multi", "/v1/audio/transcriptions/stream"];
 

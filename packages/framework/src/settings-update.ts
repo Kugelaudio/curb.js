@@ -22,10 +22,10 @@ import type { MessageIssue } from "./messages.js";
 import {
   anthropic,
   defaultKugelVoice,
+  KUGELAUDIO_LLM_MODELS,
   kugelaudio,
   openai,
   openaiCompatible,
-  type KugelaudioLlmModel,
   type LlmDescriptor,
   type SttDescriptor,
   type TtsDescriptor,
@@ -43,7 +43,17 @@ export type SettingsOrigin = "client" | "host";
 export type Adjustable = {
   client?: readonly AdjustablePath[];
   host?: readonly AdjustablePath[];
+  /** Model ids of KugelAudio's AI gateway a client with `"llm"` may switch `kugelaudio.llm()`
+   * to, besides {@link CLIENT_KUGELAUDIO_LLM_MODELS} and the agent's own model. Every request
+   * is billed to the project's key, so a client gets no other model unless the author lists
+   * it here. The host is not limited by it. */
+  clientLlmModels?: readonly string[];
 };
+
+/** The KugelAudio models a client with `"llm"` may switch to without `clientLlmModels`:
+ * KugelAudio's own LLMs, the first four of {@link KUGELAUDIO_LLM_MODELS}, besides the agent's
+ * own model. */
+export const CLIENT_KUGELAUDIO_LLM_MODELS: readonly string[] = KUGELAUDIO_LLM_MODELS.slice(0, 4);
 
 const voiceId = z.union([z.string().min(1), z.number().int().nonnegative()]);
 
@@ -225,7 +235,7 @@ export function planSettingsUpdate(options: {
     }
   }
   if (update.llm !== undefined) {
-    const llm = llmFor(update.llm, origin, base.llm, issues);
+    const llm = llmFor(update.llm, origin, base.llm, issues, adjustable.clientLlmModels ?? []);
     // Only `llm` can change a provider; a voice or language change keeps the one the props
     // chose. Checked HERE so a switch that could never run is refused, not accepted and then
     // failing every turn after it.
@@ -320,6 +330,7 @@ function llmFor(
   origin: SettingsOrigin,
   base: LlmDescriptor,
   issues: MessageIssue[],
+  clientLlmModels: readonly string[],
 ): LlmDescriptor | undefined {
   const provider = update.provider as (typeof LLM_PROVIDERS)[number];
   if (!LLM_PROVIDERS.includes(provider)) {
@@ -357,8 +368,23 @@ function llmFor(
   try {
     // The author's sampling stays when only the KugelAudio model changes.
     if (provider === "kugelaudio") {
+      // Billed to the project's key: a client gets only the models the author let it have.
+      const allowed = [
+        ...CLIENT_KUGELAUDIO_LLM_MODELS,
+        ...clientLlmModels,
+        ...(base.provider === "kugelaudio" ? [base.options.model] : []),
+      ];
+      if (origin === "client" && !allowed.includes(update.model)) {
+        issues.push({
+          path: ["llm", "model"],
+          message:
+            `a client may switch kugelaudio.llm() only to ${[...new Set(allowed)].map((id) => JSON.stringify(id)).join(", ")}; ` +
+            "the agent lists more in <Agent adjustable={{ clientLlmModels: [...] }}>",
+        });
+        return undefined;
+      }
       const ownOptions = base.provider === "kugelaudio" ? base.options : {};
-      return kugelaudio.llm({ ...ownOptions, model: update.model as KugelaudioLlmModel });
+      return kugelaudio.llm({ ...ownOptions, model: update.model });
     }
     if (provider === "anthropic") return anthropic(update.model);
     if (provider === "openai") return openai(update.model);

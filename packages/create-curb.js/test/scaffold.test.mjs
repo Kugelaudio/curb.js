@@ -212,16 +212,18 @@ test("a new project names its KugelAudio model, the framework's default one too"
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
 });
 
-test("--model picks the other KugelAudio model, and one KugelAudio does not serve is refused", (t) => {
+test("--model takes any model id of KugelAudio's AI gateway, and refuses what is not an id", (t) => {
   const project = scaffold(t, ["--model", "mistral-medium-3.5-128b"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "mistral-medium-3\.5-128b" \}\)\}/);
+  const other = scaffold(t, ["--model", "gemma-4-31b"]);
+  assert.match(readFileSync(join(other, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "gemma-4-31b" \}\)\}/);
 
   const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const refused = run(root, [join(root, "app"), "--model", "claude-haiku-4-5"]);
+  const refused = run(root, [join(root, "app"), "--model", "two words"]);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /Invalid --model "claude-haiku-4-5"\. Choose one of: auto, qwen3\.8-27b, mistral-medium-3\.5-128b\./);
+  assert.match(refused.stderr, /Invalid --model "two words"\. Pass a model id of KugelAudio's AI gateway, for example auto, qwen3\.8-27b, mistral-medium-3\.5-128b\./);
 });
 
 test("--llm anthropic still writes Claude and asks for its key", (t) => {

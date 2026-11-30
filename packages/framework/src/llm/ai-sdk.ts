@@ -52,11 +52,6 @@ export type AiSdkAgentOptions = {
 /** The model fields of an AI SDK call: the model, its sampling and its provider options. */
 type ModelCall = Pick<Parameters<typeof streamText>[0], "model" | "providerOptions" | "temperature" | "topP" | "seed">;
 
-/** A Chat Completions body without its `model`. */
-function withoutModel({ model: _model, ...body }: Record<string, unknown>): Record<string, unknown> {
-  return body;
-}
-
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
 function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall {
@@ -64,8 +59,9 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
   const modelName = config.model;
   switch (config.kind) {
     case "kugelaudio":
-      // OpenAI Chat Completions at KugelAudio's ingress; thinking is off on its side, so no
-      // reasoning option is sent. Sampling goes only when the agent set it.
+      // OpenAI Chat Completions on KugelAudio's AI gateway, the model id sent as written
+      // ("auto" too: the gateway resolves it to KugelAudio's own LLM). No reasoning option is
+      // sent; sampling goes only when the agent set it.
       return {
         model: createOpenAICompatible({
           name: "kugelaudio",
@@ -73,8 +69,6 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
           apiKey: config.apiKey,
           includeUsage: streamUsage,
           fetch: keepAliveFetch,
-          // "auto" names no model, so KugelAudio runs the one it picks for the account.
-          ...(modelName === "auto" ? { transformRequestBody: withoutModel } : {}),
         })(modelName),
         temperature: config.temperature,
         topP: config.topP,
@@ -137,7 +131,7 @@ function openaiCompatibleProviderOptions(
 const strictRefused = new Set<string>();
 
 /** The `strict` key of the model `options.llm` names, or null when its tools are not sent
- * strict: only KugelAudio's endpoint is known to decode under the schema. */
+ * strict: only KugelAudio's gateway is known to decode under the schema. */
 function strictKey(options: AiSdkAgentOptions): string | null {
   const config = resolveLlmProvider(options.llm);
   return config.kind === "kugelaudio" ? `${config.baseUrl} ${config.model}` : null;
