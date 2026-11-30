@@ -47,6 +47,6 @@ function ReachSales() {
 
 | Version | Changes |
 |---|---|
-| v1.29.0 | `warm` option, the `declined` outcome and `targetReply` added |
+| v1.31.0 | `warm` option, the `declined` outcome and `targetReply` added |
 | v1.15.0 | `onEnded` added |
 | v1.9.0 | `useTransferCall` introduced |

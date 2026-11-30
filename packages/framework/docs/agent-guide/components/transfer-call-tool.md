@@ -36,6 +36,6 @@ With `warm`, the caller is put through only when the person says yes:
 
 | Version | Changes |
 |---|---|
-| v1.29.0 | `warm` added |
+| v1.31.0 | `warm` added |
 | v1.15.0 | `onEnded` added |
 | v1.9.0 | `<TransferCallTool>` introduced |
