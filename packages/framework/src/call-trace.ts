@@ -30,12 +30,13 @@ export type TransferTrace = {
  * One step of a warm transfer's consultation with the person at the transfer number, as the
  * call's record shows it (`curb.transfer_consult_<kind>`). `durationMs`: for `answered`, how long
  * it rang since `started`; for `ended`, how long the consultation ran since `answered`, absent
- * when nobody answered. What was said (`turn`) goes to the observer only, never onto a span.
+ * when nobody answered. `overlapped` marks a line the person began before the agent's line had
+ * played to its end. What was said (`turn`) goes to the observer only, never onto a span.
  */
 export type ConsultTraceEvent =
   | { kind: "started"; transferId: string }
   | { kind: "answered"; transferId: string; durationMs: number }
-  | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string; overlapped?: true }
+  | { kind: "turn"; transferId: string; speaker: "agent" | "target"; text: string; overlapped?: boolean }
   | { kind: "decision"; transferId: string; decision: string; attempt: 1 | 2 }
   | { kind: "ended"; transferId: string; decision: string; reason: string; durationMs?: number };
 
