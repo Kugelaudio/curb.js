@@ -35,11 +35,10 @@ import {
  * else ends their leg, and the agent takes the caller back with the outcome.
  *
  * How often a reply was unclear is counted here, never by the model: the first unclear reply is
- * asked again, the second declines. The consultation time bounds the wait for the person, never
- * the agent's own words or reading: it starts once the brief has played, and a reply heard before
- * it ran out and not decided yet gets one grace to be read. A yes, a no or a mailbox then counts
- * as ever; anything else, or a grace that runs out too, ends the consultation unanswered,
- * without asking again.
+ * asked again, the second declines. The consultation time is the person's: it starts once the
+ * brief has played and runs only while they could be answering, never while the agent speaks or
+ * the model reads, so a reply given in time always counts. The consultation as a whole ends
+ * unanswered once it took that time and `capMs` more from the pickup.
  *
  * Browser-safe: what needs a room or a model comes from the voice host as a
  * {@link WarmTransferHost}, attached per call.
@@ -97,8 +96,9 @@ export function warmTransferHostOf(info: AgentInfoStore): WarmTransferHost | und
   return warmHostByRuntime.get(info);
 }
 
-/** How long the person has to answer, once the agent's brief has played, when the request names
- * nothing. */
+/** How long the person has to answer when the request names nothing. That time is theirs: it
+ * counts from the end of the agent's brief, and only while the agent neither speaks nor reads a
+ * reply. */
 export const DEFAULT_CONSULT_TIMEOUT_SECONDS = 45;
 export const MIN_CONSULT_TIMEOUT_SECONDS = 10;
 export const MAX_CONSULT_TIMEOUT_SECONDS = 120;
@@ -112,9 +112,9 @@ export const CONNECT_WAIT_MS = 45_000;
 export interface WarmTiming {
   /** How long the agent waits for the person's greeting before it says the brief. */
   greetingMs: number;
-  /** From the person's pickup: how long until the consultation time starts even though the brief
-   * has not finished playing. The time otherwise starts when it has. */
-  briefMs: number;
+  /** From the person's pickup: how much longer than the consultation time the consultation may
+   * take as a whole, the agent's lines and the model's readings included. */
+  capMs: number;
   /** How long the model may take over one reply before the agent asks again. */
   readingMs: number;
   /** How long one request for a reading may take before the same request is sent a second time,
@@ -128,8 +128,6 @@ export interface WarmTiming {
   overlapMs: number;
   /** After the end: how long a late `call.transfer.result` is still taken. */
   lingerMs: number;
-  /** After the consultation time ran out: how long a reply heard before it may still be read. */
-  graceMs: number;
   /** The consultation room ended, or could not be joined, while the phone still rang: how long
    * the host's own result is awaited before the transfer fails. */
   resultWaitMs: number;
@@ -137,13 +135,12 @@ export interface WarmTiming {
 
 const TIMING: WarmTiming = {
   greetingMs: 2_500,
-  briefMs: 30_000,
+  capMs: 40_000,
   readingMs: 10_000,
-  secondReadingMs: 3_000,
+  secondReadingMs: 4_000,
   connectMs: CONNECT_WAIT_MS,
   overlapMs: 300,
   lingerMs: 15_000,
-  graceMs: 10_000,
   resultWaitMs: 15_000,
 };
 
@@ -228,8 +225,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     stage: "greeting" | "briefing" | "listening";
     /** How many replies so far were unclear. */
     unclear: number;
-    /** The consultation time ran out while a reply was being read; that reading is the last. */
-    overtime: boolean;
+    /** The person's time to answer, from the end of the brief: what is left of it, and since
+     * when it runs (null while the agent speaks or the model reads). `run` numbers its stretches. */
+    clock: { leftMs: number; since: number | null; run: number } | null;
     /** The model was too slow to read a reply once already. */
     slow: boolean;
     /** Replies of the person no reading covers yet, and when the earliest of them was heard. */
@@ -268,7 +266,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     ended: null,
     stage: "greeting",
     unclear: 0,
-    overtime: false,
+    clock: null,
     slow: false,
     unheard: 0,
     replyAt: null,
@@ -286,13 +284,14 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     gotResult: false,
     over: false,
   };
-  const waits: Record<"dial" | "consult" | "greeting" | "brief" | "roomGone", Timer | null> = {
+  const waits: Record<"dial" | "consult" | "greeting" | "cap" | "roomGone", Timer | null> = {
     dial: null,
     consult: null,
     greeting: null,
-    brief: null,
+    cap: null,
     roomGone: null,
   };
+  const consultMs = (request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS) * 1000;
   const settled = () => now.phase === "ended" || now.phase === "handed_off";
   const closeLeg = () => {
     now.legClosed = true;
@@ -373,6 +372,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     askTwice((signal) => host.ask(reading, signal), {
       afterMs: timing.secondReadingMs,
       signal: controller.signal,
+      // An answer without a decision does not end the reading while the other request runs.
+      usable: (response) => readConsultDecision(response) !== null,
       onSecond: () =>
         log(`[curb] warm transfer ${transferId}: no reading after ${timing.secondReadingMs} ms; asking the model a second time`),
     }).then(
@@ -450,28 +451,47 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   /** The consultation time: how long the person has to answer. It starts once the brief has
    * played, so the agent's own words never use it up. */
   const startClock = () => {
-    if (waits.consult !== null || now.overtime || now.phase !== "consulting") return;
-    cancel(waits.brief);
-    waits.brief = null;
-    const consultSeconds = request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS;
-    waits.consult = after(consultSeconds * 1000, clockRanOut);
+    if (now.clock === null && now.phase === "consulting") now.clock = { leftMs: consultMs, since: null, run: 0 };
   };
-  const clockRanOut = () => {
-    waits.consult = null;
-    if (now.phase !== "consulting") return;
-    const replyPending = now.asking !== null || now.unheard > 0;
-    if (now.overtime) log(`[curb] warm transfer ${transferId}: the reply was not read within the grace either`);
-    if (now.overtime || !replyPending) {
-      end("no_answer", "no_answer", "consult_timeout");
-      return;
+  /** Let the consultation time run only while the person could be answering: not while the agent
+   * speaks to them, and not while the model reads what they said. Called after everything the
+   * loop handles, so the time is theirs alone. */
+  const syncClock = () => {
+    const clock = now.clock;
+    if (clock === null) return;
+    const theirs = now.phase === "consulting" && now.speaking === null && now.asking === null;
+    if (theirs && clock.since === null) {
+      clock.since = Date.now();
+      const run = ++clock.run;
+      waits.consult = after(clock.leftMs, () => clockRanOut(run));
+    } else if (!theirs && clock.since !== null) {
+      clock.leftMs = Math.max(0, clock.leftMs - (Date.now() - clock.since));
+      clock.since = null;
+      cancel(waits.consult);
+      waits.consult = null;
     }
-    // The time bounds waiting for the person, not reading what they said in it.
-    now.overtime = true;
-    const why = now.asking
-      ? `while the model read a reply (for ${Date.now() - now.asking.at} ms)`
-      : "while a reply waited for the agent's line to finish";
-    log(`[curb] warm transfer ${transferId}: the consultation time ran out ${why}; it may take ${timing.graceMs} ms more`);
-    waits.consult = after(timing.graceMs, clockRanOut);
+  };
+  /** The person's time ran out, in the stretch `run` of the clock. */
+  const clockRanOut = (run: number) => {
+    const clock = now.clock;
+    // A stretch that ended meanwhile (the person spoke, the agent answers) is not this one.
+    if (clock === null || clock.since === null || clock.run !== run) return;
+    waits.consult = null;
+    clock.leftMs = 0;
+    clock.since = null;
+    log(`[curb] warm transfer ${transferId}: the person did not answer within their ${consultMs} ms`);
+    end("no_answer", "no_answer", "consult_timeout");
+  };
+  /** The consultation as a whole took too long, whatever is going on in it. */
+  const tookTooLong = () => {
+    waits.cap = null;
+    if (now.phase !== "consulting") return;
+    const what = now.asking ? "the model was reading a reply" : now.speaking ? "the agent was speaking" : "nobody was speaking";
+    log(
+      `[curb] warm transfer ${transferId}: the consultation took longer than ${consultMs + timing.capMs} ms from the pickup ` +
+        `(${what}); it ends unanswered`,
+    );
+    end("no_answer", "no_answer", "consult_timeout");
   };
 
   /**
@@ -505,12 +525,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     trace?.consult({ kind: "answered", transferId, durationMs: now.answeredAt - startedAt });
     now.phase = "consulting";
     now.stage = "greeting";
-    waits.brief = after(timing.briefMs, () => {
-      waits.brief = null;
-      if (now.phase !== "consulting") return;
-      log(`[curb] warm transfer ${transferId}: the brief had not finished after ${timing.briefMs} ms; the consultation time starts now`);
-      startClock();
-    });
+    waits.cap = after(consultMs + timing.capMs, tookTooLong);
     waits.greeting = after(timing.greetingMs, () => {
       if (now.stage === "greeting" && now.phase === "consulting") sayBrief();
     });
@@ -535,10 +550,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     }
     now.unheard += 1;
     now.replyAt ??= Date.now();
-    // A reading of the words before these is stale: read them all again. Past the time, though,
-    // the reading under way is the last: words after it never restart it.
-    const restart = now.overtime ? !now.asking && !now.speaking : now.asking !== null || !now.speaking;
-    if (restart) read();
+    // A reading of the words before these is stale: read them all again.
+    if (now.asking !== null || !now.speaking) read();
   };
   const onTarget = (event: ConsultTargetEvent) => {
     if (event.type === "joined") targetJoined();
@@ -578,8 +591,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     now.reading = null;
     now.replyAt = null;
     if (now.phase !== "consulting") return;
-    if (now.overtime) end("no_answer", "no_answer", "consult_timeout");
-    else if (now.slow) end("failed", "failed", "error");
+    if (now.slow) end("failed", "failed", "error");
     else {
       now.slow = true;
       say(request.brief);
@@ -622,8 +634,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       log(`[curb] warm transfer ${transferId}: the person's reply began before the agent's line had played, so it is no yes; asking again`);
       // Asked again once, never counted as unclear: the person did not fail to answer, the agent
       // could not take the answer. A second one must not end as the person declining either.
-      if (now.overtime) end("no_answer", "no_answer", "consult_timeout");
-      else if (now.early) end("failed", "failed", "spoken_over");
+      if (now.early) end("failed", "failed", "spoken_over");
       else {
         now.early = true;
         say(again || request.brief);
@@ -633,8 +644,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       close({ decision: "connect", reason: "confirmed", send: true }, true);
     } else if (decision === "no") end("declined", "decline", "declined", { farewell: true });
     else if (decision === "voicemail") end("no_answer", "no_answer", "voicemail");
-    // Unclear: asked once more, never past the consultation time, and the second declines.
-    else if (now.overtime) end("no_answer", "no_answer", "consult_timeout");
+    // Unclear: asked once more, and the second declines.
     else if (now.unclear > 0) end("declined", "decline", "unclear_twice", { farewell: true });
     else {
       now.unclear = 1;
@@ -749,6 +759,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     while (!(settled() && now.closing === null)) {
       while (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
       queue.shift()!();
+      syncClock();
     }
 
     const targetReply = targetLines.join(" ");

@@ -312,34 +312,34 @@ describe("warm transfer", () => {
     expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "no_answer", reason: "consult_timeout", durationMs: 10_000 });
   });
 
-  it("takes a yes the model was still reading when the consultation time ran out", async () => {
+  it("does not count the model's reading against the person's time", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "yes" }], { askMs: 4_000 });
-    const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
+    const fake = fakeHost([{ decision: "yes" }], { askMs: 3_000 });
+    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(8_000);
     fake.says("Yes, of course, put them through.");
-    await vi.advanceTimersByTimeAsync(4_000);
+    // Read until 11 s, past the 10 s the person had: their answer came in time, and counts.
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]);
     expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "yes", attempt: 1 }]);
-    expect(lines.some((line) => line.includes("ran out while the model read"))).toBe(true);
     fake.handOff();
     await expect(outcome).resolves.toMatchObject({ outcome: "answered", targetReply: "Yes, of course, put them through." });
   });
 
-  it("reads a reply heard in time once its own line has played, even past the consultation time", async () => {
+  it("reads a reply said over the agent's line once that line has played", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
     const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }, { decision: "no" }], {
       askMs: 2_000,
       sayMs: 9_000,
     });
-    const { outcome, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
+    const { outcome } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
-    // The brief plays until 9 s, so the time runs out at 19 s.
+    // The brief plays until 9 s.
     await vi.advanceTimersByTimeAsync(9_500);
     fake.says("What?");
     // Read as unclear at 11.5 s; the question asked again plays until 20.5 s. Said over it, a
@@ -348,7 +348,6 @@ describe("warm transfer", () => {
     fake.says("No, not now.");
     await vi.advanceTimersByTimeAsync(4_500);
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
-    expect(lines.some((line) => line.includes("ran out while a reply waited for the agent's line"))).toBe(true);
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
 
@@ -367,7 +366,30 @@ describe("warm transfer", () => {
     expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 19_000 });
   });
 
-  it("starts the consultation time anyway when the brief does not finish", async () => {
+  it("stops the person's time while the model reads and the agent speaks, and goes on with what is left", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }], { askMs: 3_000, sayMs: 2_000 });
+    const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    // The brief plays until 2 s. The person replies at 10 s: 8 s of their 10 are used.
+    await vi.advanceTimersByTimeAsync(10_000);
+    fake.says("Hmm?");
+    // Read until 13 s, asked again until 15 s: none of that is the person's time. They have the
+    // 2 s that were left, until 17 s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fake.log).toContain("say Can you take the call now?");
+    await vi.advanceTimersByTimeAsync(1_990);
+    expect(call.decisions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer", targetReply: "Hmm?" });
+    expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "no_answer", reason: "consult_timeout", durationMs: 17_000 });
+    expect(lines.some((line) => line.includes("the person did not answer within their 10000 ms"))).toBe(true);
+  });
+
+  it("ends a consultation that takes too long as a whole, even when the brief never finishes", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
     const fake = fakeHost([], { sayMs: 600_000 });
@@ -375,16 +397,17 @@ describe("warm transfer", () => {
       call,
       fake,
       { ...REQUEST, consultTimeoutSeconds: 10 },
-      { greetingMs: 0, briefMs: 30_000 },
+      { greetingMs: 0, capMs: 40_000 },
     );
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
-    await vi.advanceTimersByTimeAsync(39_990);
+    // The person's time never started; the whole may take their 10 s and 40 s more.
+    await vi.advanceTimersByTimeAsync(49_990);
     expect(call.decisions()).toEqual([]);
     await vi.advanceTimersByTimeAsync(10);
     await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
-    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 40_000 });
-    expect(lines.some((line) => line.includes("the brief had not finished after 30000 ms"))).toBe(true);
+    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 50_000 });
+    expect(lines.some((line) => line.includes("took longer than 50000 ms from the pickup (the agent was speaking)"))).toBe(true);
   });
 
   it("asks the model a second time when a reading takes long, and takes the answer that comes first", async () => {
@@ -399,19 +422,19 @@ describe("warm transfer", () => {
     fake.joined();
     await vi.advanceTimersByTimeAsync(1_000);
     fake.says("No, not now.");
-    await vi.advanceTimersByTimeAsync(2_990);
+    await vi.advanceTimersByTimeAsync(3_990);
     expect(fake.requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(10);
     expect(fake.requests).toHaveLength(2);
     expect(fake.requests[1]).toEqual(fake.requests[0]);
     await vi.advanceTimersByTimeAsync(500);
-    // Read 3.5 s after the reply, long before the 10 s a reading may take: the person is not
-    // asked again, and the request nobody waits for is cancelled.
-    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "no", attempt: 1, readMs: 3_500 });
+    // Read 4.5 s after the reply, long before the 10 s a reading may take: the person is not
+    // asked again, their no is a no, and the request nobody waits for is cancelled.
+    expect(events.find((event) => event.kind === "decision")).toMatchObject({ decision: "no", attempt: 1, readMs: 4_500 });
     expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(1);
     expect(fake.log.filter((line) => line === "reading aborted")).toHaveLength(1);
     expect(lines.some((line) => line.includes("asking the model a second time"))).toBe(true);
-    expect(lines.some((line) => line.includes("in 3500 ms (the second request answered)"))).toBe(true);
+    expect(lines.some((line) => line.includes("in 4500 ms (the second request answered)"))).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
@@ -476,44 +499,30 @@ describe("warm transfer", () => {
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
 
-  it("gives a reading one grace past the consultation time, and no more", async () => {
+  it("ends a reading that outlasts the whole consultation, and never decides for the person", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "yes" }], { askMs: 30_000 });
-    const { outcome, events } = start(
+    const fake = fakeHost([{ decision: "yes" }], { askMs: 600_000 });
+    const { outcome, events, lines } = start(
       call,
       fake,
       { ...REQUEST, consultTimeoutSeconds: 10 },
-      { greetingMs: 0, readingMs: 60_000 },
+      { greetingMs: 0, readingMs: 600_000 },
     );
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();
     await vi.advanceTimersByTimeAsync(8_000);
     fake.says("Yes, sure.");
-    await vi.advanceTimersByTimeAsync(11_990);
+    // The reading stops the person's time, never the whole: 10 s and 40 s more from the pickup.
+    await vi.advanceTimersByTimeAsync(41_990);
     expect(call.decisions()).toEqual([]);
     await vi.advanceTimersByTimeAsync(10);
     await expect(outcome).resolves.toMatchObject({ outcome: "no_answer", targetReply: "Yes, sure." });
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
     expect(fake.log).toContain("reading aborted");
     expect(events.some((event) => event.kind === "decision")).toBe(false);
-    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 20_000 });
-  });
-
-  it("asks nothing again once the consultation time ran out", async () => {
-    vi.useFakeTimers();
-    const call = phoneCall();
-    const fake = fakeHost([{ decision: "unclear", say: "Sorry, can you take the call now?" }], { askMs: 4_000 });
-    const { outcome, events } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 });
-    await vi.advanceTimersByTimeAsync(0);
-    fake.joined();
-    await vi.advanceTimersByTimeAsync(8_000);
-    fake.says("Hmm?");
-    await vi.advanceTimersByTimeAsync(4_000);
-    await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
-    expect(fake.log).not.toContain("say Sorry, can you take the call now?");
-    expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ decision: "unclear" }]);
-    expect(events.at(-1)).toMatchObject({ kind: "ended", decision: "no_answer", reason: "consult_timeout", durationMs: 12_000 });
+    expect(events.at(-1)).toMatchObject({ kind: "ended", reason: "consult_timeout", durationMs: 50_000 });
+    expect(lines.some((line) => line.includes("(the model was reading a reply)"))).toBe(true);
   });
 
   it("never takes words the person began before its question had played for a yes", async () => {
