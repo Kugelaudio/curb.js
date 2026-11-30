@@ -198,8 +198,8 @@ What happens:
 3. Each reply gets one decision from the model: yes, no, unclear, or a mailbox. The model first
    says what kind of reply it is, and only an answer to the question can be a yes: a greeting or
    an "are you there?" is unclear, whatever word it begins with. A yes beside a greeting ("Yes,
-   hello?") counts only when the person also says, in words of their own, that they take the
-   call. Words the
+   hello?") is unclear too, so someone who greets and agrees in one breath is asked the short
+   question once more. Words the
    person began before the agent's question had played to its end are never taken as a yes, since
    they had not heard it: the agent asks again with a short question, without counting that as
    an unclear reply. A second such yes ends the transfer `failed`, never `declined`. Their yes, in any

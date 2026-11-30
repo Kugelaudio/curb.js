@@ -49,6 +49,8 @@ export type ConsultTraceEvent =
       waitedMs: number;
       /** What kind of reply the model called it, when it said. */
       reply?: string;
+      /** Whether the model said the reply contains a greeting, when it said. */
+      greets?: boolean;
       /** The model's own decision, when the transfer did not take it. */
       modelDecision?: string;
     }

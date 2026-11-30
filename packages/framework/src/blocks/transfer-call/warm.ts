@@ -616,6 +616,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     const readMs = Date.now() - asking.at;
     log(
       `[curb] warm transfer ${transferId}: read the reply as ${decision} (reply ${reading?.reply ?? "not named"}` +
+        `${reading?.greets === undefined ? "" : reading.greets ? ", greets" : ", no greeting"}` +
         `${modelDecision ? `, the model said ${modelDecision}` : ""}) in ${readMs} ms` +
         `${second ? " (the second request answered)" : ""}`,
     );
@@ -628,6 +629,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       readMs,
       waitedMs: asking.waitedMs,
       ...(reading?.reply ? { reply: reading.reply } : {}),
+      ...(reading?.greets === undefined ? {} : { greets: reading.greets }),
       ...(modelDecision ? { modelDecision } : {}),
     });
     if (again !== null) {

@@ -98,7 +98,7 @@ function fakeHost(
       }
       const next = readings.shift() ?? { decision: "unclear" };
       if (next instanceof Error) throw next;
-      return { text: "", toolCalls: [{ id: `c-${requests.length}`, name: CONSULT_DECISION_TOOL, input: { greets: false, accepts: false, reply: "answer", say: "", ...next } }] };
+      return { text: "", toolCalls: [{ id: `c-${requests.length}`, name: CONSULT_DECISION_TOOL, input: { greets: false, reply: "answer", say: "", ...next } }] };
     },
   };
   const target = (event: ConsultTargetEvent) => {
@@ -670,9 +670,10 @@ describe("warm transfer", () => {
   it("puts nobody through on a greeting the model called a yes, long after its question", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    // The person heard the whole question, said nothing for ten seconds, then "Ja, hallo?".
+    // The person heard the whole question, said nothing for ten seconds, then "Ja, hallo.". The
+    // model calls that an answer and a yes, as it did on a real call, and says that it greets.
     const fake = fakeHost(
-      [{ reply: "greeting", decision: "yes", say: "Ich stelle Sie jetzt durch.", ask: "Können Sie das Gespräch jetzt übernehmen?" }],
+      [{ greets: true, reply: "answer", decision: "yes", say: "Ich stelle Sie jetzt durch.", ask: "Können Sie das Gespräch jetzt übernehmen?" }],
       { sayMs: 1_000 },
     );
     const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 30 }, { greetingMs: 0 });
@@ -689,9 +690,9 @@ describe("warm transfer", () => {
     ]);
     // The record shows what the model called the reply, and that its yes was not taken.
     expect(events.filter((event) => event.kind === "decision")).toMatchObject([
-      { kind: "decision", transferId: "t-1", decision: "unclear", attempt: 1, reply: "greeting", modelDecision: "yes" },
+      { kind: "decision", transferId: "t-1", decision: "unclear", attempt: 1, reply: "answer", greets: true, modelDecision: "yes" },
     ]);
-    expect(lines.some((line) => line.includes("read the reply as unclear (reply greeting, the model said yes)"))).toBe(true);
+    expect(lines.some((line) => line.includes("read the reply as unclear (reply answer, greets, the model said yes)"))).toBe(true);
     expect(call.decisions()).toEqual([]);
     expect(fake.log).not.toContain("say Ich stelle Sie jetzt durch.");
     expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?");
@@ -715,7 +716,7 @@ describe("warm transfer", () => {
     await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("No, not now.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
-    expect(lines.some((line) => line.includes("read the reply as no (reply answer) in "))).toBe(true);
+    expect(lines.some((line) => line.includes("read the reply as no (reply answer, no greeting) in "))).toBe(true);
   });
 
   it("takes a no the person began over its question", async () => {

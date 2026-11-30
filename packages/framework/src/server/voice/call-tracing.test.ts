@@ -92,12 +92,16 @@ describe("a traced call", () => {
 
     const callTrace = callTraceOf(call.runtime.info)!;
     callTrace.consult({ kind: "turn", transferId: "t-1", speaker: "target", text: "Yes, put Anna through." });
-    callTrace.consult({ kind: "decision", transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400 });
+    callTrace.consult({ kind: "decision", transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400, reply: "answer", greets: false });
     closed();
 
     expect(event.mock.calls).toEqual([
       ["transfer_consult_turn", { transferId: "t-1", speaker: "target", text: "Yes, put Anna through." }, undefined],
-      ["transfer_consult_decision", { transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400 }, undefined],
+      [
+        "transfer_consult_decision",
+        { transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400, reply: "answer", greets: false },
+        undefined,
+      ],
     ]);
     const [root] = exporter.getFinishedSpans();
     expect(root!.events.map((span) => [span.name, span.attributes])).toEqual([
@@ -108,6 +112,8 @@ describe("a traced call", () => {
           "curb.transfer.attempt": 1,
           "curb.transfer.read_ms": 1800,
           "curb.transfer.waited_ms": 400,
+          "curb.transfer.reply": "answer",
+          "curb.transfer.greets": false,
         },
       ],
     ]);
