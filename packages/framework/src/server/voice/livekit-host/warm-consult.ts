@@ -85,6 +85,10 @@ export async function joinConsultRoom(
 
 /** The consultation's agent: speaks only what it is told, and hands every turn of the person
  * on, never answering one itself. */
+/** After the person stopped speaking: how long past the longest wait for a turn's end a start of
+ * speech still belongs to a turn to come. */
+const SPEECH_START_SLACK_MS = 1_000;
+
 class ConsultAgent extends voice.Agent {
   constructor(private readonly heard: (text: string) => void) {
     // Never reaches a model: no reply is ever generated in this session.
@@ -186,15 +190,30 @@ export async function startConsultLeg(options: ConsultLegOptions): Promise<Consu
       if (result.status === "rejected") options.log(`closing the consultation left something behind: ${errorText(result.reason)}`);
     }
   };
-  // When the person begins to speak: the transfer tells words begun over its question from an
-  // answer to it by this.
+  // When the person began the speech a turn completes: the transfer tells words begun over its
+  // question from an answer to it by this. A start no turn follows (a cough, line noise) is
+  // forgotten: past the longest wait for a turn's end, the next start is a new one, and a turn
+  // that only comes then names none. A pause inside what they say keeps the first start.
+  const forgetMs = Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000) + SPEECH_START_SLACK_MS;
+  const speech: { beganAt: number | null; endedAt: number | null } = { beganAt: null, endedAt: null };
+  const stale = (now: number) => speech.endedAt !== null && now - speech.endedAt > forgetMs;
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
-    if (!closed && event.newState === "speaking") events.emit({ type: "speaking" });
+    if (closed) return;
+    const now = Date.now();
+    if (event.newState === "speaking") {
+      if (speech.beganAt === null || stale(now)) speech.beganAt = now;
+      speech.endedAt = null;
+    } else if (speech.beganAt !== null && speech.endedAt === null) speech.endedAt = now;
   });
+  const heard = (text: string) => {
+    const beganAt = stale(Date.now()) ? null : speech.beganAt;
+    speech.beganAt = speech.endedAt = null;
+    events.emit({ type: "turn", text, ...(beganAt === null ? {} : { beganAt }) });
+  };
   try {
     await room.startSession({
       session,
-      agent: new ConsultAgent((text) => events.emit({ type: "turn", text })),
+      agent: new ConsultAgent(heard),
       // The person is on a phone: nothing is typed in this room.
       onTypedText: async () => {},
     });
