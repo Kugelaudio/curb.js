@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { AgentRunResponse } from "../../llm/types.js";
 import { CONSULT_DECISION_TOOL, consultDecisionRequest, readConsultDecision } from "./consult-decision.js";
 
-const answer = (input: Record<string, unknown>): AgentRunResponse => ({
+/** The model's call as it came. */
+const raw = (input: Record<string, unknown>): AgentRunResponse => ({
   text: "",
   toolCalls: [{ id: "c-1", name: CONSULT_DECISION_TOOL, input }],
 });
+
+/** The model's call for a reply with no greeting in it, unless `input` says otherwise. */
+const answer = (input: Record<string, unknown>): AgentRunResponse => raw({ greets: false, accepts: false, ...input });
 
 describe("the reading of a reply in a warm transfer's consultation", () => {
   it("asks the model what kind of reply it is before what it means", () => {
@@ -14,14 +18,17 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
       properties: Record<string, { enum?: string[] }>;
       required: string[];
     };
-    // First what the reply is, then what it means: the order the model fills them in.
-    expect(Object.keys(schema.properties).slice(0, 2)).toEqual(["reply", "decision"]);
+    // First what the words contain, then what kind of reply it is, then what it means: the order
+    // the model fills them in.
+    expect(Object.keys(schema.properties).slice(0, 4)).toEqual(["greets", "accepts", "reply", "decision"]);
     expect(schema.properties.reply!.enum).toEqual(["answer", "greeting", "question", "other"]);
-    expect(schema.required).toContain("reply");
+    expect(schema.required).toEqual(expect.arrayContaining(["greets", "accepts", "reply"]));
     // A greeting is no agreement, also when it begins with a word like yes; a plain yes stays one.
     expect(request.systemPrompt).toContain("has not agreed to anything");
     expect(request.systemPrompt).toContain("also when it begins with a word like yes");
     expect(request.systemPrompt).toContain("A plain yes to your question is a yes");
+    // A yes beside a greeting is how a phone is picked up, not an agreement.
+    expect(request.systemPrompt).toContain("A yes beside a greeting is not an agreement");
   });
 
   it("takes a yes only for a reply that answers the question", () => {
@@ -87,5 +94,62 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
       modelDecision: "yes",
     });
     expect(readConsultDecision(answer({ reply: 1, decision: "yes", say }))).toEqual({ decision: "unclear", modelDecision: "yes" });
+  });
+
+  it("takes no yes from a reply that greets, unless it says in words of its own that they take the call", () => {
+    const say = "Ich stelle Sie jetzt durch.";
+    const ask = "Können Sie das Gespräch jetzt übernehmen?";
+    // "Ja, hallo." after the whole question: the model called it an answer and a yes on a real
+    // call. It greets and says nothing of its own about the call, so the agent asks again, and
+    // the record shows a greeting and what the model decided.
+    expect(readConsultDecision(raw({ greets: true, accepts: false, reply: "answer", decision: "yes", say, ask }))).toEqual({
+      decision: "unclear",
+      say: ask,
+      ask,
+      reply: "greeting",
+      modelDecision: "yes",
+    });
+    // "Hallo, ja, stellen Sie durch.": a greeting, and an agreement in words of its own.
+    expect(readConsultDecision(raw({ greets: true, accepts: true, reply: "answer", decision: "yes", say, ask }))).toEqual({
+      decision: "yes",
+      say,
+      ask,
+      reply: "answer",
+    });
+    // "Ja.": a plain yes to the question, with no greeting, stays a yes.
+    expect(readConsultDecision(raw({ greets: false, accepts: false, reply: "answer", decision: "yes", say, ask }))).toEqual({
+      decision: "yes",
+      say,
+      ask,
+      reply: "answer",
+    });
+    // A no beside a greeting is a no: it puts nobody through.
+    expect(readConsultDecision(raw({ greets: true, accepts: false, reply: "answer", decision: "no", say: "Auf Wiederhören." }))).toEqual({
+      decision: "no",
+      say: "Auf Wiederhören.",
+      reply: "answer",
+    });
+  });
+
+  it("takes no yes from a model that does not say whether the reply greets", () => {
+    const ask = "Can you take the call now?";
+    // Nothing says the reply is free of a greeting, so nothing says it is an agreement.
+    expect(readConsultDecision(raw({ reply: "answer", decision: "yes", say: "Putting them through.", ask }))).toEqual({
+      decision: "unclear",
+      say: ask,
+      ask,
+      reply: "answer",
+      modelDecision: "yes",
+    });
+    expect(readConsultDecision(raw({ greets: "no", accepts: true, reply: "answer", decision: "yes", say: "", ask }))).toMatchObject({
+      decision: "unclear",
+      modelDecision: "yes",
+    });
+    // A greeting needs the model's own word that they accept: left out, it is not given.
+    expect(readConsultDecision(raw({ greets: true, reply: "answer", decision: "yes", say: "", ask }))).toMatchObject({
+      decision: "unclear",
+      reply: "greeting",
+      modelDecision: "yes",
+    });
   });
 });
