@@ -55,7 +55,7 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
     });
   });
 
-  it("leaves every other decision as the model gave it, and a yes from a model that names no kind", () => {
+  it("leaves every other decision as the model gave it, whatever kind it names", () => {
     expect(readConsultDecision(answer({ reply: "greeting", decision: "no", say: "Goodbye.", ask: "" }))).toEqual({
       decision: "no",
       say: "Goodbye.",
@@ -65,9 +65,27 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
       decision: "voicemail",
       reply: "other",
     });
-    expect(readConsultDecision(answer({ decision: "yes", say: "Putting them through." }))).toEqual({
-      decision: "yes",
-      say: "Putting them through.",
+    // A no needs no kind: it puts nobody through.
+    expect(readConsultDecision(answer({ decision: "no", say: "Goodbye." }))).toEqual({ decision: "no", say: "Goodbye." });
+  });
+
+  it("takes no yes from a model that does not say the reply is an answer", () => {
+    const say = "I am putting the caller through now.";
+    const ask = "Can you take the call now?";
+    // No kind at all: nothing says the person answered the question, so the agent asks again.
+    expect(readConsultDecision(answer({ decision: "yes", say, ask }))).toEqual({
+      decision: "unclear",
+      say: ask,
+      ask,
+      modelDecision: "yes",
     });
+    // A kind the tool does not know is no kind.
+    expect(readConsultDecision(answer({ reply: "agreement", decision: "yes", say, ask }))).toEqual({
+      decision: "unclear",
+      say: ask,
+      ask,
+      modelDecision: "yes",
+    });
+    expect(readConsultDecision(answer({ reply: 1, decision: "yes", say }))).toEqual({ decision: "unclear", modelDecision: "yes" });
   });
 });

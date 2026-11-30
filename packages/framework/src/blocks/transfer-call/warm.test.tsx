@@ -98,7 +98,7 @@ function fakeHost(
       }
       const next = readings.shift() ?? { decision: "unclear" };
       if (next instanceof Error) throw next;
-      return { text: "", toolCalls: [{ id: `c-${requests.length}`, name: CONSULT_DECISION_TOOL, input: { say: "", ...next } }] };
+      return { text: "", toolCalls: [{ id: `c-${requests.length}`, name: CONSULT_DECISION_TOOL, input: { reply: "answer", say: "", ...next } }] };
     },
   };
   const target = (event: ConsultTargetEvent) => {

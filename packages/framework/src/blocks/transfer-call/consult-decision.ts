@@ -10,7 +10,8 @@ import type { ToolDefinition } from "../../types.js";
  * The tool asks first what kind of reply it is (`reply`), then what it means. Only a reply that
  * answers the question can be a yes: someone who greets, or checks whether anyone is there, has
  * agreed to nothing, whatever word they begin with ("Ja, hallo?"). A yes the model gives a reply
- * it does not call an answer reads as `unclear`, and the caller is not put through.
+ * it does not call an answer reads as `unclear`, and the caller is not put through. That holds
+ * for a yes that names no kind too: the kind is what says the person answered the question.
  */
 
 /** What the model reads one reply of the person as. */
@@ -132,11 +133,17 @@ export function readConsultDecision(response: AgentRunResponse): ConsultReading 
     if (decision === undefined) continue;
     const say = typeof call.input.say === "string" ? call.input.say.trim() : "";
     const ask = typeof call.input.ask === "string" ? call.input.ask.trim() : "";
-    // A yes to a reply the model itself calls a greeting, a question or something else is no
-    // agreement. What is said next is the question again, never that the caller is put through.
+    // A yes counts only for a reply the model calls an answer. One it calls a greeting, a question
+    // or something else is no agreement, and neither is one whose kind it left out or made up.
+    // What is said next is the question again, never that the caller is put through.
     const kind = REPLY_KINDS.find((known) => known === call.input.reply);
-    if (decision === "yes" && kind !== undefined && kind !== "answer") {
-      return { decision: "unclear", ...(ask ? { say: ask, ask } : {}), reply: kind, modelDecision: decision };
+    if (decision === "yes" && kind !== "answer") {
+      return {
+        decision: "unclear",
+        ...(ask ? { say: ask, ask } : {}),
+        ...(kind === undefined ? {} : { reply: kind }),
+        modelDecision: decision,
+      };
     }
     return { decision, ...(say ? { say } : {}), ...(ask ? { ask } : {}), ...(kind === undefined ? {} : { reply: kind }) };
   }
