@@ -131,7 +131,7 @@ export function Handoff({
     if (!reason || !summary || !announce) {
       throw new ToolInputError(
         `${name} needs reason (caller_requested or agent_stuck), summary (what the person taking over should know) ` +
-          `and announce (the one sentence you say to the caller before connecting them, in their language). ` +
+          `and announce (the one sentence the tool says to the caller before connecting them, in their language). ` +
           `Nobody was called; call ${name} again with all three.`,
       );
     }
@@ -223,7 +223,8 @@ export function Handoff({
             announce: {
               type: "string",
               description:
-                'The one sentence you say to the caller before connecting them, in their language, for example "One moment, I am connecting you to a colleague."',
+                "The one sentence the tool says to the caller before connecting them, in their language, for example " +
+                '"One moment, I am connecting you to a colleague." Pass it here and do not say it yourself.',
             },
           },
           required: ["reason", "summary", "announce"],

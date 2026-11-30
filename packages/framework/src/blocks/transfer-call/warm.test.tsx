@@ -864,6 +864,12 @@ describe("<TransferCallTool warm>", () => {
     const definition = call.runtime.snapshot().context.tools.find((tool) => tool.name === "transfer_call")!;
     expect(definition.inputSchema).toMatchObject({ required: ["announce", "brief"], properties: { brief: { type: "string" } } });
     expect(definition.description).toContain("asking them first");
+    // The tool speaks to both: a model told that it says these lines tends to speak them itself.
+    expect(definition.description).toContain("The tool says your announcement to the caller");
+    const fields = definition.inputSchema.properties as Record<string, { description?: string }>;
+    expect(fields.announce!.description).toContain("do not say it yourself");
+    expect(fields.brief!.description).toContain("the tool says to the person");
+    expect(fields.brief!.description).toContain("do not say it yourself");
     const { result } = await call.runtime.callTool("transfer_call", { announce: "One moment please." });
     expect(result.ok).toBe(false);
     expect(result.message).toContain("brief");
