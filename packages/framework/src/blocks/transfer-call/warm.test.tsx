@@ -24,7 +24,7 @@ afterEach(() => {
 
 const BRIEF = "Hello, this is the booking assistant. I have a caller about a damaged parcel. Can you take the call now?";
 
-type Reading = { decision: string; say?: string; ask?: string; reply?: string } | Error;
+type Reading = { decision: string; say?: string; ask?: string; reply?: string; greets?: boolean } | Error;
 
 /** The voice host's side, recording into `log`. The model answers each reading from `readings`,
  * after `askMs` (a function gets which request it is, from 1); each line plays for `sayMs`. */
