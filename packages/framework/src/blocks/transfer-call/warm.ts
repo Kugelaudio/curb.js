@@ -47,6 +47,8 @@ import {
 /** What happens at the person's end of the consultation room. */
 export type ConsultTargetEvent =
   | { type: "joined" }
+  /** The person began to speak. Their words follow as a `turn` once they have finished. */
+  | { type: "speaking" }
   /** One finished reply of the person. */
   | { type: "turn"; text: string }
   | { type: "left" }
@@ -117,6 +119,10 @@ export interface WarmTiming {
   readingMs: number;
   /** After `connect`: how long the host may take to put the person through. */
   connectMs: number;
+  /** How long after one of the agent's lines has played a reply that begins still counts as
+   * begun before the person heard its end: about what the line's end and their voice take to
+   * cross the phone line. */
+  overlapMs: number;
   /** After the end: how long a late `call.transfer.result` is still taken. */
   lingerMs: number;
   /** After the consultation time ran out: how long a reply heard before it may still be read. */
@@ -131,6 +137,7 @@ const TIMING: WarmTiming = {
   briefMs: 30_000,
   readingMs: 10_000,
   connectMs: CONNECT_WAIT_MS,
+  overlapMs: 300,
   lingerMs: 15_000,
   graceMs: 10_000,
   resultWaitMs: 15_000,
@@ -224,10 +231,24 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     /** Replies of the person no reading covers yet, and when the earliest of them was heard. */
     unheard: number;
     replyAt: number | null;
+    /** When the agent's latest line to the person finished playing. */
+    lineEndedAt: number | null;
+    /** When the person began the speech whose turn is not complete yet. */
+    speechBeganAt: number | null;
+    /** The person's latest reply began before the agent's line had played. */
+    overlapped: boolean;
     leg: ConsultLeg | null;
     legClosed: boolean;
-    /** The reading under way: when it started, and how long the reply had waited by then. */
-    asking: { seq: number; controller: AbortController; at: number; waitedMs: number; timer: Timer } | null;
+    /** The reading under way: when it started, how long the reply had waited by then, and
+     * whether that reply began before the agent's line had played (`overlapped`). */
+    asking: {
+      seq: number;
+      controller: AbortController;
+      at: number;
+      waitedMs: number;
+      overlapped: boolean;
+      timer: Timer;
+    } | null;
     speaking: { seq: number; controller: AbortController } | null;
     reading: ConsultReading | null;
     /** An ended consultation waiting for its closing line (`seq`) to play before the host hears it. */
@@ -247,6 +268,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     slow: false,
     unheard: 0,
     replyAt: null,
+    lineEndedAt: null,
+    speechBeganAt: null,
+    overlapped: false,
     leg: null,
     legClosed: false,
     asking: null,
@@ -330,6 +354,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       controller,
       at,
       waitedMs: at - (now.replyAt ?? at),
+      overlapped: now.overlapped,
       timer: after(timing.readingMs, () => {
         const asking = mine();
         if (!asking) return;
@@ -482,10 +507,17 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   /** One finished reply of the person. */
   const heard = (reply: string) => {
     const text = reply.trim();
+    const began = now.speechBeganAt ?? Date.now();
+    now.speechBeganAt = null;
     if (!text || now.phase !== "consulting") return;
-    turns.push({ speaker: "target", text });
+    // Words begun before the agent's line had played (or while it still plays) were not said to
+    // what it asked: the person had not heard it to its end. The margin covers what the line's
+    // end and their voice take to cross the phone line.
+    const overlapped = now.speaking !== null || (now.lineEndedAt !== null && began < now.lineEndedAt + timing.overlapMs);
+    now.overlapped = overlapped;
+    turns.push({ speaker: "target", text, ...(overlapped ? { overlapped: true } : {}) });
     targetLines.push(text);
-    trace?.consult({ kind: "turn", transferId, speaker: "target", text });
+    trace?.consult({ kind: "turn", transferId, speaker: "target", text, ...(overlapped ? { overlapped: true } : {}) });
     // Their hello: the brief answers it, no decision yet.
     if (now.stage === "greeting") {
       sayBrief();
@@ -500,7 +532,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   };
   const onTarget = (event: ConsultTargetEvent) => {
     if (event.type === "joined") targetJoined();
-    else if (event.type === "turn") heard(event.text);
+    else if (event.type === "speaking") {
+      if (now.phase === "consulting") now.speechBeganAt ??= Date.now();
+    } else if (event.type === "turn") heard(event.text);
     else if (event.type === "left") {
       if (now.phase === "consulting") end("declined", "decline", "target_left");
     } else {
@@ -510,7 +544,10 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   };
   /** One line to the person finished: it played, they spoke over it, or it `failed`. */
   const said = (line: number, failed?: string) => {
-    if (now.speaking?.seq === line) now.speaking = null;
+    if (now.speaking?.seq === line) {
+      now.speaking = null;
+      now.lineEndedAt = Date.now();
+    }
     if (now.closing !== null && line === now.closing.seq) {
       finish(now.closing);
       return;
@@ -541,7 +578,17 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     }
   };
   /** The model's reading of the person's reply, or null when it decided nothing. */
-  const decided = (reading: ConsultReading | null, asking: { at: number; waitedMs: number }) => {
+  const decided = (
+    answer: ConsultReading | null,
+    asking: { at: number; waitedMs: number; overlapped: boolean },
+  ) => {
+    let reading = answer;
+    // Whatever the words: a reply begun before the question had played is no answer to it. A no
+    // or a mailbox is taken as it is; a yes is asked for again.
+    if (reading?.decision === "yes" && asking.overlapped) {
+      log(`[curb] warm transfer ${transferId}: the person's reply began before the agent's line had played, so it is no yes; asking again`);
+      reading = { decision: "unclear" };
+    }
     now.reading = reading;
     now.replyAt = null;
     const decision = reading?.decision ?? "unclear";
