@@ -208,7 +208,10 @@ What happens:
    or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
    room that fails is `failed`. That time is the person's: it starts once the agent's brief has
    played, so the brief never uses it up, and a reply given in time is still read, for up to
-   10 s more, and counts if it is a yes, a no or a mailbox. When the model takes longer than
+   10 s more, and counts if it is a yes, a no or a mailbox. A reading the model has not given
+   after 3 s is requested a second time, and the answer that comes first is taken: a provider
+   can hold one request for seconds while it answers the next at once. That costs one more
+   small request, only when the first was slow. When the model still takes longer than
    10 s to read a reply, the agent asks once more; that delay is the model's, never the
    person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
    the model what the person said, so it can tell the caller and offer a callback.
