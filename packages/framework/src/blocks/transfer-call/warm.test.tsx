@@ -658,6 +658,23 @@ describe("warm transfer", () => {
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
   });
 
+  it("logs what the model called a reply on a call that has no trace too", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ reply: "answer", decision: "no", say: "Thank you, goodbye." }]);
+    const lines: string[] = [];
+    const outcome = warmTransfer(
+      { messages: call.runtime.messages, host: fake.host, log: (line) => lines.push(line), timing: TIMING },
+      REQUEST,
+    );
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("No, not now.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(lines.some((line) => line.includes("read the reply as no (reply answer) in "))).toBe(true);
+  });
+
   it("takes a no the person began over its question", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
