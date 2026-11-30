@@ -285,6 +285,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     overlapped: boolean;
     /** The room ended before anyone answered: what ends the transfer if the host's result does not. */
     roomGone: WarmEvent | null;
+    /** The person's time to answer, from the end of the brief: what is left of it, and since
+     * when it runs (null while the agent speaks or the model reads). `run` numbers its stretches. */
+    clock: { leftMs: number; since: number | null; run: number } | null;
     /** The transfer has its outcome: a consultation room joined from now on is left at once. */
     over: boolean;
   } = {
@@ -298,6 +301,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     lineEndedAt: null,
     overlapped: false,
     roomGone: null,
+    clock: null,
     over: false,
   };
   let legClosed = false;
@@ -411,9 +415,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     let greetingTimer: ReturnType<typeof setTimeout> | null = null;
     let capTimer: ReturnType<typeof setTimeout> | null = null;
     const consultMs = (request.consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS) * 1000;
-    /** The person's time to answer, from the end of the brief: what is left of it, and since
-     * when it runs (null while the agent speaks or the model reads). `run` numbers its stretches. */
-    let clock: { leftMs: number; since: number | null; run: number } | null = null;
     let roomGoneTimer: ReturnType<typeof setTimeout> | null = null;
 
     const turns: ConsultTurn[] = [];
@@ -447,12 +448,13 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     /** The consultation time: how long the person has to answer. It starts once the brief has
      * played, so the agent's own words never use it up. */
     const startClock = () => {
-      if (clock === null && state.phase === "consulting") clock = { leftMs: consultMs, since: null, run: 0 };
+      if (live.clock === null && state.phase === "consulting") live.clock = { leftMs: consultMs, since: null, run: 0 };
     };
     /** Let the consultation time run only while the person could be answering: not while the
      * agent speaks to them, and not while the model reads what they said. Called after every
      * input, so the time is theirs alone. */
     const syncClock = () => {
+      const clock = live.clock;
       if (clock === null) return;
       const theirs = state.phase === "consulting" && live.speaking === null && live.asking === null;
       if (theirs && clock.since === null) {
@@ -732,10 +734,10 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
           break;
         case "consult_time":
           // A stretch that ended meanwhile (the person spoke, the agent answers) is not this one.
-          if (clock === null || clock.since === null || clock.run !== input.run) break;
+          if (live.clock === null || live.clock.since === null || live.clock.run !== input.run) break;
           consultTimer = null;
-          clock.leftMs = 0;
-          clock.since = null;
+          live.clock.leftMs = 0;
+          live.clock.since = null;
           log(`[curb] warm transfer ${id}: the person did not answer within their ${consultMs} ms`);
           apply({ type: "consult_timeout" });
           break;
