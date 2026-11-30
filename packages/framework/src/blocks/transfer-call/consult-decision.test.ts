@@ -27,24 +27,44 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
   it("takes a yes only for a reply that answers the question", () => {
     const say = "I am putting the caller through now.";
     const ask = "Can you take the call now?";
-    expect(readConsultDecision(answer({ reply: "answer", decision: "yes", say, ask }))).toEqual({ decision: "yes", say, ask });
+    expect(readConsultDecision(answer({ reply: "answer", decision: "yes", say, ask }))).toEqual({
+      decision: "yes",
+      say,
+      ask,
+      reply: "answer",
+    });
     // The model called a greeting a yes: it is unclear, and what is said next is the question
     // again, never that the caller is put through.
+    // What the model said stays on the reading, so the call's record can show both.
     expect(readConsultDecision(answer({ reply: "greeting", decision: "yes", say, ask }))).toEqual({
       decision: "unclear",
       say: ask,
       ask,
+      reply: "greeting",
+      modelDecision: "yes",
     });
-    expect(readConsultDecision(answer({ reply: "question", decision: "yes", say, ask }))).toMatchObject({ decision: "unclear" });
-    expect(readConsultDecision(answer({ reply: "other", decision: "yes", say: say, ask: "" }))).toEqual({ decision: "unclear" });
+    expect(readConsultDecision(answer({ reply: "question", decision: "yes", say, ask }))).toMatchObject({
+      decision: "unclear",
+      reply: "question",
+      modelDecision: "yes",
+    });
+    expect(readConsultDecision(answer({ reply: "other", decision: "yes", say: say, ask: "" }))).toEqual({
+      decision: "unclear",
+      reply: "other",
+      modelDecision: "yes",
+    });
   });
 
   it("leaves every other decision as the model gave it, and a yes from a model that names no kind", () => {
     expect(readConsultDecision(answer({ reply: "greeting", decision: "no", say: "Goodbye.", ask: "" }))).toEqual({
       decision: "no",
       say: "Goodbye.",
+      reply: "greeting",
     });
-    expect(readConsultDecision(answer({ reply: "other", decision: "voicemail", say: "", ask: "" }))).toEqual({ decision: "voicemail" });
+    expect(readConsultDecision(answer({ reply: "other", decision: "voicemail", say: "", ask: "" }))).toEqual({
+      decision: "voicemail",
+      reply: "other",
+    });
     expect(readConsultDecision(answer({ decision: "yes", say: "Putting them through." }))).toEqual({
       decision: "yes",
       say: "Putting them through.",

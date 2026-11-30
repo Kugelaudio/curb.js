@@ -28,7 +28,7 @@ Moments are events on the span they happen in: `step_completed` on a procedure (
 `curb.procedure.step` and `curb.procedure.step_title`), `handed_off` on a transfer when its
 target is on the line, the steps of a [warm transfer](./human-handoff.md#warm-transfer)'s consultation on
 its transfer (`consult_started`, `consult_answered`, `consult_decision` with `curb.transfer.decision`,
-`curb.transfer.attempt`, `curb.transfer.read_ms` and `curb.transfer.waited_ms`, and `consult_ended` with `curb.transfer.decision` and
+`curb.transfer.attempt`, `curb.transfer.read_ms` and `curb.transfer.waited_ms`, when given `curb.transfer.reply` and `curb.transfer.model_decision`, and `consult_ended` with `curb.transfer.decision` and
 `curb.transfer.reason`, never what either side said), and on the call's span `handoff` (with `curb.handoff.reason` and
 `curb.handoff.outcome`) and `callback_request` (with `curb.handoff.reason`) from
 [`<Handoff>`](./human-handoff.md), never its summary or the caller's details. A tool run that changes the active skill also says so on its own span,
