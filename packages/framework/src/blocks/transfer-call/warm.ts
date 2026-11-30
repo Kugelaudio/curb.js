@@ -8,6 +8,7 @@ import {
   type ConsultReading,
   type ConsultTurn,
 } from "./consult-decision.js";
+import { askTwice } from "./ask-twice.js";
 import type { TrackedTransfer } from "./ended.js";
 import type { TransferAudio, TransferOutcome } from "./index.js";
 import {
@@ -116,6 +117,9 @@ export interface WarmTiming {
   briefMs: number;
   /** How long the model may take over one reply before the agent asks again. */
   readingMs: number;
+  /** How long one request for a reading may take before the same request is sent a second time,
+   * the first answer of the two being taken (`ask-twice.ts`). */
+  secondReadingMs: number;
   /** After `connect`: how long the host may take to put the person through. */
   connectMs: number;
   /** How long after one of the agent's lines has played a reply that begins still counts as
@@ -135,6 +139,7 @@ const TIMING: WarmTiming = {
   greetingMs: 2_500,
   briefMs: 30_000,
   readingMs: 10_000,
+  secondReadingMs: 3_000,
   connectMs: CONNECT_WAIT_MS,
   overlapMs: 300,
   lingerMs: 15_000,
@@ -363,11 +368,18 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       }),
     };
     now.unheard = 0;
-    host.ask(consultDecisionRequest(turns), controller.signal).then(
-      (response) =>
+    // The consultation as it stands now: a second request asks the same thing.
+    const reading = consultDecisionRequest(turns);
+    askTwice((signal) => host.ask(reading, signal), {
+      afterMs: timing.secondReadingMs,
+      signal: controller.signal,
+      onSecond: () =>
+        log(`[curb] warm transfer ${transferId}: no reading after ${timing.secondReadingMs} ms; asking the model a second time`),
+    }).then(
+      ({ value, second }) =>
         post(() => {
           const asking = mine();
-          if (asking) decided(readConsultDecision(response), asking);
+          if (asking) decided(readConsultDecision(value), asking, second);
         }),
       (error: unknown) =>
         post(() => {
@@ -577,6 +589,7 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   const decided = (
     reading: ConsultReading | null,
     asking: { at: number; waitedMs: number; overlapped: boolean },
+    second: boolean,
   ) => {
     now.replyAt = null;
     // Whatever the words: a reply begun before the question had played is no answer to it. A no
@@ -591,7 +604,8 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     const readMs = Date.now() - asking.at;
     log(
       `[curb] warm transfer ${transferId}: read the reply as ${decision} (reply ${reading?.reply ?? "not named"}` +
-        `${modelDecision ? `, the model said ${modelDecision}` : ""}) in ${readMs} ms`,
+        `${modelDecision ? `, the model said ${modelDecision}` : ""}) in ${readMs} ms` +
+        `${second ? " (the second request answered)" : ""}`,
     );
     if (now.phase !== "consulting") return;
     trace?.consult({
