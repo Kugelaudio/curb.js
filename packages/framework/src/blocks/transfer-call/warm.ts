@@ -648,8 +648,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
           const { overlapped, at } = live.asking;
           live.asking = null;
           const reading = input.reading;
-          // What the model called the reply and what it decided, for the record and the log:
-          // `decision` is what the transfer takes, which is not always what the model said.
+          // What the model called the reply and what it decided, logged whether or not the call
+          // has a trace, and returned as the fields the record carries: `decision` is what the
+          // transfer takes, which is not always what the model said.
           const record = (decision: string, modelDecision = reading?.modelDecision) => {
             log(
               `[curb] warm transfer ${id}: read the reply as ${decision} (reply ${reading?.reply ?? "not named"}` +
@@ -667,27 +668,17 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
           if (reading?.decision === "yes" && overlapped) {
             log(`[curb] warm transfer ${id}: the person's reply began before the agent's line had played, so it is no yes; asking again`);
             live.reading = reading.ask ? { decision: "unclear", say: reading.ask } : { decision: "unclear" };
+            const fields = record("unclear", "yes");
             if (state.phase !== "consulting") break;
-            trace?.consult({
-              kind: "decision",
-              transferId: id,
-              decision: "unclear",
-              attempt: decisionAttempt(state),
-              ...record("unclear", "yes"),
-            });
+            trace?.consult({ kind: "decision", transferId: id, decision: "unclear", attempt: decisionAttempt(state), ...fields });
             apply({ type: "overlapped_yes" });
             break;
           }
           live.reading = reading;
           const decision = reading?.decision ?? "unclear";
+          const fields = record(decision);
           if (state.phase !== "consulting") break;
-          trace?.consult({
-            kind: "decision",
-            transferId: id,
-            decision,
-            attempt: decisionAttempt(state),
-            ...record(decision),
-          });
+          trace?.consult({ kind: "decision", transferId: id, decision, attempt: decisionAttempt(state), ...fields });
           apply({ type: "decision", decision });
           break;
         }
