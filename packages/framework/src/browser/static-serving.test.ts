@@ -5,8 +5,9 @@ import { relayAllowed, relayTarget, staticFile } from "./static-serving.js";
 const at = (target: string) => new URL(target, "http://localhost");
 
 describe("relayTarget", () => {
-  it("forwards the chat route the browser runtime calls", () => {
-    expect(relayTarget(at("/kugel/v1/chat/completions"), "http")).toBe("https://api.eu.kugelaudio.com/v1/chat/completions");
+  it("forwards the AI gateway routes the browser runtime calls", () => {
+    expect(relayTarget(at("/kugel/v1/ai/chat/completions"), "http")).toBe("https://api.eu.kugelaudio.com/v1/ai/chat/completions");
+    expect(relayTarget(at("/kugel/v1/ai/search"), "http")).toBe("https://api.eu.kugelaudio.com/v1/ai/search");
   });
 
   it("forwards the speech sockets with their query", () => {
@@ -16,7 +17,7 @@ describe("relayTarget", () => {
     );
   });
 
-  it.each(["/kugel/v1/models", "/kugel//evil.example/x", "/kugel/@evil.example/x", "/kugel/%2F%2Fevil.example", "/kugel/v1/chat/completions/../../admin", "/index.html"])(
+  it.each(["/kugel/v1/models", "/kugel/v1/chat/completions", "/kugel/v1/ai/models", "/kugel//evil.example/x", "/kugel/@evil.example/x", "/kugel/%2F%2Fevil.example", "/kugel/v1/ai/chat/completions/../../admin", "/index.html"])(
     "forwards nothing for %s",
     (path) => {
       expect(relayTarget(at(path), "http")).toBeNull();
@@ -26,7 +27,7 @@ describe("relayTarget", () => {
 
   it("forwards a socket route only as a socket, and the chat route only over HTTP", () => {
     expect(relayTarget(at("/kugel/ws/tts/multi"), "http")).toBeNull();
-    expect(relayTarget(at("/kugel/v1/chat/completions"), "socket")).toBeNull();
+    expect(relayTarget(at("/kugel/v1/ai/chat/completions"), "socket")).toBeNull();
   });
 });
 

@@ -6,20 +6,46 @@ Runs on one key, `KUGELAUDIO_API_KEY`.
 import { kugelaudio } from "curb/providers";
 
 kugelaudio.llm(options?: KugelaudioLlmOptions): LlmDescriptor;
+kugelaudio.search(): SearchProvider;
 kugelaudio.stt(options?: KugelaudioSttOptions): SttDescriptor;
 kugelaudio.tts(options?: KugelaudioTtsOptions): TtsDescriptor;
 ```
 
 ## `kugelaudio.llm(options?)`
 
-KugelAudio's EU-hosted LLM, part of hosted agents.
+A model of KugelAudio's AI gateway, billed to the project's `KUGELAUDIO_API_KEY` like its speech.
+Every request goes to the gateway at `KUGELAUDIO_API_BASE` (default `https://api.eu.kugelaudio.com`)
+plus `/v1/ai`; the project needs no other model provider or key.
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
-| `model` | one of `KUGELAUDIO_LLM_MODELS` | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The model; `"auto"` sends no model name, so KugelAudio runs the one it picks for the account |
+| `model` | `KugelaudioLlmModel`: a model id of the gateway | `DEFAULT_KUGELAUDIO_LLM_MODEL` (`"qwen3.8-27b"`) | The model. `"auto"` is KugelAudio's own LLM, which the gateway picks and may move to a newer version. Your editor offers the ids in `KUGELAUDIO_LLM_MODELS`; any other id the gateway serves works as a plain string |
 | `temperature` | `number`, 0 to 2 | the service's default for the model | Lower answers vary less between runs; 0 picks the likeliest word every time |
 | `topP` | `number`, above 0 up to 1 | the service's default | Samples only from the likeliest words whose probabilities add up to `topP` |
 | `seed` | `number`, a safe integer (`Number.isSafeInteger`) | the service's default | A fixed seed makes answers to identical requests more repeatable; it is not a guarantee |
+
+```tsx
+<Agent llm={kugelaudio.llm({ model: "auto" })} />          // KugelAudio's own LLM
+<Agent llm={kugelaudio.llm({ model: "gpt-oss-120b" })} />  // any model the gateway serves
+```
+
+`GET /v1/ai/models` on the gateway, with the project key as a bearer token, lists the models your
+organization may use and what each is for. `kugelaudio.llm()` calls the gateway's
+`/chat/completions`, so pick a model listed with that `endpoint`. `curb check` takes any id
+without the network; `curb dev` asks the gateway for the model when it starts and names a model it
+does not serve to your key, or serves on another endpoint.
+
+Turn on web search with [`<WebSearch />`](../components/web-search.md), on the same key.
+
+## `kugelaudio.search()`
+
+Web search on KugelAudio's AI gateway (`/v1/ai/search` on `KUGELAUDIO_API_BASE`), the default of
+[`<WebSearch provider>`](../components/web-search.md). It reads `KUGELAUDIO_API_KEY`; the gateway
+searches with its own keys, and each search is billed once to your project.
+
+```tsx
+<WebSearch provider={kugelaudio.search()} />   // the same as <WebSearch />
+```
 
 For runs you compare, such as `curb test` against a changed prompt, pin the sampling:
 
@@ -61,6 +87,8 @@ Kugel Ear 1.
 
 | Version | Changes |
 |---|---|
+| Unreleased | `kugelaudio.search()` added |
+| Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
 | Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |
 | Unreleased | `kugelaudio.llm()` takes `temperature`, `topP` and `seed`, and `model: "auto"`, which sends no model name so KugelAudio runs the model it picks for the account; a new project starts on `model: "auto"`, and `kugelaudio.llm()` without `model` still runs `qwen3.8-27b` |
 | v1.11.9 | `kugelaudio.llm()` added |

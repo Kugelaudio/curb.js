@@ -5,7 +5,7 @@ The LLM and the speech providers are props, imported from `curb/providers`. Keys
 
 | Export | What it gives you |
 |---|---|
-| [`kugelaudio`](./providers/kugelaudio.md) | `kugelaudio.llm()`, `kugelaudio.stt()`, `kugelaudio.tts()` |
+| [`kugelaudio`](./providers/kugelaudio.md) | `kugelaudio.llm()`, `kugelaudio.stt()`, `kugelaudio.tts()`, `kugelaudio.search()` |
 | [`anthropic`](./providers/anthropic.md) | An LLM |
 | [`openai`](./providers/openai.md) | An LLM, `openai.stt()`, `openai.tts()` |
 | [`openaiCompatible`](./providers/openai-compatible.md) | Any OpenAI-compatible LLM |
@@ -15,8 +15,9 @@ The LLM and the speech providers are props, imported from `curb/providers`. Keys
 | [`cartesia`](./providers/cartesia.md) | `cartesia.tts()` |
 | `defaultKugelVoice` | `defaultKugelVoice(language?)`: the default voice of a language |
 | `DEFAULT_VOICE_LANGUAGE` | The language with none set, `"en"` |
-| `KUGELAUDIO_LLM_MODELS` | The models `kugelaudio.llm()` accepts |
+| `KUGELAUDIO_LLM_MODELS` | The model ids of KugelAudio's AI gateway that `kugelaudio.llm()` knows; it takes any other id the gateway serves too |
 | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The one it uses by default |
+| `SearchProvider`, `WebSearchResult` | The search behind [`<WebSearch provider>`](./components/web-search.md), and one result of it |
 
 ## Next steps
 

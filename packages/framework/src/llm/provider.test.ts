@@ -10,18 +10,18 @@ describe("resolveLlmProvider", () => {
     );
   });
 
-  it("kugelaudio is served at the EU ingress, or at KUGELAUDIO_API_BASE, plus /v1", () => {
+  it("kugelaudio is served by the AI gateway on the EU API, or at KUGELAUDIO_API_BASE, plus /v1/ai", () => {
     expect(resolveLlmProvider(kugelaudio.llm(), { KUGELAUDIO_API_KEY: "k" })).toEqual({
       kind: "kugelaudio",
       model: "qwen3.8-27b",
-      baseUrl: "https://api.eu.kugelaudio.com/v1",
+      baseUrl: "https://api.eu.kugelaudio.com/v1/ai",
       apiKey: "k",
     });
     const elsewhere = { KUGELAUDIO_API_KEY: "k", KUGELAUDIO_API_BASE: " https://other.example/ " };
     expect(resolveLlmProvider(kugelaudio.llm({ model: "mistral-medium-3.5-128b" }), elsewhere)).toEqual({
       kind: "kugelaudio",
       model: "mistral-medium-3.5-128b",
-      baseUrl: "https://other.example/v1",
+      baseUrl: "https://other.example/v1/ai",
       apiKey: "k",
     });
   });
@@ -30,7 +30,7 @@ describe("resolveLlmProvider", () => {
     expect(resolveLlmProvider(kugelaudio.llm({ temperature: 0.7, topP: 0.8, seed: 7 }), { KUGELAUDIO_API_KEY: "k" })).toEqual({
       kind: "kugelaudio",
       model: "qwen3.8-27b",
-      baseUrl: "https://api.eu.kugelaudio.com/v1",
+      baseUrl: "https://api.eu.kugelaudio.com/v1/ai",
       apiKey: "k",
       temperature: 0.7,
       topP: 0.8,
@@ -44,7 +44,7 @@ describe("resolveLlmProvider", () => {
     expect(resolveLlmProvider(descriptor, { KUGELAUDIO_API_KEY: "k" })).toEqual({
       kind: "kugelaudio",
       model: "qwen3.8-27b",
-      baseUrl: "https://api.eu.kugelaudio.com/v1",
+      baseUrl: "https://api.eu.kugelaudio.com/v1/ai",
       apiKey: "k",
       topP: 0.9,
     });

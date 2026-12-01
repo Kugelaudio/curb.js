@@ -5,7 +5,8 @@ import { parse } from "@babel/parser";
 import type { DiscoveredAgent } from "../agent.node.js";
 import { AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import { bundleRequiredSecrets } from "../bundler/declarations.js";
-import { LLM_KEYS, PLATFORM_PROVIDED, s2sKey, SPEECH_KEYS, type Env, type ProviderVariable } from "../provider-keys.js";
+import { LLM_KEYS, PLATFORM_PROVIDED, s2sKey, searchKey, SPEECH_KEYS, type Env, type ProviderVariable } from "../provider-keys.js";
+import { webSearchKeys } from "../blocks/web-search/index.js";
 import { agentAppElement } from "../routing.js";
 import { AgentSiteRuntime } from "../runtime.js";
 import type { LlmProviderId, S2sDescriptor, SttProviderId, TtsProviderId } from "../providers.js";
@@ -50,6 +51,8 @@ export type ProviderUse = {
   settings: { [Slot in keyof ProviderSettings]?: Pick<ProviderSettings[Slot], "provider"> };
   /** The agent's `<Agent s2s>` model, at the agent level only. */
   s2s?: S2sDescriptor;
+  /** The `<WebSearch provider>`s rendered at this place that declare a key. */
+  search?: { provider: string; key: string }[];
 };
 
 /** One place the project's code reads a variable from `process.env`. */
@@ -193,6 +196,7 @@ export function providerKeys(uses: readonly ProviderUse[], env: Env): Configurat
       for (const variable of [keys.key, ...(keys.also ?? [])]) read(variable, `${slot} ${provider}`, where);
     }
     if (use.s2s) read(s2sKey(use.s2s), `s2s ${use.s2s.provider}`, where);
+    for (const search of use.search ?? []) read(searchKey(search.key), `search ${search.provider}`, where);
   }
   return [...found].map(([name, { set, optional, users }]) => ({
     name,
@@ -222,12 +226,18 @@ function agentProviderUses(agent: DiscoveredAgent): ProviderUse[] {
     const settings = runtime.settings.current();
     return s2s ? { llm: settings.llm } : settings;
   };
-  const uses: ProviderUse[] = [{ where: "", settings: used(), ...(s2s ? { s2s } : {}) }];
+  const uses: ProviderUse[] = [{ where: "", settings: used(), ...(s2s ? { s2s } : {}), ...searchesOf(runtime) }];
   for (const path of paths) {
     runtime.loadSkill(path);
-    uses.push({ where: path, settings: used() });
+    uses.push({ where: path, settings: used(), ...searchesOf(runtime) });
   }
   return uses;
+}
+
+/** The declared keys of the `<WebSearch>` tools rendered now, as a {@link ProviderUse} field. */
+export function searchesOf(runtime: Pick<AgentSiteRuntime, "markedTools">): Pick<ProviderUse, "search"> {
+  const search = webSearchKeys(runtime);
+  return search.length > 0 ? { search } : {};
 }
 
 /** What the project's code reads, then what package.json declares, each name once and not

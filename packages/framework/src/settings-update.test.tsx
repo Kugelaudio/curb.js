@@ -132,16 +132,65 @@ describe("live settings updates", () => {
     });
   });
 
-  it("switches the llm to a KugelAudio model it serves, and refuses one it does not", () => {
+  it("switches the llm to any model of KugelAudio's AI gateway, and refuses what is not a model id", () => {
     const settings = settingsWith({ host: ["llm"] });
     settings.update("host", { llm: { provider: "anthropic", model: "claude-sonnet-5" } });
     expect(settings.update("host", { llm: { provider: "kugelaudio", model: "mistral-medium-3.5-128b" } }).llm).toEqual({
       provider: "kugelaudio",
       model: "mistral-medium-3.5-128b",
     });
-    expect(refusal(settings, "host", { llm: { provider: "kugelaudio", model: "gpt-5" } }).issues).toEqual([
-      { path: ["llm", "model"], message: 'kugelaudio.llm() got model "gpt-5", which KugelAudio does not serve.' },
+    expect(settings.update("host", { llm: { provider: "kugelaudio", model: "gemma-4-31b" } }).llm).toEqual({
+      provider: "kugelaudio",
+      model: "gemma-4-31b",
+    });
+    expect(refusal(settings, "host", { llm: { provider: "kugelaudio", model: "two words" } }).issues).toEqual([
+      { path: ["llm", "model"], message: 'kugelaudio.llm() got model "two words", which is not a model id.' },
     ]);
+  });
+
+  it("lets a client switch kugelaudio.llm() only to KugelAudio's own models and the agent's, since every model is billed to the project's key", () => {
+    const settings = settingsWith({ client: ["llm"], host: ["llm"] }, kugelaudio.llm({ model: "gemma-4-31b" }));
+    for (const model of ["auto", "kugel-llm-1", "qwen3.8-27b", "mistral-medium-3.5-128b", "gemma-4-31b"]) {
+      expect(settings.update("client", { llm: { provider: "kugelaudio", model } }).llm).toEqual({ provider: "kugelaudio", model });
+    }
+    const refused = refusal(settings, "client", { llm: { provider: "kugelaudio", model: "gpt-6.1-terra" } });
+    expect(refused.issues).toEqual([
+      {
+        path: ["llm", "model"],
+        message:
+          'a client may switch kugelaudio.llm() only to "auto", "kugel-llm-1", "qwen3.8-27b", "mistral-medium-3.5-128b", "gemma-4-31b"; ' +
+          "the agent lists more in <Agent adjustable={{ clientLlmModels: [...] }}>",
+      },
+    ]);
+    // Nothing changed, and the host is not limited.
+    expect(settings.current().llm.options.model).toBe("gemma-4-31b");
+    expect(settings.update("host", { llm: { provider: "kugelaudio", model: "gpt-6.1-terra" } }).llm).toEqual({
+      provider: "kugelaudio",
+      model: "gpt-6.1-terra",
+    });
+  });
+
+  it("lets a client switch to the models the author lists in adjustable clientLlmModels, and no others", () => {
+    const runtime = new AgentSiteRuntime(
+      <Agent adjustable={{ client: ["llm"], clientLlmModels: ["gpt-oss-120b"] }}>
+        <Text>hi</Text>
+      </Agent>,
+    );
+    expect(runtime.settings.update("client", { llm: { provider: "kugelaudio", model: "gpt-oss-120b" } }).llm).toEqual({
+      provider: "kugelaudio",
+      model: "gpt-oss-120b",
+    });
+    expect(() => runtime.settings.update("client", { llm: { provider: "kugelaudio", model: "gpt-6.1-terra" } })).toThrow(
+      SettingsRefusedError,
+    );
+    expect(
+      () =>
+        new AgentSiteRuntime(
+          <Agent adjustable={{ client: ["llm"], clientLlmModels: ["two words"] }}>
+            <Text>hi</Text>
+          </Agent>,
+        ),
+    ).toThrow(/clientLlmModels must be an array of model ids/);
   });
 
   it('reports and switches model "auto", the model KugelAudio picks for the account, as a model of its own', () => {

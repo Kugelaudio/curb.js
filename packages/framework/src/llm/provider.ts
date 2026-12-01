@@ -5,8 +5,8 @@
  * applies to the next turn.
  *
  *   kugelaudio.llm({ model?, temperature?, topP?, seed? })
- *                                     KUGELAUDIO_API_KEY, at KUGELAUDIO_API_BASE (else the EU
- *                                     ingress) + /v1
+ *                                     KUGELAUDIO_API_KEY, on KugelAudio's AI gateway:
+ *                                     KUGELAUDIO_API_BASE (else the EU API) + /v1/ai
  *   anthropic(model)                  ANTHROPIC_API_KEY (resolved in ai-sdk.ts)
  *   openai(model)                     OPENAI_API_KEY
  *   openaiCompatible({ baseURL, model, reasoningEffort?, temperature?, topP?, body? })
@@ -14,7 +14,7 @@
  *                                     (a local Ollama/vLLM endpoint needs no key)
  */
 
-import { kugelaudioLlmBaseUrl, LLM_KEYS } from "../provider-keys.js";
+import { kugelaudioGatewayUrl, LLM_KEYS } from "../provider-keys.js";
 import type { LlmDescriptor, OpenaiCompatibleOptions } from "../providers.js";
 
 export type LlmProviderConfig =
@@ -43,13 +43,12 @@ export function resolveLlmProvider(
             "in the project .env (see .env.example). A hosted agent gets it from the platform.",
         );
       }
-      // Thinking is off on the service's side, so nothing beyond the conversation is sent.
       const { model, temperature, topP, seed } = descriptor.options;
       // Only the sampling fields: a descriptor built by hand may carry other properties.
       const sampling = Object.fromEntries(
         Object.entries({ temperature, topP, seed }).filter(([, value]) => value !== undefined),
       ) as { temperature?: number; topP?: number; seed?: number };
-      return { ...sampling, kind: "kugelaudio", model, baseUrl: kugelaudioLlmBaseUrl(env), apiKey };
+      return { ...sampling, kind: "kugelaudio", model, baseUrl: kugelaudioGatewayUrl(env), apiKey };
     }
     case "anthropic":
       return { kind: "anthropic", model: descriptor.options.model };
