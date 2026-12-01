@@ -23,7 +23,7 @@ plus `/v1/ai`; the project needs no other model provider or key.
 | `temperature` | `number`, 0 to 2 | the service's default for the model | Lower answers vary less between runs; 0 picks the likeliest word every time |
 | `topP` | `number`, above 0 up to 1 | the service's default | Samples only from the likeliest words whose probabilities add up to `topP` |
 | `seed` | `number`, a safe integer (`Number.isSafeInteger`) | the service's default | A fixed seed makes answers to identical requests more repeatable; it is not a guarantee |
-| `reasoningEffort` | `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | each model's lowest effort | How long a reasoning model, such as `gpt-oss-120b`, thinks before it answers; sent as `reasoning_effort`. Lower answers sooner. A model runs a value it lacks at the nearest one it has ([below](#reasoning-models-on-a-call)) |
+| `reasoningEffort` | `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | each model's lowest effort | How long a reasoning model, such as `gpt-oss-120b`, thinks before it answers; sent as `reasoning_effort`. Lower answers sooner. A model runs a value it lacks at the nearest one it has ([below](#reasoning-models-on-a-call)) |
 | `maxOutputTokens` | `number`, a whole number of at least 1 | no cap but the model's own | The most tokens one model request may produce, its reasoning included; sent as `max_tokens`. A request that reaches it stops there |
 
 ```tsx
@@ -80,9 +80,13 @@ What each model does with `reasoningEffort`:
 | Model | Unset | What the values do |
 |---|---|---|
 | `gpt-oss-120b` | `"low"` | Its lowest is `"low"`: `"none"` and `"minimal"` run as `"low"` |
-| `mistral-medium-3.5-128b` | `"none"` | It has `"none"` and `"high"`: `"minimal"` and `"low"` run as `"none"`, `"medium"` and `"xhigh"` as `"high"` |
-| `gpt-5.4-mini`, `gpt-6.1-terra` | `"none"` | `"minimal"` runs as `"low"` |
+| `mistral-medium-3.5-128b` | `"none"` | It has `"none"` and `"high"`: `"minimal"` and `"low"` run as `"none"`, `"medium"` to `"max"` as `"high"`, which answers about 3 s later |
+| `gpt-5.4-mini` | `"none"` | `"minimal"` runs as `"low"`, `"max"` as `"xhigh"` |
+| `gpt-6.1-terra` | `"none"` | `"minimal"` runs as `"low"`, `"max"` as `"xhigh"`. With tools, which an agent always has, only `"none"` is taken: any other value is refused |
 | `gemma-4-31b`, `qwen3.8-27b`, `kugel-llm-1`, `"auto"` | no reasoning | Ignored: these models answer without reasoning |
+
+`"none"` asks for as little reasoning as the model allows; on every model above that is what
+leaving the option unset does too.
 
 Reasoning counts toward `maxOutputTokens`, so a cap below what the model reasons leaves the turn
 without a word: keep it at a few hundred tokens or more. Curb does not show the reasoning; when a

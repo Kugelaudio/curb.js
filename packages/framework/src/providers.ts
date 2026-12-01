@@ -76,7 +76,7 @@ export type KugelaudioLlmOptions = {
    * `reasoning_effort`. Lower answers sooner. A model runs a value it lacks at the nearest one it
    * has, and a model that does not reason ignores it. Unset: nothing is sent, and the gateway
    * runs each model at its lowest effort, so a caller does not wait on long thinking. */
-  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   /** The most tokens one model request may produce, its reasoning included, sent as
    * `max_tokens`: a request that reaches it stops there. A cap below what the model reasons
    * leaves the turn without a word, so keep it at a few hundred or more. Unset: no cap but the
@@ -85,7 +85,7 @@ export type KugelaudioLlmOptions = {
 };
 
 /** The `reasoning_effort` values KugelAudio's AI gateway takes. */
-const KUGELAUDIO_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+const KUGELAUDIO_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export type KugelaudioTtsOptions = {
   /** KugelAudio voice id. Default: the voice of `language`, {@link defaultKugelVoice}. */
