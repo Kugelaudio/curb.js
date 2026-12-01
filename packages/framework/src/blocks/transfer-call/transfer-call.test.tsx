@@ -360,6 +360,10 @@ describe("TransferCallTool", () => {
     expect(definition.inputSchema).toMatchObject({ required: ["announce"], properties: { announce: { type: "string" } } });
     const announceField = (definition.inputSchema.properties as Record<string, { description?: string }>).announce!;
     expect(announceField.description).toContain("before");
+    // The tool says it: a model told that it says the sentence tends to speak it and never call.
+    expect(announceField.description).toContain("the tool says to the caller");
+    expect(announceField.description).toContain("do not say it yourself");
+    expect(definition.description).toContain("The tool says your announcement to the caller");
     const call = runtime.callTool("transfer_call", { announce: ANNOUNCE });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(log).toEqual([`announce ${ANNOUNCE}`]);
