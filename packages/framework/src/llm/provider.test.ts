@@ -38,6 +38,19 @@ describe("resolveLlmProvider", () => {
     });
   });
 
+  it("kugelaudio carries the agent's reasoningEffort and maxOutputTokens", () => {
+    expect(
+      resolveLlmProvider(kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "low", maxOutputTokens: 600 }), { KUGELAUDIO_API_KEY: "k" }),
+    ).toEqual({
+      kind: "kugelaudio",
+      model: "gpt-oss-120b",
+      baseUrl: "https://api.eu.kugelaudio.com/v1/ai",
+      apiKey: "k",
+      reasoningEffort: "low",
+      maxOutputTokens: 600,
+    });
+  });
+
   it("kugelaudio copies only the sampling fields of a descriptor that carries other properties", () => {
     const options = { model: "qwen3.8-27b", topP: 0.9, kind: "anthropic", baseUrl: "https://elsewhere.example", apiKey: "x", extra: 1 };
     const descriptor = { provider: "kugelaudio", kind: "llm", options } as unknown as LlmDescriptor;

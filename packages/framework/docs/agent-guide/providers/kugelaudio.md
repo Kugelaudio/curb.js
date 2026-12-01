@@ -23,6 +23,8 @@ plus `/v1/ai`; the project needs no other model provider or key.
 | `temperature` | `number`, 0 to 2 | the service's default for the model | Lower answers vary less between runs; 0 picks the likeliest word every time |
 | `topP` | `number`, above 0 up to 1 | the service's default | Samples only from the likeliest words whose probabilities add up to `topP` |
 | `seed` | `number`, a safe integer (`Number.isSafeInteger`) | the service's default | A fixed seed makes answers to identical requests more repeatable; it is not a guarantee |
+| `reasoningEffort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | the gateway's default for the model | How long a reasoning model, such as `gpt-oss-120b`, thinks before it answers; sent as `reasoning_effort`. Lower answers sooner. A model that does not reason ignores it |
+| `maxOutputTokens` | `number`, a whole number of at least 1 | no cap but the model's own | The most tokens one model request may produce, its reasoning included; sent as `max_tokens`. A request that reaches it stops there |
 
 ```tsx
 <Agent llm={kugelaudio.llm({ model: "auto" })} />          // KugelAudio's own LLM
@@ -51,6 +53,24 @@ For runs you compare, such as `curb test` against a changed prompt, pin the samp
 
 ```tsx
 <Agent llm={kugelaudio.llm({ temperature: 0.7, topP: 0.8, seed: 42 })} />
+```
+
+### Reasoning models on a call
+
+A reasoning model thinks before it speaks, and the caller hears nothing until it answers.
+`reasoningEffort` sets how long it thinks, and `maxOutputTokens` stops a request that runs on:
+
+```tsx
+<Agent llm={kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "low", maxOutputTokens: 600 })} />
+```
+
+Reasoning counts toward `maxOutputTokens`, so a cap below what the model reasons leaves the turn
+without a word: keep it at a few hundred tokens or more. Curb does not show the reasoning; when a
+request reasons and then says nothing, or reaches its output limit, the developer log says so with
+its token counts:
+
+```text
+[curb] the model reached its output limit before it said anything (600 output tokens, 598 of them reasoning): raise maxOutputTokens, or lower reasoningEffort, in kugelaudio.llm().
 ```
 
 ## `kugelaudio.stt(options?)`
@@ -87,6 +107,7 @@ Kugel Ear 1.
 
 | Version | Changes |
 |---|---|
+| Unreleased | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
 | Unreleased | `kugelaudio.search()` added |
 | Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
 | Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |

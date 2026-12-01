@@ -133,6 +133,28 @@ describe("kugelaudio.llm sampling", () => {
       seed: 0,
     });
   });
+
+  it("carry reasoningEffort and maxOutputTokens, and refuse values the gateway does not take", () => {
+    expect(kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "high", maxOutputTokens: 1 }).options).toEqual({
+      model: "gpt-oss-120b",
+      reasoningEffort: "high",
+      maxOutputTokens: 1,
+    });
+    expect(kugelaudio.llm({ reasoningEffort: undefined, maxOutputTokens: undefined }).options).toEqual({ model: "qwen3.8-27b" });
+    for (const reasoningEffort of ["none", "minimal", "LOW", 1]) {
+      const diagnostic = kugelRefusal({ reasoningEffort });
+      expect(diagnostic.message).toBe(
+        `kugelaudio.llm() got reasoningEffort ${JSON.stringify(reasoningEffort)}, which the AI gateway does not take.`,
+      );
+      expect(diagnostic.fix).toContain('"low", "medium", "high", "xhigh", "max"');
+      expect(diagnostic.location?.component).toBe("kugelaudio.llm");
+    }
+    for (const maxOutputTokens of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "600"]) {
+      expect(kugelRefusal({ maxOutputTokens }).message).toBe(
+        `kugelaudio.llm() got maxOutputTokens ${String(maxOutputTokens)}, which is not a whole number of at least 1.`,
+      );
+    }
+  });
 });
 
 describe("openaiCompatible request options", () => {

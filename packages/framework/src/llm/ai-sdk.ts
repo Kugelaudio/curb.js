@@ -50,7 +50,10 @@ export type AiSdkAgentOptions = {
 };
 
 /** The model fields of an AI SDK call: the model, its sampling and its provider options. */
-type ModelCall = Pick<Parameters<typeof streamText>[0], "model" | "providerOptions" | "temperature" | "topP" | "seed">;
+type ModelCall = Pick<
+  Parameters<typeof streamText>[0],
+  "model" | "providerOptions" | "temperature" | "topP" | "seed" | "maxOutputTokens"
+>;
 
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
@@ -60,8 +63,8 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
   switch (config.kind) {
     case "kugelaudio":
       // OpenAI Chat Completions on KugelAudio's AI gateway, the model id sent as written
-      // ("auto" too: the gateway resolves it to KugelAudio's own LLM). No reasoning option is
-      // sent; sampling goes only when the agent set it.
+      // ("auto" too: the gateway resolves it to KugelAudio's own LLM). Sampling, the reasoning
+      // effort and the output cap go only when the agent set them.
       return {
         model: createOpenAICompatible({
           name: "kugelaudio",
@@ -73,7 +76,10 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
         temperature: config.temperature,
         topP: config.topP,
         seed: config.seed,
-        providerOptions: undefined,
+        maxOutputTokens: config.maxOutputTokens,
+        // `@ai-sdk/openai-compatible` sends `reasoningEffort` as `reasoning_effort`.
+        providerOptions:
+          config.reasoningEffort === undefined ? undefined : { openaiCompatible: { reasoningEffort: config.reasoningEffort } },
       };
     case "anthropic":
       return {
@@ -175,7 +181,7 @@ export function resetStrictToolsForTests(): void {
 
 function buildAgentCallParams(request: AgentRunRequest, options: AiSdkAgentOptions, streamUsage = false, strict = false) {
   quietSdkWarnings();
-  const { model, providerOptions, temperature, topP, seed } = buildModel(options, streamUsage);
+  const { model, providerOptions, temperature, topP, seed, maxOutputTokens } = buildModel(options, streamUsage);
   const input = serializeLlmInput(request);
 
   return {
@@ -183,6 +189,7 @@ function buildAgentCallParams(request: AgentRunRequest, options: AiSdkAgentOptio
     temperature,
     topP,
     seed,
+    maxOutputTokens,
     instructions: input.system,
     // LlmMessage is a structural subset of the AI SDK's ModelMessage.
     messages: input.messages as ModelMessage[],
@@ -246,19 +253,51 @@ function modelUsage(usage: LanguageModelUsage): AgentModelUsage {
   };
 }
 
+/**
+ * Says in the developer log why a model request left the turn without words: it reasoned and
+ * then said nothing, or it reached its output cap (`maxOutputTokens`, or the model's own). Curb
+ * does not show the reasoning, so without this line such a turn is silent with no trace. A
+ * request that answered, or called a tool, within the cap says nothing.
+ */
+export function warnUnspokenStep(step: {
+  text: string;
+  toolCalls: number;
+  finishReason: string | undefined;
+  usage: Pick<LanguageModelUsage, "outputTokens"> & { outputTokenDetails: Pick<LanguageModelUsage["outputTokenDetails"], "reasoningTokens"> };
+}): void {
+  const { outputTokens } = step.usage;
+  const { reasoningTokens } = step.usage.outputTokenDetails;
+  const tokens =
+    outputTokens === undefined
+      ? ""
+      : ` (${outputTokens} output tokens${reasoningTokens ? `, ${reasoningTokens} of them reasoning` : ""})`;
+  const silent = step.text.trim() === "" && step.toolCalls === 0;
+  if (step.finishReason === "length") {
+    console.warn(
+      silent
+        ? `[curb] the model reached its output limit before it said anything${tokens}: raise maxOutputTokens, or lower reasoningEffort, in kugelaudio.llm().`
+        : `[curb] the model's reply was cut off at its output limit${tokens}.`,
+    );
+  } else if (silent && (reasoningTokens ?? 0) > 0) {
+    console.warn(`[curb] the model reasoned and then said nothing${tokens}.`);
+  }
+}
+
 export async function runAiSdkAgent(
   request: AgentRunRequest,
   options: AiSdkAgentOptions & { maxOutputTokens?: number },
 ): Promise<AgentRunResponse> {
   // The non-streaming call yields nothing, so the generator only carries the fallback.
   const steps = withStrictFallback(options, async function* (strict) {
+    const params = buildAgentCallParams(request, options, false, strict);
     const result = await generateText({
-      ...buildAgentCallParams(request, options, false, strict),
+      ...params,
       abortSignal: request.signal,
-      maxOutputTokens: options.maxOutputTokens,
+      maxOutputTokens: options.maxOutputTokens ?? params.maxOutputTokens,
       maxRetries: options.maxRetries,
     });
     options.onUsage?.(modelUsage(result.usage));
+    warnUnspokenStep({ text: result.text, toolCalls: result.toolCalls.length, finishReason: result.finishReason, usage: result.usage });
     return {
       text: normalizeLlmPunctuation(result.text),
       toolCalls: mapToolCalls(result.toolCalls),
@@ -321,6 +360,7 @@ export async function* readAgentStream(
       case "finish":
         cutOff = part.finishReason === "length";
         onUsage?.(modelUsage(part.totalUsage));
+        warnUnspokenStep({ text: raw, toolCalls: toolCalls.length, finishReason: part.finishReason, usage: part.totalUsage });
         break;
       case "error":
         throw part.error;

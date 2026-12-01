@@ -12,6 +12,7 @@ import {
   resetStrictToolsForTests,
   runAiSdkAgent,
   streamAiSdkAgent,
+  warnUnspokenStep,
 } from "./ai-sdk.js";
 import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
 
@@ -404,6 +405,53 @@ describe("kugelaudio.llm request", () => {
     } finally {
       await endpoint.close();
     }
+  });
+
+  it("sends reasoning_effort and max_tokens when the agent sets them, and neither when it does not", async () => {
+    const endpoint = await fakeChatEndpoint();
+    vi.stubEnv("KUGELAUDIO_API_BASE", endpoint.origin);
+    vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
+    try {
+      const llm = kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "low", maxOutputTokens: 600 });
+      await drain(streamAiSdkAgent(turn, { llm }));
+      await runAiSdkAgent(turn, { llm });
+      // A caller's own cap (a judge's, say) goes before the model's.
+      await runAiSdkAgent(turn, { llm, maxOutputTokens: 80 });
+      await drain(streamAiSdkAgent(turn, { llm: kugelaudio.llm({ model: "gpt-oss-120b" }) }));
+
+      expect(endpoint.bodies).toHaveLength(4);
+      for (const body of endpoint.bodies.slice(0, 2)) {
+        expect(body).toMatchObject({ model: "gpt-oss-120b", reasoning_effort: "low", max_tokens: 600 });
+      }
+      expect(endpoint.bodies[2]).toMatchObject({ reasoning_effort: "low", max_tokens: 80 });
+      expect(endpoint.bodies[3]).not.toHaveProperty("reasoning_effort");
+      expect(endpoint.bodies[3]).not.toHaveProperty("max_tokens");
+    } finally {
+      await endpoint.close();
+    }
+  });
+
+  it("says in the log why a step left the turn without words, and nothing when it answered", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const step = (outputTokens: number, reasoningTokens: number | undefined) => ({ outputTokens, outputTokenDetails: { reasoningTokens } });
+    const usage = step(600, 598);
+
+    warnUnspokenStep({ text: "", toolCalls: 0, finishReason: "length", usage });
+    warnUnspokenStep({ text: "Gern, ich", toolCalls: 0, finishReason: "length", usage });
+    warnUnspokenStep({ text: " ", toolCalls: 0, finishReason: "stop", usage: step(40, 40) });
+    expect(warn.mock.calls.map(([line]) => line)).toEqual([
+      "[curb] the model reached its output limit before it said anything (600 output tokens, 598 of them reasoning): raise maxOutputTokens, or lower reasoningEffort, in kugelaudio.llm().",
+      "[curb] the model's reply was cut off at its output limit (600 output tokens, 598 of them reasoning).",
+      "[curb] the model reasoned and then said nothing (40 output tokens, 40 of them reasoning).",
+    ]);
+
+    warn.mockClear();
+    warnUnspokenStep({ text: "Gern.", toolCalls: 0, finishReason: "stop", usage });
+    warnUnspokenStep({ text: "", toolCalls: 1, finishReason: "tool-calls", usage });
+    // An empty step from a model that reports no reasoning (a scripted test model) is not news.
+    warnUnspokenStep({ text: "", toolCalls: 0, finishReason: "stop", usage: step(600, undefined) });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("sends a step again without strict when the endpoint refuses a tool's grammar, and every later one too", async () => {

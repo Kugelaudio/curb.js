@@ -72,7 +72,19 @@ export type KugelaudioLlmOptions = {
   /** A safe integer (`Number.isSafeInteger`), sent as `seed`. A fixed seed makes answers to
    * identical requests more repeatable; it is not a guarantee. Unset: the service's default. */
   seed?: number;
+  /** How long a reasoning model (`"gpt-oss-120b"`, for one) thinks before it answers, sent as
+   * `reasoning_effort`. Lower answers sooner. A model that does not reason ignores it. Unset:
+   * the gateway's default for the model. */
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
+  /** The most tokens one model request may produce, its reasoning included, sent as
+   * `max_tokens`: a request that reaches it stops there. A cap below what the model reasons
+   * leaves the turn without a word, so keep it at a few hundred or more. Unset: no cap but the
+   * model's own. */
+  maxOutputTokens?: number;
 };
+
+/** The `reasoning_effort` values KugelAudio's AI gateway takes. */
+const KUGELAUDIO_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export type KugelaudioTtsOptions = {
   /** KugelAudio voice id. Default: the voice of `language`, {@link defaultKugelVoice}. */
@@ -334,7 +346,28 @@ export const kugelaudio = {
         "kugelaudio.llm",
       );
     }
-    return { provider: "kugelaudio", kind: "llm", options: defined({ model, temperature, topP, seed }) };
+    const reasoningEffort = options?.reasoningEffort;
+    if (reasoningEffort !== undefined && !KUGELAUDIO_REASONING_EFFORTS.includes(reasoningEffort)) {
+      refuseOption(
+        `kugelaudio.llm() got reasoningEffort ${JSON.stringify(reasoningEffort)}, which the AI gateway does not take.`,
+        `Use one of ${KUGELAUDIO_REASONING_EFFORTS.map((value) => JSON.stringify(value)).join(", ")}, ` +
+          "or leave it unset for the gateway's default.",
+        "kugelaudio.llm",
+      );
+    }
+    const maxOutputTokens = options?.maxOutputTokens;
+    if (maxOutputTokens !== undefined && !(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 1)) {
+      refuseOption(
+        `kugelaudio.llm() got maxOutputTokens ${String(maxOutputTokens)}, which is not a whole number of at least 1.`,
+        "Pass a whole number, for example maxOutputTokens: 600 (reasoning counts toward it), or leave it unset for no cap.",
+        "kugelaudio.llm",
+      );
+    }
+    return {
+      provider: "kugelaudio",
+      kind: "llm",
+      options: defined({ model, temperature, topP, seed, reasoningEffort, maxOutputTokens }),
+    };
   },
   /** Web search on KugelAudio's AI gateway, the default of `<WebSearch provider>`. Key:
    * `KUGELAUDIO_API_KEY`; endpoint: `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com,
