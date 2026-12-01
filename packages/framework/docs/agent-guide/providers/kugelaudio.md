@@ -23,7 +23,7 @@ plus `/v1/ai`; the project needs no other model provider or key.
 | `temperature` | `number`, 0 to 2 | the service's default for the model | Lower answers vary less between runs; 0 picks the likeliest word every time |
 | `topP` | `number`, above 0 up to 1 | the service's default | Samples only from the likeliest words whose probabilities add up to `topP` |
 | `seed` | `number`, a safe integer (`Number.isSafeInteger`) | the service's default | A fixed seed makes answers to identical requests more repeatable; it is not a guarantee |
-| `reasoningEffort` | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | the gateway's default for the model | How long a reasoning model, such as `gpt-oss-120b`, thinks before it answers; sent as `reasoning_effort`. Lower answers sooner. A model that does not reason ignores it |
+| `reasoningEffort` | `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | `DEFAULT_KUGELAUDIO_REASONING_EFFORT` (`"low"`) | How long a reasoning model, such as `gpt-oss-120b`, thinks before it answers; sent as `reasoning_effort` on every request. Lower answers sooner; `"none"` asks for no reasoning where the model can skip it. A model that does not reason ignores it |
 | `maxOutputTokens` | `number`, a whole number of at least 1 | no cap but the model's own | The most tokens one model request may produce, its reasoning included; sent as `max_tokens`. A request that reaches it stops there |
 
 ```tsx
@@ -57,11 +57,22 @@ For runs you compare, such as `curb test` against a changed prompt, pin the samp
 
 ### Reasoning models on a call
 
-A reasoning model thinks before it speaks, and the caller hears nothing until it answers.
-`reasoningEffort` sets how long it thinks, and `maxOutputTokens` stops a request that runs on:
+A reasoning model thinks before it speaks, and the caller hears nothing until it answers, so
+`kugelaudio.llm()` asks for `"low"` effort unless the agent sets another. Raise it for a skill
+that needs careful thought, and stop a request that runs on with `maxOutputTokens`:
 
 ```tsx
-<Agent llm={kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "low", maxOutputTokens: 600 })} />
+<Agent llm={kugelaudio.llm({ model: "gpt-oss-120b", maxOutputTokens: 600 })}>   {/* thinks briefly ("low") */}
+  <Skills>
+    <Skill
+      path="/quote"
+      description="Working out a price from several options."
+      llm={kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "high", maxOutputTokens: 1200 })}
+    >
+      Quote
+    </Skill>
+  </Skills>
+</Agent>
 ```
 
 Reasoning counts toward `maxOutputTokens`, so a cap below what the model reasons leaves the turn
@@ -107,7 +118,7 @@ Kugel Ear 1.
 
 | Version | Changes |
 |---|---|
-| Unreleased | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
+| Unreleased | `kugelaudio.llm()` takes `reasoningEffort`, sent on every request and `"low"` by default (`DEFAULT_KUGELAUDIO_REASONING_EFFORT`), and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
 | Unreleased | `kugelaudio.search()` added |
 | Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
 | Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |

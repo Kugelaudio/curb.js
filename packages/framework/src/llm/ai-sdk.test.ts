@@ -320,7 +320,7 @@ describe("openaiCompatible request body", () => {
 });
 
 describe("kugelaudio.llm request", () => {
-  it("posts the conversation to the AI gateway at KUGELAUDIO_API_BASE/v1/ai with the KugelAudio key, and no thinking field or sampling field it was not given", async () => {
+  it("posts the conversation to the AI gateway at KUGELAUDIO_API_BASE/v1/ai with the KugelAudio key, reasoning_effort low, and no sampling field it was not given", async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", `${endpoint.origin}/`);
     vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
@@ -338,9 +338,10 @@ describe("kugelaudio.llm request", () => {
       for (const body of endpoint.bodies) {
         expect(Object.keys(body).sort()).toEqual(
           body.stream
-            ? ["messages", "model", "stream", "tool_choice", "tools"]
-            : ["messages", "model", "tool_choice", "tools"],
+            ? ["messages", "model", "reasoning_effort", "stream", "tool_choice", "tools"]
+            : ["messages", "model", "reasoning_effort", "tool_choice", "tools"],
         );
+        expect(body.reasoning_effort).toBe("low");
         expect(body.messages).toContainEqual({ role: "user", content: "Hallo, wer bist du?" });
       }
     } finally {
@@ -400,32 +401,37 @@ describe("kugelaudio.llm request", () => {
       expect(endpoint.bodies).toHaveLength(2);
       for (const body of endpoint.bodies) {
         expect(body).toMatchObject({ model: "qwen3.8-27b", temperature: 0.7, top_p: 0.8, seed: 42 });
-        expect(body).not.toHaveProperty("reasoning_effort");
       }
     } finally {
       await endpoint.close();
     }
   });
 
-  it("sends reasoning_effort and max_tokens when the agent sets them, and neither when it does not", async () => {
+  it("sends the agent's reasoning_effort and max_tokens, else reasoning_effort low and no cap", async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", endpoint.origin);
     vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
     try {
-      const llm = kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "low", maxOutputTokens: 600 });
+      const llm = kugelaudio.llm({ model: "gpt-oss-120b", reasoningEffort: "high", maxOutputTokens: 600 });
       await drain(streamAiSdkAgent(turn, { llm }));
       await runAiSdkAgent(turn, { llm });
       // A caller's own cap (a judge's, say) goes before the model's.
       await runAiSdkAgent(turn, { llm, maxOutputTokens: 80 });
       await drain(streamAiSdkAgent(turn, { llm: kugelaudio.llm({ model: "gpt-oss-120b" }) }));
+      await runAiSdkAgent(turn, { llm: kugelaudio.llm() });
+      await drain(streamAiSdkAgent(turn, { llm: kugelaudio.llm({ reasoningEffort: "none" }) }));
 
-      expect(endpoint.bodies).toHaveLength(4);
+      expect(endpoint.bodies).toHaveLength(6);
       for (const body of endpoint.bodies.slice(0, 2)) {
-        expect(body).toMatchObject({ model: "gpt-oss-120b", reasoning_effort: "low", max_tokens: 600 });
+        expect(body).toMatchObject({ model: "gpt-oss-120b", reasoning_effort: "high", max_tokens: 600 });
       }
-      expect(endpoint.bodies[2]).toMatchObject({ reasoning_effort: "low", max_tokens: 80 });
-      expect(endpoint.bodies[3]).not.toHaveProperty("reasoning_effort");
-      expect(endpoint.bodies[3]).not.toHaveProperty("max_tokens");
+      expect(endpoint.bodies[2]).toMatchObject({ reasoning_effort: "high", max_tokens: 80 });
+      // Unset: a caller waits, so the model thinks briefly; no cap but the model's own.
+      for (const body of endpoint.bodies.slice(3, 5)) {
+        expect(body).toMatchObject({ reasoning_effort: "low" });
+        expect(body).not.toHaveProperty("max_tokens");
+      }
+      expect(endpoint.bodies[5]).toMatchObject({ reasoning_effort: "none" });
     } finally {
       await endpoint.close();
     }
