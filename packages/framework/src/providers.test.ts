@@ -142,12 +142,12 @@ describe("kugelaudio.llm sampling", () => {
     });
     expect(kugelaudio.llm({ reasoningEffort: undefined, maxOutputTokens: undefined }).options).toEqual({ model: "qwen3.8-27b" });
     expect(kugelaudio.llm({ reasoningEffort: "none" }).options).toEqual({ model: "qwen3.8-27b", reasoningEffort: "none" });
-    for (const reasoningEffort of ["minimal", "off", "LOW", 1]) {
+    for (const reasoningEffort of ["max", "off", "LOW", 1]) {
       const diagnostic = kugelRefusal({ reasoningEffort });
       expect(diagnostic.message).toBe(
         `kugelaudio.llm() got reasoningEffort ${JSON.stringify(reasoningEffort)}, which the AI gateway does not take.`,
       );
-      expect(diagnostic.fix).toBe('Use one of "none", "low", "medium", "high", "xhigh", "max", or leave it unset for "low".');
+      expect(diagnostic.fix).toBe('Use one of "none", "minimal", "low", "medium", "high", "xhigh", or leave it unset for each model\'s lowest effort.');
       expect(diagnostic.location?.component).toBe("kugelaudio.llm");
     }
     for (const maxOutputTokens of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "600"]) {

@@ -20,7 +20,7 @@ import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnost
 import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
 import { normalizeLlmPunctuation } from "./punctuation.js";
 import { hostKeyPendingFix, keyPageSentence, LLM_KEYS, PLATFORM_PROVIDED } from "../provider-keys.js";
-import { DEFAULT_KUGELAUDIO_REASONING_EFFORT, type LlmDescriptor } from "../providers.js";
+import type { LlmDescriptor } from "../providers.js";
 import { resolveLlmProvider, type LlmProviderConfig } from "./provider.js";
 import { keepAliveFetch } from "./keep-alive-fetch.js";
 import { quietSdkWarnings } from "./sdk-warnings.js";
@@ -63,9 +63,9 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
   switch (config.kind) {
     case "kugelaudio":
       // OpenAI Chat Completions on KugelAudio's AI gateway, the model id sent as written
-      // ("auto" too: the gateway resolves it to KugelAudio's own LLM). The reasoning effort
-      // always goes, "low" unless the agent set another; sampling and the output cap only when
-      // the agent set them.
+      // ("auto" too: the gateway resolves it to KugelAudio's own LLM). Sampling, the reasoning
+      // effort and the output cap go only when the agent set them: unset, the gateway runs each
+      // model at its lowest effort.
       return {
         model: createOpenAICompatible({
           name: "kugelaudio",
@@ -79,9 +79,8 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
         seed: config.seed,
         maxOutputTokens: config.maxOutputTokens,
         // `@ai-sdk/openai-compatible` sends `reasoningEffort` as `reasoning_effort`.
-        providerOptions: {
-          openaiCompatible: { reasoningEffort: config.reasoningEffort ?? DEFAULT_KUGELAUDIO_REASONING_EFFORT },
-        },
+        providerOptions:
+          config.reasoningEffort === undefined ? undefined : { openaiCompatible: { reasoningEffort: config.reasoningEffort } },
       };
     case "anthropic":
       return {

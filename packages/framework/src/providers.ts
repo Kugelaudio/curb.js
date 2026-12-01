@@ -73,10 +73,10 @@ export type KugelaudioLlmOptions = {
    * identical requests more repeatable; it is not a guarantee. Unset: the service's default. */
   seed?: number;
   /** How long a reasoning model (`"gpt-oss-120b"`, for one) thinks before it answers, sent as
-   * `reasoning_effort`. Lower answers sooner; `"none"` asks for no reasoning where the model
-   * can skip it. A model that does not reason ignores it. Default `"low"`, so a caller does not
-   * wait on long thinking. */
-  reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+   * `reasoning_effort`. Lower answers sooner. A model runs a value it lacks at the nearest one it
+   * has, and a model that does not reason ignores it. Unset: nothing is sent, and the gateway
+   * runs each model at its lowest effort, so a caller does not wait on long thinking. */
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
   /** The most tokens one model request may produce, its reasoning included, sent as
    * `max_tokens`: a request that reaches it stops there. A cap below what the model reasons
    * leaves the turn without a word, so keep it at a few hundred or more. Unset: no cap but the
@@ -85,11 +85,7 @@ export type KugelaudioLlmOptions = {
 };
 
 /** The `reasoning_effort` values KugelAudio's AI gateway takes. */
-const KUGELAUDIO_REASONING_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
-
-/** The `reasoning_effort` a `kugelaudio.llm()` without `reasoningEffort` sends: a voice agent
- * answers a caller who waits, so its model thinks briefly unless the agent asks for more. */
-export const DEFAULT_KUGELAUDIO_REASONING_EFFORT = "low";
+const KUGELAUDIO_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
 
 export type KugelaudioTtsOptions = {
   /** KugelAudio voice id. Default: the voice of `language`, {@link defaultKugelVoice}. */
@@ -356,7 +352,7 @@ export const kugelaudio = {
       refuseOption(
         `kugelaudio.llm() got reasoningEffort ${JSON.stringify(reasoningEffort)}, which the AI gateway does not take.`,
         `Use one of ${KUGELAUDIO_REASONING_EFFORTS.map((value) => JSON.stringify(value)).join(", ")}, ` +
-          `or leave it unset for ${JSON.stringify(DEFAULT_KUGELAUDIO_REASONING_EFFORT)}.`,
+          "or leave it unset for each model's lowest effort.",
         "kugelaudio.llm",
       );
     }

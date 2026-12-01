@@ -17,7 +17,6 @@ The LLM and the speech providers are props, imported from `curb/providers`. Keys
 | `DEFAULT_VOICE_LANGUAGE` | The language with none set, `"en"` |
 | `KUGELAUDIO_LLM_MODELS` | The model ids of KugelAudio's AI gateway that `kugelaudio.llm()` knows; it takes any other id the gateway serves too |
 | `DEFAULT_KUGELAUDIO_LLM_MODEL` | The one it uses by default |
-| `DEFAULT_KUGELAUDIO_REASONING_EFFORT` | The `reasoningEffort` `kugelaudio.llm()` sends unless the agent sets one, `"low"` |
 | `SearchProvider`, `WebSearchResult` | The search behind [`<WebSearch provider>`](./components/web-search.md), and one result of it |
 
 ## Next steps
