@@ -32,20 +32,22 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
 
 /** What each suite reads, beyond what affected.mjs maps to it. affected.mjs answers "which suites
  * can this change break", for a pull request's scope; a key needs every file a suite's tests read,
- * which is more: the scaffolder tests run the framework's CLI and read its agent guide, a framework
- * test reads the guide, the site reads CHANGELOG.md, and the scripts suite reads the workflows, every
- * lockfile and manifest and the framework's test file list. When unsure, a suite reads more: a key
- * with too many inputs only reruns, one with too few skips wrongly. */
+ * which is more, and a fine-grained list of that keeps missing something: the framework's tests copy
+ * the scaffolder template, the scaffolder tests run the framework's CLI, the site reads the CLI's
+ * source and CHANGELOG.md, the scripts suite reads everything. So every suite reads all of
+ * packages/, plus its own directories. A key with too many inputs only reruns; one with too few
+ * skips wrongly. */
+const PACKAGES = /^packages\//;
 export const READS = {
-  framework: [/^packages\/framework\//],
-  scaffolders: [/^packages\//],
+  framework: [PACKAGES],
+  scaffolders: [PACKAGES],
   scripts: [/./],
-  examples: [/^packages\//, /^examples\//, /^scripts\//],
-  compat: [/^packages\//, /^compat\//, /^scripts\//],
-  smoke: [/^packages\//, /^examples\//, /^scripts\//],
-  browser: [/^packages\//, /^scripts\//],
-  package: [/^packages\//, /^scripts\//],
-  website: [/^website\//, /^packages\/framework\/docs\//, /^[^/]+\.md$/, /^packages\/[^/]+\/(README\.md|package\.json)$/],
+  examples: [PACKAGES, /^examples\//, /^scripts\//],
+  compat: [PACKAGES, /^compat\//, /^scripts\//],
+  smoke: [PACKAGES, /^examples\//, /^scripts\//],
+  browser: [PACKAGES, /^scripts\//],
+  package: [PACKAGES, /^scripts\//],
+  website: [PACKAGES, /^website\//, /^[^/]+\.md$/],
 };
 
 /** The input entries of a suite, from `gitEntries`. */

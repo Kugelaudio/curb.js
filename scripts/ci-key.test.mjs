@@ -61,7 +61,6 @@ test("what a suite does not read leaves its key alone", () => {
     ["a repository doc", { "CONTRIBUTING.md": "contrib2" }],
     ["the site", { "website/src/pages/index.astro": "web2" }],
     ["an example", { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }],
-    ["the scaffolder", { "packages/create-curb.js/bin/create-curb.js": "cc2" }],
   ]) {
     assert.equal(key(framework, changes), base, what);
   }
@@ -76,7 +75,7 @@ test("a suite's own inputs, and only those, change its key", () => {
   // Only the framework's shards read the shard plan.
   assert.equal(key(examples, { "scripts/ci-timings.json": "tim2" }), key(examples));
   const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
-  assert.equal(key(website, { "packages/framework/src/index.ts": "src2" }), key(website));
+  assert.equal(key(website, { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }), key(website));
 });
 
 test("a key holds the files a suite's tests read, beyond what affected.mjs maps to it", () => {
@@ -87,6 +86,12 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
   // build-your-own.test reads the agent guide; the framework's other docs count too.
   assert.notEqual(key(framework, { "packages/framework/docs/agent-guide/testing-foundation.md": "g2" }), key(framework));
   assert.notEqual(key(framework, { "packages/framework/docs/build-verification.md": "doc2" }), key(framework));
+  // build-your-own.test copies the scaffolder template.
+  assert.notEqual(key(framework, { "packages/create-curb.js/templates/default/src/agent/agent.tsx": "t2" }), key(framework));
+  // The site reads the CLI's source (agent-prompt.test) and the template's AGENTS.md.
+  const site = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
+  assert.notEqual(key(site, { "packages/framework/src/cli/main.ts": "m2" }), key(site));
+  assert.notEqual(key(site, { "packages/create-curb.js/templates/default/AGENTS.md": "a2" }), key(site));
   // The site reads CHANGELOG.md, which affected.mjs ignores.
   const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
   assert.notEqual(key(website, { "CHANGELOG.md": "c2" }), key(website));
