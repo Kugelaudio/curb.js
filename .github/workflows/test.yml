@@ -111,17 +111,6 @@ jobs:
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
-      - id: types
-        name: npm run build
-        if: ${{ !cancelled() && contains(matrix.checks, ' types ') }}
-        run: npm run build --workspace packages/framework
-      - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ matrix.key_types }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
       - id: scaffolders
         if: ${{ !cancelled() && contains(matrix.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
@@ -203,6 +192,18 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pass-${{ matrix.key_package }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      # Last: tsc writes packages/framework/dist/, which no check before it should see.
+      - id: types
+        name: npm run build
+        if: ${{ !cancelled() && contains(matrix.checks, ' types ') }}
+        run: npm run build --workspace packages/framework
+      - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.key_types }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true

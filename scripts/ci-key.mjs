@@ -98,14 +98,23 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/(client|testing)\/index\.ts$/,
   /^packages\/framework\/src\/public-api\.txt$/,
   /^packages\/framework\/(package\.json|bin\/)/,
+  // What builds the tarball: only the package check runs it.
+  /^packages\/framework\/(scripts\/|tsconfig\.dist\.json$)/,
 ];
 
-/** The suites a pull request asks for: affected.mjs's, but a file inside the framework that is not its
- * public surface asks only for the framework's own suites. */
+/** The suites affected.mjs gives any framework file with no rule of its own. */
+const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join(" ");
+
+/** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
+ * framework rule covers and that is not its public surface asks only for the framework's own suites.
+ * A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
   for (const file of files) {
-    const internal = file.startsWith("packages/framework/") && !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
+    const internal =
+      file.startsWith("packages/framework/") &&
+      affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT &&
+      !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
     for (const suite of affectedSuites([file])) {
       if (!(internal && DEPENDENTS.includes(suite))) suites.add(suite);
     }

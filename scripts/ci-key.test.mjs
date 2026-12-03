@@ -141,11 +141,15 @@ test("a framework-internal change asks a pull request for the framework's own su
     "packages/framework/src/public-api.txt",
     "packages/framework/package.json",
     "packages/framework/bin/curb.js",
+    "packages/framework/scripts/build-dist.ts",
+    "packages/framework/tsconfig.dist.json",
   ]) {
     for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
       assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
     }
   }
+  // A framework file with a rule of its own keeps it: the README is checked by the tarball build.
+  assert.deepEqual(pullRequestSuites(["packages/framework/README.md"]), ["package", "website"]);
   // A change to a dependent itself still asks for it.
   assert.ok(pullRequestSuites(["examples/insurance-agent/src/agent/agent.tsx"]).includes("examples"));
   assert.ok(pullRequestSuites(["compat/projects/a/package.json"]).includes("compat"));
