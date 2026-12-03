@@ -647,7 +647,12 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     else if (now.unclear > 0) end("declined", "decline", "unclear_twice", { farewell: reading?.bye });
     else {
       now.unclear = 1;
-      say(reading?.say ?? request.brief);
+      // The model's line is said only where it has something to answer: a question the person
+      // asked. For any other unclear reply, and for a yes that was not taken, its line cannot be
+      // relied on (it has said that the caller is put through), so the agent asks its short
+      // question again, or says the brief once more.
+      const answers = reading?.reply === "question" && reading.modelDecision === undefined;
+      say((answers ? (reading.say ?? reading.ask) : reading?.ask) ?? request.brief);
     }
   };
   /** The host's `call.transfer.result`: what became of the dial. */

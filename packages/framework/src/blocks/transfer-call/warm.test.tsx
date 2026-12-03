@@ -265,7 +265,7 @@ describe("warm transfer", () => {
   it("asks once more after an unclear reply and declines after the second", async () => {
     const call = phoneCall();
     const fake = fakeHost([
-      { decision: "unclear", say: "It is about a damaged parcel. Can you take the call now?" },
+      { reply: "question", decision: "unclear", say: "It is about a damaged parcel. Can you take the call now?" },
       // The model does not know this reply ends the consultation: its line for an unclear reply
       // asks again. What the person hears last is its goodbye.
       { decision: "unclear", say: "Can you take the call now?", bye: "No problem, thank you. Goodbye." },
@@ -311,10 +311,53 @@ describe("warm transfer", () => {
     expect(fake.log.filter((line) => line === "say Kann ich den Anrufer jetzt durchstellen?")).toEqual([]);
   });
 
+  it("asks again after an unclear reply that is no question, whatever line the model wrote for it", async () => {
+    const call = phoneCall();
+    // "Ja, hallo." on a real call: the model called it a greeting and unclear, and still wrote a
+    // line that puts the caller through.
+    const fake = fakeHost([
+      {
+        greets: true,
+        reply: "greeting",
+        decision: "unclear",
+        say: "Gut, dann verbinde ich Sie jetzt mit dem Anrufer.",
+        ask: "Können Sie das Gespräch jetzt übernehmen?",
+      },
+      { decision: "yes", say: "Danke, ich stelle jetzt durch." },
+    ]);
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hallo?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Ja, hallo.");
+    await vi.waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
+    expect(fake.log.filter((line) => line.includes("verbinde ich Sie jetzt"))).toEqual([]);
+    fake.says("Ja, gerne.");
+    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    fake.handOff();
+    await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
+  });
+
+  it("says the brief again after an unclear reply that is no question when the model wrote no question for it", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ reply: "other", decision: "unclear", say: "I am putting the caller through now." }, { decision: "no", say: "Goodbye." }]);
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Hm.");
+    await vi.waitFor(() => expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2));
+    expect(fake.log.filter((line) => line.includes("putting the caller through"))).toEqual([]);
+    fake.says("No.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+  });
+
   it("ends without a line when the model wrote no goodbye for a second unclear reply", async () => {
     const call = phoneCall();
     const fake = fakeHost([
-      { decision: "unclear", say: "Can you take the call now?" },
+      { decision: "unclear", ask: "Can you take the call now?" },
       { decision: "unclear", say: "I am putting the caller through now." },
     ]);
     const { outcome } = start(call, fake);
@@ -379,7 +422,7 @@ describe("warm transfer", () => {
   it("reads a reply said over the agent's line once that line has played", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }, { decision: "no" }], {
+    const fake = fakeHost([{ decision: "unclear", ask: "Can you take the call now?" }, { decision: "no" }], {
       askMs: 2_000,
       sayMs: 9_000,
     });
@@ -416,7 +459,7 @@ describe("warm transfer", () => {
   it("stops the person's time while the model reads and the agent speaks, and goes on with what is left", async () => {
     vi.useFakeTimers();
     const call = phoneCall();
-    const fake = fakeHost([{ decision: "unclear", say: "Can you take the call now?" }], { askMs: 3_000, sayMs: 2_000 });
+    const fake = fakeHost([{ decision: "unclear", ask: "Can you take the call now?" }], { askMs: 3_000, sayMs: 2_000 });
     const { outcome, events, lines } = start(call, fake, { ...REQUEST, consultTimeoutSeconds: 10 }, { greetingMs: 0 });
     await vi.advanceTimersByTimeAsync(0);
     fake.joined();

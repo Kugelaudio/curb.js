@@ -117,8 +117,10 @@ export type ConsultReading = {
   say?: string;
   /** The short question that asks again, for when the agent's question has to be repeated. */
   ask?: string;
-  /** The goodbye, for when the consultation ends on a reply that is no answer: `say` then asks
-   * again, or says what the model wrongly decided, and neither is a last word. */
+  /** The goodbye, for when the consultation ends on a reply that is no answer: `say` is then no
+   * last word. The model's line for an unclear reply is only said where it answers a question
+   * the person asked (`warm.ts`); it has said that the caller is put through beside a reply it
+   * called a greeting. */
   bye?: string;
   /** What kind of reply the model called it, when it said. */
   reply?: ConsultReplyKind;
