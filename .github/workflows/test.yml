@@ -47,7 +47,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # The runner image puts no node or npm on PATH; every job brings its own.
+      # setup-node pins the engines floor; the image's own Node is newer.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.12'
@@ -80,12 +80,9 @@ jobs:
           cache: npm
       # A damaged cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      # tsc skips output it believes is written, so the tsbuildinfo and the output are kept together.
       - name: npm run build
         if: contains(needs.affected.outputs.suites, 'framework')
-        env:
-          TSC_CACHE: ${{ hashFiles('package-lock.json') }}-${{ matrix.node }}
-        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/$TSC_CACHE/info" --outDir "$HOME/.cache/curb-tsc/$TSC_CACHE/dist"
+        run: npm run build --workspace packages/framework
       - run: npm test --workspace packages/framework
         if: contains(needs.affected.outputs.suites, 'framework')
       - run: npm test --workspace packages/create-curb.js
