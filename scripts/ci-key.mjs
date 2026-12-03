@@ -12,8 +12,8 @@
 // runs every test again (publish.yml).
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
-// an artifact named `pass-<key>`, which a check uploads as its last step, only when every step before
-// it passed. Only runs of this repository count: a fork's pull request cannot write a proof that
+// an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
+// succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
 // proved, and main reuses what the pull request proved for the same inputs. Anyone who can push a
 // branch here could write a proof by editing the workflow: the same trust as merging.
@@ -213,7 +213,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const affected =
     event === "pull_request"
       ? pullRequestSuites(
-          execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean),
+          execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean),
         )
       : SUITES;
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
