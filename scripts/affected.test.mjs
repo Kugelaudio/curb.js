@@ -125,23 +125,23 @@ function gate(results) {
 }
 
 test("gate reports on every run, and waits for every job", () => {
-  assert.match(gateJob, /needs: \[affected, test, test-macos, package, website\]/);
+  assert.match(gateJob, /needs: \[affected, test, test-macos, website\]/);
   assert.match(gateJob, /if: always\(\)/);
-  assert.match(gateJob, /PACKAGE: \$\{\{ needs\.package\.result \}\}/);
+  assert.match(gateJob, /TEST: \$\{\{ needs\.test\.result \}\}/);
   assert.match(gateJob, /WEBSITE: \$\{\{ needs\.website\.result \}\}/);
 });
 
 test("gate fails when the website suite fails, and when it is cancelled", () => {
   for (const WEBSITE of ["failure", "cancelled"]) {
     for (const TEST of ["success", "skipped"]) {
-      assert.equal(gate({ AFFECTED: "success", TEST, PACKAGE: "success", WEBSITE }), 1, `test ${TEST}, website ${WEBSITE}`);
+      assert.equal(gate({ AFFECTED: "success", TEST, WEBSITE }), 1, `test ${TEST}, website ${WEBSITE}`);
     }
   }
 });
 
-test("gate fails when the package job fails, and when it is cancelled", () => {
-  for (const PACKAGE of ["failure", "cancelled"]) {
-    assert.equal(gate({ AFFECTED: "success", TEST: "success", PACKAGE, WEBSITE: "success" }), 1, `package ${PACKAGE}`);
+test("gate fails when the Linux job fails, and when it is cancelled", () => {
+  for (const TEST of ["failure", "cancelled"]) {
+    assert.equal(gate({ AFFECTED: "success", TEST, WEBSITE: "success" }), 1, `test ${TEST}`);
   }
 });
 
@@ -149,27 +149,27 @@ test("gate fails when the macOS suite fails, and when it is cancelled", () => {
   assert.match(gateJob, /MACOS: \$\{\{ needs\.test-macos\.result \}\}/);
   for (const result of ["failure", "cancelled"]) {
     for (const key of ["MACOS"]) {
-      assert.equal(gate({ AFFECTED: "success", TEST: "success", PACKAGE: "success", WEBSITE: "success", [key]: result }), 1, `${key} ${result}`);
+      assert.equal(gate({ AFFECTED: "success", TEST: "success", WEBSITE: "success", [key]: result }), 1, `${key} ${result}`);
     }
   }
 });
 
 test("gate fails when test or affected fails, whatever the website suite did", () => {
-  assert.equal(gate({ AFFECTED: "success", TEST: "failure", PACKAGE: "success", WEBSITE: "success" }), 1);
-  assert.equal(gate({ AFFECTED: "failure", TEST: "skipped", PACKAGE: "skipped", WEBSITE: "skipped" }), 1);
+  assert.equal(gate({ AFFECTED: "success", TEST: "failure", WEBSITE: "success" }), 1);
+  assert.equal(gate({ AFFECTED: "failure", TEST: "skipped", MACOS: "skipped", WEBSITE: "skipped" }), 1);
 });
 
 test("gate passes a suite that succeeded or was not needed", () => {
   for (const TEST of ["success", "skipped"]) {
-    for (const PACKAGE of ["success", "skipped"]) {
+    for (const MACOS of ["success", "skipped"]) {
       for (const WEBSITE of ["success", "skipped"]) {
-        assert.equal(gate({ AFFECTED: "success", TEST, PACKAGE, WEBSITE }), 0, `test ${TEST}, package ${PACKAGE}, website ${WEBSITE}`);
+        assert.equal(gate({ AFFECTED: "success", TEST, MACOS, WEBSITE }), 0, `test ${TEST}, macOS ${MACOS}, website ${WEBSITE}`);
       }
     }
   }
 });
 
 test("a change only the website suite covers does not start the test job", () => {
-  assert.match(testYml, /\n  test:\n(?: {4}.*\n)*? {4}if: needs\.affected\.outputs\.test-runs == 'true'\n/);
+  assert.match(testYml, /\n  test:\n(?: {4}.*\n)*? {4}if: needs\.affected\.outputs\.linux-runs == 'true'\n/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });

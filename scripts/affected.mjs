@@ -58,7 +58,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // A pull request's checkout is its merge commit, so the first parent is the base it merges into.
   const files =
     process.env.GITHUB_EVENT_NAME === "pull_request"
-      ? execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" })
+      ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" })
           .split("\n")
           .filter(Boolean)
       : null;
