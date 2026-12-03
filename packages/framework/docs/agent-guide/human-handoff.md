@@ -219,7 +219,8 @@ What happens:
    costs one more small request, only when the first was slow. When the model still takes longer than
    10 s to read a reply, the agent asks once more; that delay is the model's, never the
    person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
-   the model what the person said, so it can tell the caller and offer a callback.
+   the model what the person said, so it can tell the caller and offer a callback. After a no it
+   also tells the model not to transfer to them again in this call, unless the caller asks for it.
 
 If the caller hangs up during the consultation, the person's leg ends too. The result carries
 `targetReply`, what the person said, as heard. A warm transfer needs a voice call on a host that
