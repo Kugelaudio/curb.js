@@ -61,6 +61,9 @@ function fakePage() {
  * by side: most of their time is the call's own waits (quiet spells, check-ins, retries). */
 type TestScope = { open: Array<() => Promise<void>>; ran: string[] };
 const scopes = new AsyncLocalStorage<TestScope>();
+// Vitest clears every mock's history before each test (clearMocks), which in concurrent tests empties
+// the mocks of the tests still running. Every mock here is made for one call, so nothing needs it.
+vi.setConfig({ clearMocks: false });
 function scope(): TestScope {
   const current = scopes.getStore();
   if (!current) throw new Error("a call outside a test's scope");
