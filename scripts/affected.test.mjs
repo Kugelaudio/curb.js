@@ -170,6 +170,6 @@ test("gate passes a suite that succeeded or was not needed", () => {
 });
 
 test("a change only the website suite covers does not start the test job", () => {
-  assert.match(testYml, /needs\.affected\.outputs\.suites != 'website'/);
+  assert.match(testYml, /\n  test:\n(?: {4}.*\n)*? {4}if: needs\.affected\.outputs\.test-runs == 'true'\n/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });
