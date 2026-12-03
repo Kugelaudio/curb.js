@@ -1,14 +1,15 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+@import "@xyflow/react/dist/style.css";
+
 /* Tests, fixtures and the test config never style the preview, so Tailwind does not scan them:
    a merge that changes only those cannot change the CSS that ships, and publish.yml skips it. */
 @source not "../**/*.test.ts";
 @source not "../**/*.test.tsx";
 @source not "../test-fixtures";
 @source not "../../vitest.config.ts";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
-@import "@fontsource-variable/inter";
-@import "@xyflow/react/dist/style.css";
 
 @theme inline {
     --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;

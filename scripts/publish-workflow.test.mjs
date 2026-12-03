@@ -423,7 +423,7 @@ test("no shipped framework file imports a test file or a test fixture, so skippi
   for (const file of files) {
     const text = readFileSync(join(root, file), "utf8");
     for (const [, spec] of text.matchAll(/(?:from|import\(|require\(|import)\s*["']([^"']+)["']/g)) {
-      if (/\.test(\.[jt]sx?)?$|\/test-fixtures\//.test(spec)) offenders.push(`${file} -> ${spec}`);
+      if (/\.test(\.[jt]sx?)?$|(^|\/)test-fixtures(\/|$)|vitest\.config/.test(spec)) offenders.push(`${file} -> ${spec}`);
     }
   }
   assert.deepEqual(offenders, []);
