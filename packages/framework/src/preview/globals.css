@@ -4,6 +4,13 @@
 @import "@fontsource-variable/inter";
 @import "@xyflow/react/dist/style.css";
 
+/* Tests, fixtures and the test config never style the preview, so Tailwind does not scan them:
+   a merge that changes only those cannot change the CSS that ships, and publish.yml skips it. */
+@source not "../**/*.test.ts";
+@source not "../**/*.test.tsx";
+@source not "../test-fixtures";
+@source not "../../vitest.config.ts";
+
 @theme inline {
     --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
     /* No monospace anywhere in the preview: code, ids, tool arguments and numbers use Inter

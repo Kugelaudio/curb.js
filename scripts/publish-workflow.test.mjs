@@ -368,3 +368,10 @@ test("a refused tag stops the run and says what to do instead of a rerun", (t) =
   assert.match(result.stdout, /nothing was published/);
   assert.match(result.stdout, /a rerun cannot help: start a new run from main/);
 });
+
+test("Tailwind does not scan what publish.yml skips, so a skipped merge cannot change the shipped CSS", () => {
+  const css = readFileSync(fileURLToPath(new URL("../packages/framework/src/preview/globals.css", import.meta.url)), "utf8");
+  for (const source of ['@source not "../**/*.test.ts";', '@source not "../**/*.test.tsx";', '@source not "../test-fixtures";', '@source not "../../vitest.config.ts";']) {
+    assert.ok(css.includes(source), source);
+  }
+});
