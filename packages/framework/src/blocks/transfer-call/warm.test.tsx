@@ -24,7 +24,7 @@ afterEach(() => {
 
 const BRIEF = "Hello, this is the booking assistant. I have a caller about a damaged parcel. Can you take the call now?";
 
-type Reading = { decision: string; say?: string; ask?: string; reply?: string; greets?: boolean } | Error;
+type Reading = { decision: string; say?: string; ask?: string; bye?: string; reply?: string; greets?: boolean } | Error;
 
 /** The voice host's side, recording into `log`. The model answers each reading from `readings`,
  * after `askMs` (a function gets which request it is, from 1); each line plays for `sayMs`. */
@@ -266,7 +266,9 @@ describe("warm transfer", () => {
     const call = phoneCall();
     const fake = fakeHost([
       { decision: "unclear", say: "It is about a damaged parcel. Can you take the call now?" },
-      { decision: "unclear", say: "No problem, thank you. Goodbye." },
+      // The model does not know this reply ends the consultation: its line for an unclear reply
+      // asks again. What the person hears last is its goodbye.
+      { decision: "unclear", say: "Can you take the call now?", bye: "No problem, thank you. Goodbye." },
     ]);
     const { outcome, events } = start(call, fake);
     await untilJoined(fake);
@@ -281,6 +283,51 @@ describe("warm transfer", () => {
     expect(events.filter((event) => event.kind === "decision")).toMatchObject([{ attempt: 1 }, { attempt: 2 }]);
     expect(events.at(-1)).toMatchObject({ decision: "decline", reason: "unclear_twice" });
     expect(fake.log.slice(-4)).toEqual(["say No problem, thank you. Goodbye.", "leave consultation", "hold stopped", "resume"]);
+    expect(fake.log.filter((line) => line === "say Can you take the call now?")).toEqual([]);
+  });
+
+  it("never tells the person the caller is put through when a second unclear reply ends the consultation", async () => {
+    const call = phoneCall();
+    // "Ja, hallo." twice, as on a real call: the model calls each a yes to a reply that greets,
+    // so each reads as unclear, and its own line says the caller is put through.
+    const greeting = { greets: true, reply: "answer", decision: "yes", say: "Danke! Ich stelle den Anrufer jetzt durch." };
+    const fake = fakeHost([
+      { ...greeting, ask: "Können Sie das Gespräch jetzt übernehmen?", bye: "Vielen Dank, auf Wiederhören." },
+      { ...greeting, ask: "Kann ich den Anrufer jetzt durchstellen?", bye: "Vielen Dank, auf Wiederhören." },
+    ]);
+    const { outcome, events } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hallo?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Ja, hallo.");
+    await vi.waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
+    fake.says("Ja, hallo.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(events.at(-1)).toMatchObject({ decision: "decline", reason: "unclear_twice" });
+    expect(fake.log.slice(-4)).toEqual(["say Vielen Dank, auf Wiederhören.", "leave consultation", "hold stopped", "resume"]);
+    // Neither the line that puts the caller through nor a question nobody waits for an answer to.
+    expect(fake.log.filter((line) => line.includes("stelle den Anrufer jetzt durch"))).toEqual([]);
+    expect(fake.log.filter((line) => line === "say Kann ich den Anrufer jetzt durchstellen?")).toEqual([]);
+  });
+
+  it("ends without a line when the model wrote no goodbye for a second unclear reply", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([
+      { decision: "unclear", say: "Can you take the call now?" },
+      { decision: "unclear", say: "I am putting the caller through now." },
+    ]);
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Hm?");
+    await vi.waitFor(() => expect(fake.log).toContain("say Can you take the call now?"));
+    fake.says("Hm.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(fake.log.filter((line) => line.includes("putting the caller through"))).toEqual([]);
+    expect(fake.log.slice(-3)).toEqual(["leave consultation", "hold stopped", "resume"]);
   });
 
   it("reads a reply the model could not decide on as unclear", async () => {

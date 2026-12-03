@@ -252,7 +252,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       timer: Timer;
     } | null;
     speaking: { seq: number; controller: AbortController } | null;
-    reading: ConsultReading | null;
     /** An ended consultation waiting for its closing line (`seq`) to play before the host hears it. */
     closing: (Closing & { seq: number }) | null;
     /** The room ended before anyone answered: why the transfer fails if the host's result does not come. */
@@ -277,7 +276,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     legClosed: false,
     asking: null,
     speaking: null,
-    reading: null,
     closing: null,
     roomGone: null,
     answeredAt: null,
@@ -411,15 +409,14 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
         if (now.phase === "connecting") fellThrough("connect_failed");
       });
   };
-  /** The consultation is over: stop every wait, say the model's closing line when the person
-   * should hear one (`farewell`: they heard the question and answered it), then {@link finish}. */
-  const close = (closing: Closing, farewell: boolean) => {
+  /** The consultation is over: stop every wait, say `line` to the person when they should hear a
+   * last word (they heard the question and replied), then {@link finish}. */
+  const close = (closing: Closing, line?: string) => {
     for (const wait of Object.keys(waits) as Array<keyof typeof waits>) {
       cancel(waits[wait]);
       waits[wait] = null;
     }
     stopReading();
-    const line = farewell ? now.reading?.say : undefined;
     if (line && now.leg) now.closing = { ...closing, seq: say(line) };
     else {
       now.speaking?.controller.abort();
@@ -432,11 +429,11 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     outcome: Ended["outcome"],
     decision: HostDecision,
     reason: string,
-    how: { send?: boolean; farewell?: boolean } = {},
+    how: { send?: boolean; farewell?: string } = {},
   ) => {
     now.phase = "ended";
     now.ended = { outcome, reason };
-    close({ decision, reason, send: how.send ?? true }, how.farewell ?? false);
+    close({ decision, reason, send: how.send ?? true }, how.farewell);
   };
   /** After the yes: the transfer failed with the host already told to connect. */
   const fellThrough = (reason: string) => {
@@ -588,7 +585,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
    * again once, as after an unclear reply, but never counted as one, so two slow readings cannot
    * end as the person declining. */
   const tooSlow = () => {
-    now.reading = null;
     now.replyAt = null;
     if (now.phase !== "consulting") return;
     if (now.slow) end("failed", "failed", "error");
@@ -608,7 +604,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     // or a mailbox is taken as it is. A yes is asked for again, with the short question the model
     // wrote: `again` is that question, or "" when it wrote none.
     const again = reading?.decision === "yes" && asking.overlapped ? (reading.ask ?? "") : null;
-    now.reading = again === null ? reading : again ? { decision: "unclear", say: again } : { decision: "unclear" };
     const decision = again === null ? (reading?.decision ?? "unclear") : "unclear";
     // What the model called the reply and what it decided, for the record and the log:
     // `decision` is what the transfer takes, which is not always what the model said.
@@ -643,11 +638,13 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
       }
     } else if (decision === "yes") {
       now.phase = "connecting";
-      close({ decision: "connect", reason: "confirmed", send: true }, true);
-    } else if (decision === "no") end("declined", "decline", "declined", { farewell: true });
+      close({ decision: "connect", reason: "confirmed", send: true }, reading?.say);
+    } else if (decision === "no") end("declined", "decline", "declined", { farewell: reading?.say });
     else if (decision === "voicemail") end("no_answer", "no_answer", "voicemail");
-    // Unclear: asked once more, and the second declines.
-    else if (now.unclear > 0) end("declined", "decline", "unclear_twice", { farewell: true });
+    // Unclear: asked once more, and the second declines. The model's line for an unclear reply
+    // asks again, or says what it wrongly decided (that the caller is put through), so the last
+    // word is its goodbye, or nothing.
+    else if (now.unclear > 0) end("declined", "decline", "unclear_twice", { farewell: reading?.bye });
     else {
       now.unclear = 1;
       say(reading?.say ?? request.brief);

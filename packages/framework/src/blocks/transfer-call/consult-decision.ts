@@ -58,6 +58,7 @@ const INSTRUCTION = [
   "- unclear: answer their question if they asked one, then ask again whether they can take the call now.",
   "- voicemail: leave it empty.",
   "ask: one short question that asks the person again whether they can take the call now, in the language they speak. Always give it: it is said when your question has to be repeated.",
+  "bye: one short sentence that thanks the person and says goodbye, in the language they speak, and says nothing about putting the caller through. Always give it: it is said when the call with them ends without an answer.",
 ].join("\n");
 
 const DECISION_TOOL: ToolDefinition = {
@@ -92,8 +93,12 @@ const DECISION_TOOL: ToolDefinition = {
         type: "string",
         description: "One short question asking again whether they can take the call now, in their language.",
       },
+      bye: {
+        type: "string",
+        description: "One short sentence that thanks them and says goodbye, in their language, without saying the caller is put through.",
+      },
     },
-    required: ["greets", "reply", "decision", "say", "ask"],
+    required: ["greets", "reply", "decision", "say", "ask", "bye"],
     additionalProperties: false,
   },
 };
@@ -112,6 +117,9 @@ export type ConsultReading = {
   say?: string;
   /** The short question that asks again, for when the agent's question has to be repeated. */
   ask?: string;
+  /** The goodbye, for when the consultation ends on a reply that is no answer: `say` then asks
+   * again, or says what the model wrongly decided, and neither is a last word. */
+  bye?: string;
   /** What kind of reply the model called it, when it said. */
   reply?: ConsultReplyKind;
   /** Whether the model said the reply contains a greeting or a check whether someone is there,
@@ -157,7 +165,12 @@ export function readConsultDecision(response: AgentRunResponse): ConsultReading 
     // put through.
     const kind = REPLY_KINDS.find((known) => known === call.input.reply);
     const greets = typeof call.input.greets === "boolean" ? call.input.greets : undefined;
-    const said = { ...(kind === undefined ? {} : { reply: kind }), ...(greets === undefined ? {} : { greets }) };
+    const bye = typeof call.input.bye === "string" ? call.input.bye.trim() : "";
+    const said = {
+      ...(bye ? { bye } : {}),
+      ...(kind === undefined ? {} : { reply: kind }),
+      ...(greets === undefined ? {} : { greets }),
+    };
     if (decision === "yes" && !(kind === "answer" && greets === false)) {
       return { decision: "unclear", ...(ask ? { say: ask, ask } : {}), ...said, modelDecision: decision };
     }

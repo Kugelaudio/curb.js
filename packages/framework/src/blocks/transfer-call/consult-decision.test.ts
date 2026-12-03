@@ -134,6 +134,25 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
     });
   });
 
+  it("carries the goodbye for a consultation that ends without an answer", () => {
+    const request = consultDecisionRequest([{ speaker: "agent", text: "Can you take the call now?" }]);
+    const schema = request.tools[0]!.inputSchema as { properties: Record<string, unknown>; required: string[] };
+    expect(schema.properties.bye).toMatchObject({ type: "string" });
+    expect(schema.required).toContain("bye");
+    expect(request.systemPrompt).toContain("bye:");
+    const ask = "Can you take the call now?";
+    const bye = "Thank you, goodbye.";
+    // Beside an unclear reply, and beside a yes that was not taken.
+    expect(readConsultDecision(answer({ reply: "question", decision: "unclear", say: ask, ask, bye }))).toMatchObject({ decision: "unclear", bye });
+    expect(readConsultDecision(raw({ greets: true, reply: "answer", decision: "yes", say: "Putting them through.", ask, bye }))).toMatchObject({
+      decision: "unclear",
+      say: ask,
+      bye,
+      modelDecision: "yes",
+    });
+    expect(readConsultDecision(answer({ reply: "other", decision: "unclear", say: ask, ask, bye: "  " }))).not.toHaveProperty("bye");
+  });
+
   it("takes no yes from a model that does not say whether the reply greets", () => {
     const ask = "Can you take the call now?";
     // Nothing says the reply is free of a greeting, so nothing says it is an agreement.

@@ -206,7 +206,8 @@ What happens:
    words ("Sure, put them through", "Ja, gerne"), puts the caller through; the agent says one line
    to the person, leaves, and the call is theirs, as with a cold transfer.
 4. Otherwise the person's leg ends and the agent is back with the caller. A no, or a reply that
-   is still unclear after the agent asked once more, is `declined`; a mailbox, nobody answering,
+   is still unclear after the agent asked once more, is `declined`, and the agent says goodbye
+   to the person first; a mailbox, nobody answering,
    or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
    room that fails is `failed`. That time is the person's alone: it starts once the agent's brief
    has played, and it stands still whenever the agent speaks to them or the model reads what
