@@ -1174,6 +1174,17 @@ describe("<TransferCallTool warm>", () => {
     expect(result.message).toContain("callback");
   });
 
+  it("tells the model not to ask a person again who just declined, unless the caller asks for it", () => {
+    // On a real call the agent offered a callback, the caller said only "Ja, hallo.", and the
+    // agent announced a second transfer to the person who had just said no.
+    const declined = transferToolResult({ outcome: "declined", targetReply: "Nein, gerade nicht." }).message;
+    expect(declined).toContain("Do not transfer to them again in this call unless the caller asks you to try once more");
+    expect(declined).toContain("callback");
+    // Nobody answering is no refusal: trying again is the agent's to judge.
+    expect(transferToolResult({ outcome: "no_answer" }).message).not.toContain("Do not transfer to them again");
+    expect(transferToolResult({ outcome: "busy" }).message).not.toContain("Do not transfer to them again");
+  });
+
   it("tells the model what each warm outcome means", () => {
     expect(transferToolResult({ outcome: "declined" }).message).toContain("cannot take the call now");
     expect(transferToolResult({ outcome: "no_answer", targetReply: "Mailbox of the sales team." }).message).toContain(
