@@ -183,6 +183,7 @@ test("a proof counts only from a run of this repository, unexpired, under the ex
   assert.equal(await proofs(api([{ ...artifact("pass-k"), expired: true }]))("k"), null, "expired");
   assert.equal(await proofs(api([artifact("pass-k2")]))("k"), null, "another key");
   assert.equal(await proofs(api([], false))("k"), null, "an API error runs the check");
+  assert.equal(await proofs(async () => { throw new Error("ECONNRESET"); })("k"), null, "a failed request runs the check");
 });
 
 test("the workflow uploads a proof only after every step of a check", () => {

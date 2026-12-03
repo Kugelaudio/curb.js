@@ -9,7 +9,8 @@
 // an artifact named `pass-<key>`, which a check uploads as its last step, only when every step before
 // it passed. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, and main reuses what the pull request proved for the same inputs.
+// proved, and main reuses what the pull request proved for the same inputs. Anyone who can push a
+// branch here could write a proof by editing the workflow: the same trust as merging.
 //
 // publish.yml's verify job is not part of this: it runs every suite again before a release.
 
@@ -133,12 +134,18 @@ export async function decide({ checks, affected, entries, env, proven, event = "
 export function githubProofs({ token, repository, repositoryId, fetchImpl = fetch }) {
   return async (key) => {
     const url = `https://api.github.com/repos/${repository}/actions/artifacts?name=pass-${key}&per_page=20`;
-    const response = await fetchImpl(url, {
-      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
-    });
-    // No answer is no proof: the check runs.
-    if (!response.ok) return null;
-    const { artifacts = [] } = await response.json();
+    let artifacts;
+    try {
+      const response = await fetchImpl(url, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return null;
+      ({ artifacts = [] } = await response.json());
+    } catch {
+      // A failed or stalled lookup is no proof: the check runs.
+      return null;
+    }
     const proof = artifacts.find(
       (artifact) =>
         !artifact.expired &&
