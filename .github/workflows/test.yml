@@ -99,10 +99,13 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
-      - run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: framework
         name: npm test --workspace packages/framework
-        if: ${{ !cancelled() && contains(matrix.checks, ' framework ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
         run: npm test --workspace packages/framework
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,7 +115,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: scaffolders
-        if: ${{ !cancelled() && contains(matrix.checks, ' scaffolders ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
       - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -123,7 +126,7 @@ jobs:
           overwrite: true
       # A test that hangs fails with its name after two minutes instead of using up the job.
       - id: scripts
-        if: ${{ !cancelled() && contains(matrix.checks, ' scripts ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scripts ') }}
         run: node --test --test-timeout=120000 "scripts/*.test.mjs"
       - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,7 +136,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: examples
-        if: ${{ !cancelled() && contains(matrix.checks, ' examples ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' examples ') }}
         run: npm run check:examples
       - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -143,7 +146,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: compat
-        if: ${{ !cancelled() && contains(matrix.checks, ' compat ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' compat ') }}
         run: npm run check:compat
       - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,7 +156,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: smoke
-        if: ${{ !cancelled() && contains(matrix.checks, ' smoke ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' smoke ') }}
         run: npm run smoke:self-host
       - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,7 +166,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: browser
-        if: ${{ !cancelled() && contains(matrix.checks, ' browser ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' browser ') }}
         run: npm run check:browser
       - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,7 +180,7 @@ jobs:
       # a preview so that the channel's own paths run.
       - id: package
         name: Pack, install and dry-run the tarballs
-        if: ${{ !cancelled() && contains(matrix.checks, ' package ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' package ') }}
         env:
           VERSION: 0.0.0-preview.0
         run: |
@@ -198,7 +201,7 @@ jobs:
       # Last: tsc writes packages/framework/dist/, which no check before it should see.
       - id: types
         name: npm run build
-        if: ${{ !cancelled() && contains(matrix.checks, ' types ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' types ') }}
         run: npm run build --workspace packages/framework
       - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,10 +236,13 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
-      - run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: framework
         name: npm test --workspace packages/framework
-        if: ${{ !cancelled() && contains(matrix.checks, ' framework ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
         run: npm test --workspace packages/framework
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -246,7 +252,7 @@ jobs:
           retention-days: 90
           overwrite: true
       - id: scaffolders
-        if: ${{ !cancelled() && contains(matrix.checks, ' scaffolders ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
       - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -276,10 +282,13 @@ jobs:
           cache-dependency-path: website/package-lock.json
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
-      - run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: website
         name: npm ci, test and build the site
-        if: ${{ !cancelled() && contains(matrix.checks, ' website ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' website ') }}
         working-directory: website
         run: |
           npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }

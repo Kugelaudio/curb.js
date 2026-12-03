@@ -98,8 +98,9 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/(client|testing)\/index\.ts$/,
   /^packages\/framework\/src\/public-api\.txt$/,
   /^packages\/framework\/(package\.json|bin\/)/,
-  // What builds the tarball: only the package check runs it.
-  /^packages\/framework\/(scripts\/|tsconfig\.dist\.json$)/,
+  // What builds the tarball and goes into it: only the package and browser checks run it.
+  /^packages\/framework\/(scripts\/|tsconfig(\.dist)?\.json$|index\.html$|components\.json$|LICENSE$|NOTICE$|THIRD_PARTY_NOTICES\.md$)/,
+  /^packages\/framework\/src\/vite\//,
 ];
 
 /** The suites affected.mjs gives any framework file with no rule of its own. */

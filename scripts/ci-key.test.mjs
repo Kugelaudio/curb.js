@@ -143,6 +143,10 @@ test("a framework-internal change asks a pull request for the framework's own su
     "packages/framework/bin/curb.js",
     "packages/framework/scripts/build-dist.ts",
     "packages/framework/tsconfig.dist.json",
+    "packages/framework/tsconfig.json",
+    "packages/framework/index.html",
+    "packages/framework/src/vite/preview-config.ts",
+    "packages/framework/NOTICE",
   ]) {
     for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
       assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
@@ -166,12 +170,17 @@ test("every check has exactly one step and one proof in its job", () => {
     testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
   );
   const jobOf = { linux: "test", macos: "test-macos", website: "website" };
+  for (const name of Object.values(jobOf)) {
+    // ready is a plain step (default success()), after the install and before every check.
+    assert.match(jobs[name], /- id: ready\n {8}run: /, `${name} has its ready step`);
+  }
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
       assert.equal((body.match(new RegExp(`contains\\(matrix\\.checks, ' ${suite} '\\)`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ matrix\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
-      // The proof uploads only when that check's own step succeeded.
+      // The check runs only on a good setup, and its proof uploads only when its own step succeeded.
+      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains`));
       assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8}uses: actions/upload-artifact@`));
     }
   }
