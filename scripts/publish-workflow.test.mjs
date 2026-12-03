@@ -368,3 +368,63 @@ test("a refused tag stops the run and says what to do instead of a rerun", (t) =
   assert.match(result.stdout, /nothing was published/);
   assert.match(result.stdout, /a rerun cannot help: start a new run from main/);
 });
+
+/** publish.yml's push paths, in order. */
+const publishPaths = (() => {
+  const block = /\n {4}paths:\n((?: {6}- .*\n)+)/.exec(publishYml.slice(0, publishYml.indexOf("\n  workflow_dispatch:") + 1))[1];
+  return block.split("\n").filter(Boolean).map((line) => line.replace(/^ {6}- /, "").replace(/^'(.*)'$/, "$1"));
+})();
+
+/** GitHub's paths filter: patterns apply in order, a later match overrides an earlier one, `**`
+ * crosses directories, also none at all (GitHub's docs: the docs-star-star pattern for markdown
+ * matches docs/README.md), and `*` does not. */
+function publishes(files) {
+  const toRegExp = (glob) =>
+    new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\u0001/g, "(?:.*/)?").replace(/\0/g, ".*")}$`);
+  return files.some((file) => {
+    let included = false;
+    for (const pattern of publishPaths) {
+      const negated = pattern.startsWith("!");
+      if (toRegExp(negated ? pattern.slice(1) : pattern).test(file)) included = !negated;
+    }
+    return included;
+  });
+}
+
+test("a merge that changes only tests publishes nothing; anything that ships still publishes", () => {
+  assert.equal(publishes(["packages/framework/src/server/voice/s2s/s2s-call.test.tsx", "packages/framework/src/cli/dev.test.ts"]), false);
+  assert.equal(publishes(["packages/framework/src/agent-session.test.ts", "packages/framework/src/compiler.test.tsx"]), false, "directly in src/");
+  assert.equal(publishes(["packages/framework/src/test-fixtures/project/src/agent/agent.tsx", "packages/framework/vitest.config.ts"]), false);
+  assert.equal(publishes(["packages/create-curb.js/test/scaffold.test.mjs"]), false);
+  assert.equal(publishes(["packages/framework/README.md", "packages/framework/docs/agent-guide/tools.md"]), false);
+  for (const file of [
+    "packages/framework/src/server/voice/s2s/call.ts",
+    "packages/framework/src/test-helpers.ts",
+    "packages/framework/src/bundler/layered-build.fixture.ts",
+    "packages/framework/src/hosted/protocol-fixtures/invalid/CallState.unknown.json",
+    "packages/framework/package.json",
+    "packages/framework/bin/curb.js",
+    "packages/framework/scripts/build-dist.ts",
+    "packages/create-curb.js/templates/default/package.json",
+    "packages/create-curb.js/bin/create-curb.js",
+  ]) {
+    assert.equal(publishes([file]), true, file);
+  }
+  assert.equal(publishes(["packages/framework/src/cli/dev.test.ts", "packages/framework/src/cli/dev.ts"]), true, "a test with its source");
+});
+
+test("no shipped framework file imports a test file or a test fixture, so skipping them loses nothing", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = execFileSync("git", ["ls-files", "packages/framework/src", "packages/framework/bin", "packages/framework/scripts"], { cwd: root, encoding: "utf8" })
+    .split("\n")
+    .filter((file) => /\.(ts|tsx|js|mjs)$/.test(file))
+    .filter((file) => publishes([file]));
+  const offenders = [];
+  for (const file of files) {
+    const text = readFileSync(join(root, file), "utf8");
+    for (const [, spec] of text.matchAll(/(?:from|import\(|require\(|import)\s*["']([^"']+)["']/g)) {
+      if (/\.test(\.[jt]sx?)?$|(^|\/)test-fixtures(\/|$)|vitest\.config/.test(spec)) offenders.push(`${file} -> ${spec}`);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
