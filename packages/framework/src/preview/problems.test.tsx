@@ -134,13 +134,11 @@ describe("the window of the agent's problems", () => {
     const html = renderToStaticMarkup(<NoProblems />);
     // The sentence is one block of its own: in a flex row its prose and its command would
     // each become a column and wrap on their own.
-    const sentence = /<p class="([^"]*)">((?:(?!<\/p>).)*No problems:(?:(?!<\/p>).)*)<\/p>/.exec(html);
-    expect(sentence).not.toBeNull();
-    const [, className, inner] = sentence!;
-    expect(className.split(/\s+/)).not.toContain("flex");
-    expect(inner).not.toContain("<svg");
-    expect(inner.replace(/<[^>]+>/g, "")).toBe("No problems: your agent can answer, and curb check finds nothing in its code.");
-    expect(inner).toContain('<code class="inline-code">curb check</code>');
+    const [, className = "flex", sentence] = /<p class="([^"]*)">(.*)<\/p>/.exec(html) ?? [];
+    expect(className.split(" ")).not.toContain("flex");
+    expect(sentence).toBe(
+      'No problems: your agent can answer, and <code class="inline-code">curb check</code> finds nothing in its code.',
+    );
   });
 
   it("never breaks a command inside a sentence across lines", () => {
