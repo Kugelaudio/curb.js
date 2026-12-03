@@ -3,7 +3,7 @@ import type { AudioFrame } from "@livekit/rtc-node";
 import { trace } from "@opentelemetry/api";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { useState } from "react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi, type TestContext } from "vitest";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
@@ -66,21 +66,22 @@ function scope(): TestScope {
   if (!current) throw new Error("a call outside a test's scope");
   return current;
 }
-/** A test in a scope of its own; what it opened closes when it ends, newest first (the call hangs
- * up before its model goes away). */
+/** A test in a scope of its own. What it opened closes when it ends, newest first (the call hangs
+ * up before its model goes away), in the test's own onTestFinished: that runs with its own timeout,
+ * and also after a test that timed out, before the next test of the file starts. */
 function scoped(fn: () => Promise<void>) {
-  return async () => {
+  return async ({ onTestFinished }: TestContext) => {
     const own: TestScope = { open: [], ran: [] };
-    try {
-      await scopes.run(own, fn);
-    } finally {
+    onTestFinished(async () => {
       for (const cleanup of own.open.splice(0).reverse()) await cleanup();
-    }
+    });
+    await scopes.run(own, fn);
   };
 }
 /** Side by side with the others in its block (at most vitest's maxConcurrency at once). */
 const callIt = (name: string, fn: () => Promise<void>) => it.concurrent(name, scoped(fn));
-/** On its own: it changes the process's environment. */
+/** On its own: it changes something every call shares, the process's environment or the global
+ * tracer provider. */
 const aloneIt = (name: string, fn: () => Promise<void>) => it(name, scoped(fn));
 
 function ReportClaim() {
@@ -606,7 +607,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
 });
 
 describe("a call on <Agent s2s> whose session cannot start", { timeout: 12_000 }, () => {
-  callIt("is closed, and its span says it failed with the error's class and nothing of its message", async () => {
+  aloneIt("is closed, and its span says it failed with the error's class and nothing of its message", async () => {
     const exporter = new InMemorySpanExporter();
     trace.setGlobalTracerProvider(new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] }));
     try {
