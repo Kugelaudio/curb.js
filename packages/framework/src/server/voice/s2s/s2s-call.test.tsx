@@ -26,6 +26,7 @@ import { commentaryPieces } from "./back-office.js";
 import { RECORDED_LINE_SAMPLE_RATE, recordedLine } from "./recorded-line.js";
 
 /**
+
  * A call on `<Agent s2s>`, through the real voice host, LiveKit's `GPTLiveModel` and Curb's real
  * session, on the local call's audio sinks. Only the model, the page and `llm` are fakes.
  */
