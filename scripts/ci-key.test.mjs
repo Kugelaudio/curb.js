@@ -58,7 +58,6 @@ test("each kind of input changes the framework check's key", () => {
 test("what a suite does not read leaves its key alone", () => {
   const base = key(framework);
   for (const [what, changes] of [
-    ["a doc the site does not render", { "packages/framework/docs/build-verification.md": "doc2" }],
     ["a repository doc", { "CONTRIBUTING.md": "contrib2" }],
     ["the site", { "website/src/pages/index.astro": "web2" }],
     ["an example", { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }],
@@ -78,6 +77,22 @@ test("a suite's own inputs, and only those, change its key", () => {
   assert.equal(key(examples, { "scripts/ci-timings.json": "tim2" }), key(examples));
   const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
   assert.equal(key(website, { "packages/framework/src/index.ts": "src2" }), key(website));
+});
+
+test("a key holds the files a suite's tests read, beyond what affected.mjs maps to it", () => {
+  const scaffolders = { suite: "scaffolders", runsOn: "ubuntu-24.04", node: "22.12" };
+  // template-check runs the framework's CLI; scaffold.test reads the agent guide.
+  assert.notEqual(key(scaffolders, { "packages/framework/src/index.ts": "src2" }), key(scaffolders));
+  assert.notEqual(key(scaffolders, { "packages/framework/docs/agent-guide/x.md": "g2" }), key(scaffolders));
+  // build-your-own.test reads the agent guide; the framework's other docs count too.
+  assert.notEqual(key(framework, { "packages/framework/docs/agent-guide/testing-foundation.md": "g2" }), key(framework));
+  assert.notEqual(key(framework, { "packages/framework/docs/build-verification.md": "doc2" }), key(framework));
+  // The site reads CHANGELOG.md, which affected.mjs ignores.
+  const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
+  assert.notEqual(key(website, { "CHANGELOG.md": "c2" }), key(website));
+  // The scripts suite reads the framework's test file list, and everything else.
+  const scripts = { suite: "scripts", runsOn: "ubuntu-24.04", node: "22.12" };
+  assert.notEqual(key(scripts, { "packages/framework/src/new.test.ts": "t1" }), key(scripts));
 });
 
 test("the type check reads what the framework suite reads", () => {
@@ -107,6 +122,32 @@ test("a check runs when affected and unproven, and is reused when proven", async
   assert.equal(by("test", "website") ?? by("website", "website").run, false);
   assert.equal(by("test-macos", "framework", "1/1").run, true);
   assert.equal(by("test", "scaffolders").run, false, "not affected");
+});
+
+test("a macOS check reuses a proof only on a pull request; main runs it", async () => {
+  const all = async () => "https://github.com/o/r/actions/runs/1";
+  const onPush = await decide({ checks: checksFor({ event: "push", shards: { linux: 2, macos: 1 } }), affected: ["framework"], entries: entries(), env: image, proven: all, event: "push" });
+  assert.ok(onPush.filter((c) => c.job === "test-macos" && c.suite === "framework").every((c) => c.run));
+  assert.ok(onPush.filter((c) => c.job === "test" && c.suite === "framework").every((c) => !c.run));
+  const onPr = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: all, event: "pull_request" });
+  assert.ok(onPr.filter((c) => c.job === "test-macos").every((c) => !c.run));
+});
+
+test("every check has the step that runs it, so no proof is earned by running nothing", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const jobs = Object.fromEntries(
+    testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
+  );
+  for (const event of ["pull_request", "push"]) {
+    for (const { job, suite } of checksFor({ event, shards: shardCounts })) {
+      if (job === "website") {
+        assert.match(jobs.website, /run: npm test\n {8}working-directory: website/);
+        continue;
+      }
+      const steps = jobs[job].match(new RegExp(`if: matrix\\.suite == '${suite}'`, "g")) ?? [];
+      assert.equal(steps.length, 1, `${job} has ${steps.length} steps for ${suite}`);
+    }
+  }
 });
 
 test("matrices list only the checks that run, and say when a job has none", async () => {
@@ -173,6 +214,16 @@ test("shards balance by measured time and a new file still gets one", () => {
   const shards = plan(["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/new.test.ts"], timings, 2);
   // The new file counts as the median, 60 ms: a=100 | b=60, new=60 | then c=40 joins the lighter a.
   assert.deepEqual(shards.map((s) => s.files), [["src/a.test.ts", "src/c.test.ts"], ["src/b.test.ts", "src/new.test.ts"]]);
+});
+
+test("files contained in one another form one unit however they chain", () => {
+  const files = ["src/a.test.ts", "src/a.test.tsx", "src/b.test.ts", "src/b.test.tsx", "src/x/src/a.test.ts"];
+  const timings = Object.fromEntries(files.map((f) => [f, 10]));
+  for (const count of [2, 3, 4]) {
+    const shards = plan([...files, "src/c.test.ts", "src/d.test.ts", "src/e.test.ts"], timings, count);
+    const holder = shards.find((s) => s.files.includes("src/a.test.ts"));
+    for (const f of ["src/a.test.tsx", "src/x/src/a.test.ts"]) assert.ok(holder.files.includes(f), `${f} at ${count}`);
+  }
 });
 
 test("a file whose path another contains shares that file's shard, since vitest filters by substring", () => {

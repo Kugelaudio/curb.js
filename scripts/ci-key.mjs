@@ -29,12 +29,36 @@ export const SHARDING = ["scripts/ci-shards.mjs", "scripts/ci-timings.json"];
 /** The suite whose inputs a check reads: the type check reads what the framework suite reads. */
 export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
 
+/** What each suite reads, beyond what affected.mjs maps to it. affected.mjs answers "which suites
+ * can this change break", for a pull request's scope; a key needs every file a suite's tests read,
+ * which is more: the scaffolder tests run the framework's CLI and read its agent guide, a framework
+ * test reads the guide, the site reads CHANGELOG.md, and the scripts suite reads the workflows, every
+ * lockfile and manifest and the framework's test file list. When unsure, a suite reads more: a key
+ * with too many inputs only reruns, one with too few skips wrongly. */
+export const READS = {
+  framework: [/^packages\/framework\//],
+  scaffolders: [/^packages\//],
+  scripts: [/./],
+  examples: [/^packages\//, /^examples\//, /^scripts\//],
+  compat: [/^packages\//, /^compat\//, /^scripts\//],
+  smoke: [/^packages\//, /^examples\//, /^scripts\//],
+  browser: [/^packages\//, /^scripts\//],
+  package: [/^packages\//, /^scripts\//],
+  website: [/^website\//, /^packages\/framework\/docs\//, /^[^/]+\.md$/, /^packages\/[^/]+\/(README\.md|package\.json)$/],
+};
+
 /** The input entries of a suite, from `gitEntries`. */
 export function suiteInputs(suite, entries) {
   const own = inputSuite(suite);
+  const reads = READS[own] ?? [/./];
+  // The shard plan decides only which files a framework shard runs (and the scripts suite tests it).
+  if (own !== "framework" && own !== "scripts") entries = entries.filter(({ path }) => !SHARDING.includes(path));
   return entries.filter(
     ({ path }) =>
-      ALWAYS.includes(path) || (own === "framework" && SHARDING.includes(path)) || affectedSuites([path]).includes(own),
+      ALWAYS.includes(path) ||
+      (own === "framework" && SHARDING.includes(path)) ||
+      reads.some((pattern) => pattern.test(path)) ||
+      affectedSuites([path]).includes(own),
   );
 }
 
@@ -85,13 +109,18 @@ export function checksFor({ event, shards }) {
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
- * URL of a green run for that key, or null. */
-export async function decide({ checks, affected, entries, env, proven }) {
+ * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
+ * not the macOS one, so a macOS check reuses a proof only within a pull request: main runs it. */
+export async function decide({ checks, affected, entries, env, proven, event = "pull_request" }) {
   const decided = [];
   for (const check of checks) {
     const key = checkKey(check, entries, env);
     if (!affected.includes(inputSuite(check.suite))) {
       decided.push({ ...check, key, run: false, why: "not affected" });
+      continue;
+    }
+    if (check.runsOn.startsWith("macos") && event !== "pull_request") {
+      decided.push({ ...check, key, run: true, why: "macOS runs on every push to main" });
       continue;
     }
     const url = await proven(key);
@@ -158,6 +187,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     entries: gitEntries(),
     env: process.env,
     proven,
+    event,
   });
   for (const { job, suite, shard, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite}${shard ? ` ${shard}` : ""} node ${node}: ${why}`);

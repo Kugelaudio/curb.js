@@ -39,11 +39,17 @@ export function plan(files, timings, count) {
   const msOf = (file) => (typeof timings[file] === "number" ? timings[file] : median);
   // vitest takes each path as a filter that matches every file containing it, so
   // src/a.test.ts also runs src/a.test.tsx. Such files go to the same shard as one unit.
-  const unitOf = new Map(files.map((file) => [file, file]));
+  const parent = new Map(files.map((file) => [file, file]));
+  const root = (file) => (parent.get(file) === file ? file : root(parent.get(file)));
   for (const file of files) {
-    const container = files.find((other) => other !== file && other.includes(file));
-    if (container) unitOf.set(container, unitOf.get(file));
+    for (const other of files) {
+      if (other !== file && other.includes(file)) {
+        const [a, b] = [root(file), root(other)].sort();
+        if (a !== b) parent.set(b, a);
+      }
+    }
   }
+  const unitOf = new Map(files.map((file) => [file, root(file)]));
   const units = new Map();
   for (const file of files) {
     const unit = units.get(unitOf.get(file)) ?? { files: [], ms: 0, first: unitOf.get(file) };
