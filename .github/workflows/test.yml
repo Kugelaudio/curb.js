@@ -2,16 +2,22 @@ name: test
 
 # Linux runs every suite. macOS runs the framework and scaffolder unit tests on the engines floor.
 # Windows is supported through WSL, which is Linux, so it has no job of its own.
-# A pull request runs only the suites its changes can affect
-# (scripts/affected.mjs); main runs them all. check:independence always runs, on everything.
+#
+# Each suite is a check of its own, and the framework suite is split into shards of about equal
+# measured time (scripts/ci-shards.mjs, scripts/ci-timings.json), so the checks run side by side.
+# scripts/ci-key.mjs decides which run: a pull request asks for the suites its changes can affect
+# (scripts/affected.mjs), main for all of them, and of those a check runs only when no green result
+# exists for the hash of its inputs. A check that passes uploads that proof as its last step. So a
+# push that leaves a suite's inputs alone reuses the earlier green result, and the affected suites
+# job's summary links it. check:independence always runs, on everything.
 # gate is the required check: it always reports, so a pull request that skips test can merge.
+# publish.yml's verify job still runs every suite before a release, reusing nothing.
 # Every job runs on a GitHub-hosted runner, a fresh machine per job. On the self-hosted runner this
 # replaces, vitest ran the framework suite one test file at a time, in three times the macOS time.
 #
-# A test leg's steps should finish in well under 20 minutes. Its 40-minute timeout is a margin for
-# a busy machine, not room to grow into. What runs on one Node only (the static
-# browser build and the tarballs) is the package job, which runs beside the legs instead of
-# after one of them.
+# A check should finish in a few minutes; its timeout is a margin for a busy machine, not room to
+# grow into. What runs on one Node only (the static browser build and the tarballs) is the package
+# job, which runs beside the others.
 #
 # A fork's pull request runs the same jobs. It must run them, not skip them: gate passes a skipped
 # job. scripts/workflow-safety.test.mjs holds every job to a hosted runner or its fork-safe
@@ -22,6 +28,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Run every check, reusing no earlier green result
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,8 +51,19 @@ jobs:
     name: affected suites
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reads the proofs, the artifacts of earlier runs.
+      actions: read
     outputs:
-      suites: ${{ steps.affected.outputs.suites }}
+      test: ${{ steps.decide.outputs.test }}
+      test-runs: ${{ steps.decide.outputs.test-runs }}
+      test-macos: ${{ steps.decide.outputs.test-macos }}
+      test-macos-runs: ${{ steps.decide.outputs.test-macos-runs }}
+      package: ${{ steps.decide.outputs.package }}
+      package-runs: ${{ steps.decide.outputs.package-runs }}
+      website: ${{ steps.decide.outputs.website }}
+      website-runs: ${{ steps.decide.outputs.website-runs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,25 +73,28 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.12'
-      - id: affected
-        run: node scripts/affected.mjs
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+        run: node scripts/ci-key.mjs
       - run: npm run check:independence
 
   test:
-    name: test (Node ${{ matrix.node }})
+    name: test (${{ matrix.suite }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}, Node ${{ matrix.node }})
     needs: affected
-    if: needs.affected.outputs.suites != '' && needs.affected.outputs.suites != 'website'
+    if: needs.affected.outputs.test-runs == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        # A pull request runs the engines floor, which '22' would skip by resolving to the newest
-        # 22.x. main runs both majors the README promises.
-        node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
+      # A pull request runs the engines floor, which '22' would skip by resolving to the newest
+      # 22.x. main runs both majors the README promises. scripts/ci-key.mjs writes the list.
+      matrix: ${{ fromJSON(needs.affected.outputs.test) }}
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,33 +106,54 @@ jobs:
       # A damaged cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       - name: npm run build
-        if: contains(needs.affected.outputs.suites, 'framework')
+        if: matrix.suite == 'types'
         run: npm run build --workspace packages/framework
-      - run: npm test --workspace packages/framework
-        if: contains(needs.affected.outputs.suites, 'framework')
+      - name: npm test --workspace packages/framework (one shard)
+        if: matrix.suite == 'framework'
+        working-directory: packages/framework
+        run: |
+          node ../../scripts/ci-shards.mjs "$SHARD" > "$RUNNER_TEMP/shard.txt"
+          xargs npx vitest run --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json" < "$RUNNER_TEMP/shard.txt"
+          # The files that ran are exactly the shard's: none lost to the split, none run twice.
+          node ../../scripts/ci-shards.mjs --verify "$SHARD" "$RUNNER_TEMP/vitest.json"
       - run: npm test --workspace packages/create-curb.js
-        if: contains(needs.affected.outputs.suites, 'scaffolders')
+        if: matrix.suite == 'scaffolders'
       # A test that hangs fails with its name after two minutes instead of using up the job.
       - run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-        if: contains(needs.affected.outputs.suites, 'scripts')
+        if: matrix.suite == 'scripts'
       - run: npm run check:examples
-        if: contains(needs.affected.outputs.suites, 'examples')
+        if: matrix.suite == 'examples'
       - run: npm run check:compat
-        if: contains(needs.affected.outputs.suites, 'compat')
+        if: matrix.suite == 'compat'
       - run: npm run smoke:self-host
-        if: contains(needs.affected.outputs.suites, 'smoke')
+        if: matrix.suite == 'smoke'
+      # The proof that this check passed for these inputs: scripts/ci-key.mjs looks it up by name.
+      # Only a check whose every step passed gets here.
+      - run: echo "$KEY" > pass.txt
+        env:
+          KEY: ${{ matrix.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.key }}
+          path: pass.txt
+          retention-days: 90
+          overwrite: true
 
   test-macos:
-    name: test (macOS, Node 22.12)
+    name: test (macOS, ${{ matrix.suite }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}, Node 22.12)
     needs: affected
-    if: contains(needs.affected.outputs.suites, 'framework') || contains(needs.affected.outputs.suites, 'scaffolders')
+    if: needs.affected.outputs.test-macos-runs == 'true'
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.affected.outputs.test-macos) }}
     defaults:
       run:
         shell: bash
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,18 +163,38 @@ jobs:
           node-version: '22.12'
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - run: npm test --workspace packages/framework
-        if: contains(needs.affected.outputs.suites, 'framework')
+      - name: npm test --workspace packages/framework (one shard)
+        if: matrix.suite == 'framework'
+        working-directory: packages/framework
+        run: |
+          node ../../scripts/ci-shards.mjs "$SHARD" > "$RUNNER_TEMP/shard.txt"
+          xargs npx vitest run --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json" < "$RUNNER_TEMP/shard.txt"
+          # The files that ran are exactly the shard's: none lost to the split, none run twice.
+          node ../../scripts/ci-shards.mjs --verify "$SHARD" "$RUNNER_TEMP/vitest.json"
       - run: npm test --workspace packages/create-curb.js
-        if: contains(needs.affected.outputs.suites, 'scaffolders')
+        if: matrix.suite == 'scaffolders'
+      # The proof that this check passed for these inputs: scripts/ci-key.mjs looks it up by name.
+      # Only a check whose every step passed gets here.
+      - run: echo "$KEY" > pass.txt
+        env:
+          KEY: ${{ matrix.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.key }}
+          path: pass.txt
+          retention-days: 90
+          overwrite: true
 
-  # What one Node is enough for, beside the test legs rather than after one of them.
+  # What one Node is enough for, beside the test checks rather than after one of them.
   package:
-    name: package (Node 22.12)
+    name: package (${{ matrix.suite }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}, Node 22.12)
     needs: affected
-    if: contains(needs.affected.outputs.suites, 'browser') || contains(needs.affected.outputs.suites, 'package')
+    if: needs.affected.outputs.package-runs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.affected.outputs.package) }}
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
@@ -141,12 +207,12 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       - run: npm run check:browser
-        if: contains(needs.affected.outputs.suites, 'browser')
+        if: matrix.suite == 'browser'
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
       # a preview so that the channel's own paths run.
       - name: Pack, install and dry-run the tarballs
-        if: contains(needs.affected.outputs.suites, 'package')
+        if: matrix.suite == 'package'
         env:
           VERSION: 0.0.0-preview.0
         run: |
@@ -157,13 +223,27 @@ jobs:
           for name in curb.js create-curb.js create-curb create-kugelaudio; do
             npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz"
           done
+      # The proof that this check passed for these inputs: scripts/ci-key.mjs looks it up by name.
+      # Only a check whose every step passed gets here.
+      - run: echo "$KEY" > pass.txt
+        env:
+          KEY: ${{ matrix.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.key }}
+          path: pass.txt
+          retention-days: 90
+          overwrite: true
 
   # The site has its own lockfile and a higher Node floor, so it is not a row of test.
   website:
+    name: website (Node ${{ matrix.node }})
     needs: affected
-    if: contains(needs.affected.outputs.suites, 'website')
+    if: needs.affected.outputs.website-runs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      matrix: ${{ fromJSON(needs.affected.outputs.website) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,6 +259,17 @@ jobs:
         working-directory: website
       - run: npm run build
         working-directory: website
+      # The proof that this check passed for these inputs: scripts/ci-key.mjs looks it up by name.
+      # Only a check whose every step passed gets here.
+      - run: echo "$KEY" > pass.txt
+        env:
+          KEY: ${{ matrix.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.key }}
+          path: pass.txt
+          retention-days: 90
+          overwrite: true
 
   gate:
     needs: [affected, test, test-macos, package, website]
