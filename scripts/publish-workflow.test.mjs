@@ -422,9 +422,16 @@ test("no shipped framework file imports a test file or a test fixture, so skippi
   const offenders = [];
   for (const file of files) {
     const text = readFileSync(join(root, file), "utf8");
-    for (const [, spec] of text.matchAll(/(?:from|import\(|require\()\s*["']([^"']+)["']/g)) {
+    for (const [, spec] of text.matchAll(/(?:from|import\(|require\(|import)\s*["']([^"']+)["']/g)) {
       if (/\.test(\.[jt]sx?)?$|\/test-fixtures\//.test(spec)) offenders.push(`${file} -> ${spec}`);
     }
   }
   assert.deepEqual(offenders, []);
+});
+
+test("Tailwind does not scan what publish.yml skips, so a skipped merge cannot change the shipped CSS", () => {
+  const css = readFileSync(fileURLToPath(new URL("../packages/framework/src/preview/globals.css", import.meta.url)), "utf8");
+  for (const source of ['@source not "../**/*.test.ts";', '@source not "../**/*.test.tsx";', '@source not "../test-fixtures";', '@source not "../../vitest.config.ts";']) {
+    assert.ok(css.includes(source), source);
+  }
 });
