@@ -13,9 +13,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /** How many shards each runner splits the framework suite into. The longest file (about 110 s,
- * most of it waiting on timers) bounds a shard however many there are: on Linux vitest runs three
- * files at once and three shards reach that bound, on macOS two at once and two shards do. */
-export const shardCounts = { linux: 3, macos: 2 };
+ * most of it waiting on timers) bounds a shard however many there are. Measured: three Linux shards
+ * took 80-159 s; two macOS shards took 228 and 253 s, so macOS gets three. */
+export const shardCounts = { linux: 3, macos: 3 };
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = "packages/framework/";

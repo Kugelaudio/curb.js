@@ -237,7 +237,7 @@ jobs:
 
   # The site has its own lockfile and a higher Node floor, so it is not a row of test.
   website:
-    name: website
+    name: website (Node ${{ matrix.node }})
     needs: affected
     if: needs.affected.outputs.website-runs == 'true'
     runs-on: ubuntu-24.04
