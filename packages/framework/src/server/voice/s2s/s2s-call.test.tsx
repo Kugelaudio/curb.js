@@ -75,7 +75,15 @@ function scope(): TestScope {
 function scoped(fn: () => Promise<void>) {
   return async ({ onTestFinished }: TestContext) => {
     const own: TestScope = { open: [], ran: [] };
+    let finished = false;
+    // A test that timed out keeps running; what it opens after that closes at once.
+    own.open.push = (...cleanups) => {
+      if (finished) for (const cleanup of cleanups) void cleanup();
+      else Array.prototype.push.apply(own.open, cleanups);
+      return own.open.length;
+    };
     onTestFinished(async () => {
+      finished = true;
       for (const cleanup of own.open.splice(0).reverse()) await cleanup();
     });
     await scopes.run(own, fn);
@@ -517,7 +525,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.commentary()).toEqual([]);
   });
 
-  callIt("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
+  aloneIt("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
     const { model, llm, said, mic } = await call({ quietMs: 400, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me find it.");
     await sleep(50);
