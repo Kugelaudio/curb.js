@@ -113,7 +113,8 @@ export function checksFor({ event, shards }) {
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
- * not the macOS one, so a macOS check reuses a proof only within a pull request: main runs it. */
+ * not the macOS one, so a macOS check reuses a proof only on pull requests (from any pull request
+ * with the same key); every push to main runs it. */
 export async function decide({ checks, affected, entries, env, proven, event = "pull_request" }) {
   const decided = [];
   for (const check of checks) {

@@ -28,6 +28,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Run every check, reusing no earlier green result
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,6 +76,7 @@ jobs:
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
         run: node scripts/ci-key.mjs
       - run: npm run check:independence
 
