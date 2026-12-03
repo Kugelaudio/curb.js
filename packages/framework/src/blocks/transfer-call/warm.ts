@@ -639,7 +639,10 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     } else if (decision === "yes") {
       now.phase = "connecting";
       close({ decision: "connect", reason: "confirmed", send: true }, reading?.say);
-    } else if (decision === "no") end("declined", "decline", "declined", { farewell: reading?.say });
+    }
+    // A no ends with the model's line for it, which thanks the person and says goodbye. With a
+    // goodbye of its own to write, the model has left that line empty: then the goodbye is said.
+    else if (decision === "no") end("declined", "decline", "declined", { farewell: reading?.say ?? reading?.bye });
     else if (decision === "voicemail") end("no_answer", "no_answer", "voicemail");
     // Unclear: asked once more, and the second declines. The model's line for an unclear reply
     // asks again, or says what it wrongly decided (that the caller is put through), so the last

@@ -354,6 +354,21 @@ describe("warm transfer", () => {
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
   });
 
+  it("says goodbye to a person who said no, also when the model wrote the goodbye only as its goodbye", async () => {
+    const call = phoneCall();
+    // On a real call the model left its line for the no empty and wrote the goodbye as `bye`:
+    // the person heard nothing before their call ended.
+    const fake = fakeHost([{ decision: "no", say: "", bye: "Verstanden, danke und auf Wiederhören." }]);
+    const { outcome } = start(call, fake);
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hallo?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    fake.says("Nein, gerade nicht.");
+    await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
+    expect(fake.log.slice(-4)).toEqual(["say Verstanden, danke und auf Wiederhören.", "leave consultation", "hold stopped", "resume"]);
+  });
+
   it("ends without a line when the model wrote no goodbye for a second unclear reply", async () => {
     const call = phoneCall();
     const fake = fakeHost([
