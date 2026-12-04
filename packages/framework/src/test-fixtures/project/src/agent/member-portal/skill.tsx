@@ -4,7 +4,7 @@ import {
   Skill,
   Text,
   Tool,
-  useAgentInfo,
+  useCaller,
   z,
   type SkillMeta,
 } from "../../../../../index.js";
@@ -53,9 +53,9 @@ function memberProfileFromEmail(email: string): MemberProfile {
 }
 
 export default function MemberPortal() {
-  // External session info (e.g. set by a SIP/voice host from the caller ID).
-  // Selector-based: this component only re-renders when this key changes.
-  const callerPhone = useAgentInfo((info) => info["caller.phoneNumber"] as string | undefined);
+  // The caller's number, set by a phone host; undefined when withheld or off the phone.
+  // This component re-renders only when the caller's info changes.
+  const { phoneNumber: callerPhone } = useCaller();
 
   // Set by the verify tool below. Member content renders only once this is
   // set, so the profile is real whenever it is shown — deriving it

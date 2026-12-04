@@ -1,6 +1,6 @@
 name: test
 
-# Linux runs every suite, in one job per Node version, so it installs once. macOS runs the
+# Linux runs every suite, in a few jobs side by side per Node version. macOS runs the
 # framework and scaffolder unit tests on the engines floor, on main only. Windows is supported
 # through WSL, which is Linux, so it has no job of its own.
 #
@@ -42,27 +42,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every Linux check in one job per Node version, so it installs once.
+  # The Linux checks, in groups of about the same length that run side by side.
   test:
-    name: test (Linux, Node ${{ matrix.node }})
+    name: test (Linux, Node ${{ matrix.node }}, ${{ matrix.suites }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
       contents: read
       # Reads the proofs, the artifacts of earlier runs.
       actions: read
-    # What the macOS and website jobs run; every leg writes the same lists.
+    # What the macOS job runs; every leg writes the same lists.
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
       macos-runs: ${{ steps.decide.outputs.macos-runs }}
-      website: ${{ steps.decide.outputs.website }}
-      website-runs: ${{ steps.decide.outputs.website-runs }}
     strategy:
       fail-fast: false
       # A pull request runs the engines floor, which '22' would skip by resolving to the newest
       # 22.x. main runs both majors the README promises.
       matrix:
         node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
+        # Each Linux suite is in exactly one group. types comes last in its job (see its step).
+        suites: [framework, examples, package browser, scripts scaffolders smoke, compat types]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -81,8 +81,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
           CI_NODE: ${{ matrix.node }}
+          CI_SUITES: ${{ matrix.suites }}
         run: node scripts/ci-key.mjs
-      - if: ${{ matrix.node == '22.12' }}
+      - if: ${{ matrix.node == '22.12' && matrix.suites == 'framework' }}
         run: npm run check:independence
       # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
       # the OS and the install's environment are the same as in main's last install; npm ci runs only
@@ -308,18 +309,30 @@ jobs:
 
   # The site has its own lockfile and a higher Node floor, so it is not a row of test.
   website:
-    name: website (Node ${{ matrix.node }})
-    needs: test
-    if: ${{ !cancelled() && needs.test.outputs.website-runs == 'true' }}
+    name: website (Node 24)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      matrix: ${{ fromJSON(needs.test.outputs.website) }}
+    permissions:
+      contents: read
+      # Reads the proofs, the artifacts of earlier runs.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its base, which a pull request's change is measured against.
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # The job decides for itself, with the runner's own Node, so it does not wait for the Linux job.
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_JOB: website
+          CI_SUITES: website
+          CI_NODE: '24'
+        run: node scripts/ci-key.mjs
+      - if: ${{ steps.decide.outputs.checks != ' ' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           cache: npm
@@ -332,7 +345,7 @@ jobs:
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: website
         name: npm ci, test and build the site
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' website ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' website ') }}
         working-directory: website
         run: |
           npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
@@ -341,7 +354,7 @@ jobs:
       - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_website }}
+          name: pass-${{ steps.decide.outputs.key_website }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
@@ -362,11 +375,10 @@ jobs:
           WEBSITE: ${{ needs.website.result }}
         run: |
           echo "test: $TEST, macos: $MACOS, website: $WEBSITE"
-          # The Linux job always runs: it decides, and runs the Linux checks.
+          # The Linux and website jobs always run: each decides which of its checks to run.
           [ "$TEST" = success ]
-          for result in "$MACOS" "$WEBSITE"; do
-            [ "$result" = success ] || [ "$result" = skipped ]
-          done
+          [ "$WEBSITE" = success ]
+          [ "$MACOS" = success ] || [ "$MACOS" = skipped ]
       # Main runs the integration tests a pull request leaves out, so a failure here belongs to the
       # pull request that merged it: its author gets a comment with this run.
       - name: Tell the merged pull request's author

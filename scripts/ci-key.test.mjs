@@ -179,8 +179,8 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      // The Linux job reads its own decision (steps.decide.outputs), the others their matrix.
-      const from = job === "linux" ? "steps\\.decide\\.outputs" : "matrix";
+      // The macOS job reads its matrix, the others their own decision (steps.decide.outputs).
+      const from = job === "macos" ? "matrix" : "steps\\.decide\\.outputs";
       assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
       assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
@@ -265,6 +265,16 @@ test("the workflow's Linux legs are the Node versions the decision asks for", ()
   const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
   assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
   assert.deepEqual(JSON.parse(line[2]), nodes("push"));
+});
+
+test("each Linux suite is in exactly one of the workflow's groups", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const groups = /^ {8}suites: \[(.*)\]$/m.exec(testYml)[1].split(", ");
+  assert.match(testYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
+  for (const event of ["pull_request", "push"]) {
+    const linux = [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.suite))];
+    assert.deepEqual(groups.flatMap((group) => group.split(" ")).sort(), linux.sort(), event);
+  }
 });
 
 test("files that change shared state run isolated; the rest share modules; a path inside another goes with it", () => {
