@@ -458,3 +458,5 @@ function toolFields(children: ReactNode) {
 function isFieldElement(value: unknown): value is ReactElement<FieldProps> {
   return isValidElement<FieldProps>(value) && value.type === Field;
 }
+
+// Probe 2: times the checks of a core change with shared test modules. Not for merging.
