@@ -77,6 +77,8 @@ describe("the preview's file serving", () => {
     writeFileSync(font, "");
     symlinkSync(join(install, "node_modules"), join(project, "node_modules"));
     const config = await resolveConfig(createPreviewConfig({ projectRoot: project, attachTo: createHttpServer() }), "serve");
-    expect(isFileLoadingAllowed(config, realpathSync(font))).toBe(true);
+    // Vite checks a path against one environment's config: the top level with its options.
+    const client = { ...config, ...config.environments.client } as Parameters<typeof isFileLoadingAllowed>[0];
+    expect(isFileLoadingAllowed(client, realpathSync(font))).toBe(true);
   });
 });
