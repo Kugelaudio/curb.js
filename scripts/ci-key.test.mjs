@@ -179,8 +179,8 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      // The Linux job reads its own decision (steps.decide.outputs), the others their matrix.
-      const from = job === "linux" ? "steps\\.decide\\.outputs" : "matrix";
+      // The macOS job reads its matrix, the others their own decision (steps.decide.outputs).
+      const from = job === "macos" ? "matrix" : "steps\\.decide\\.outputs";
       assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
       assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
