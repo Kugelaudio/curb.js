@@ -32,6 +32,7 @@ import {
   startVoiceAgent,
   type LivekitVoiceStartOptions,
 } from "../server/voice/livekit-host/host.js";
+import { phoneCallInfo, type PhoneCallParties } from "../phone-call.js";
 import { isRelayUrl } from "../relay-wire.js";
 import { openRelayCall, type RelayCall } from "../server/voice/relay-host/relay-call-room.js";
 import {
@@ -114,6 +115,15 @@ export type DirectJoinConfig = {
    * environment carries none).
    */
   direction?: CallDirection;
+  /**
+   * The phone call's parties, the start request's `call`. The agent reads them as
+   * `caller.phoneNumber`, `caller.phoneNumberWithheld`, `call.agentNumber` and
+   * `call.carrierVerified` (`phoneCallInfo`), set before the session starts. This route's ONLY
+   * source for the caller's number: the room's SIP attributes are never read for it. Absent: the
+   * call has no caller number, and a SIP caller still counts as a phone call. Only the LiveKit
+   * worker reads the number from the phone line (`numberFromPhoneLine`).
+   */
+  call?: PhoneCallParties;
   /**
    * The variant the host assigned this call in each of the agent's experiments, the start
    * request's `experiments`. The agent reads each as `experiment.<name>` (`useVariant`), set
@@ -484,6 +494,7 @@ export async function joinRoomAndServe(
       roomName,
       seams.recordingFinishTimeoutMs ?? RECORDING_FINISH_TIMEOUT_MS,
     );
+  const hostCall = config.call ? phoneCallInfo(config.call, config.direction) : undefined;
   try {
     // The call's identity reaches its agent from the call, never from the environment: a
     // runner serving several calls has one environment for all of them.
@@ -498,6 +509,7 @@ export async function joinRoomAndServe(
       ...clientContextInfo(config.clientContext),
       ...experimentInfo(config.experiments),
       "call.direction": config.direction ?? "inbound",
+      ...hostCall,
     });
     const warmed = warm ? { vad: warm.vad, ...(providers ? { providers: await providers } : {}) } : {};
     const startOptions = {
@@ -524,6 +536,7 @@ export async function joinRoomAndServe(
       },
       ...warmed,
       ...(config.onFirstAudio ? { onFirstAudio: config.onFirstAudio } : {}),
+      ...(hostCall ? { hostCall } : {}),
     };
     handle = room
       ? await (seams.startVoiceAgent ?? startLivekitVoiceAgent)({ ...startOptions, room })

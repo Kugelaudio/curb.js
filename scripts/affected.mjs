@@ -22,7 +22,10 @@ const RULES = [
   // manifests to its tagline.
   // scripts/dependency-pins.test.mjs reads every lockfile and both published manifests.
   [/^website\/package-lock\.json$/, ["scripts", "website"]],
-  [/^(website\/|README\.md$|packages\/framework\/docs\/agent-guide\/)/, ["website"]],
+  // The framework's tests read the agent guide too (build-your-own, the API reference, what the model
+  // receives).
+  [/^packages\/framework\/docs\/agent-guide\//, ["framework", "website"]],
+  [/^(website\/|README\.md$)/, ["website"]],
   // scripts/pages-workflow.test.mjs and scripts/workflow-safety.test.mjs read it, so an edit can fail them.
   [/^\.github\/workflows\/pages\.yml$/, ["scripts", "website"]],
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],
@@ -40,6 +43,8 @@ const RULES = [
   [/^scripts\/self-host-smoke\./, ["smoke"]],
   [/^scripts\/browser-build-check\./, ["scripts", "browser"]],
   [/^scripts\/(npm-package|release-install-test|release-version)\./, ["scripts", "package"]],
+  // These decide which checks run, and how: like this workflow, a change runs everything.
+  [/^scripts\/(ci-key|ci-graph|affected)\.mjs$/, SUITES],
   [/^scripts\//, ["scripts"]],
 ];
 
@@ -58,7 +63,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // A pull request's checkout is its merge commit, so the first parent is the base it merges into.
   const files =
     process.env.GITHUB_EVENT_NAME === "pull_request"
-      ? execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" })
+      ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" })
           .split("\n")
           .filter(Boolean)
       : null;

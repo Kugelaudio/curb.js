@@ -177,6 +177,15 @@ describe("a traced call", () => {
     expect(empty!.attributes["curb.call.channel"]).toBeUndefined();
   });
 
+  it("says a caller who withheld their number is on the phone", async () => {
+    const withheld = bundle();
+    let closed = () => {};
+    await traceCall({ bundle: withheld, onClosed: () => {} }, async (options) => ((closed = options.onClosed), handle()));
+    withheld.runtime.updateInfo({ "caller.identity": "caller-1", "call.channel": "phone", "caller.phoneNumberWithheld": true });
+    closed();
+    expect(exporter.getFinishedSpans()[0]!.attributes["curb.call.channel"]).toBe("phone");
+  });
+
   it("leaves the skill the rewound runtime is no longer in", async () => {
     const first = bundle();
     first.runtime.navigate("/property-damage");

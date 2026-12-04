@@ -51,7 +51,8 @@ function ReachSales() {
 
 | Version | Changes |
 |---|---|
-| v1.32.1 | After a warm transfer put the caller through, the agent leaves the call and `onEnded` is not used |
+| v1.33.1 | After a warm transfer put the caller through, the agent leaves the call and `onEnded` is not used |
+| v1.33.0 | Works on a phone call whose caller number is withheld or unknown |
 | v1.32.0 | `warm` option, the `declined` outcome and `targetReply` added |
 | v1.15.0 | `onEnded` added |
 | v1.9.0 | `useTransferCall` introduced |

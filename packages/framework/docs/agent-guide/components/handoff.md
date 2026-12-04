@@ -24,6 +24,11 @@ function Handoff(props: HandoffProps): ReactNode;
 | `name` | `string` | `handoff` | The handoff tool's name |
 | `callbackName` | `string` | `request_callback` | The callback tool's name, offered only after a handoff reached nobody |
 
+On a phone call the callback offer suggests the number the caller is calling from only when
+`caller.phoneNumber` is a real number. When it is withheld (`caller.phoneNumberWithheld`) or
+unknown, the agent asks for a number instead. The handoff still puts a caller with a withheld
+number through.
+
 `CallbackRequest` is `{ name, phone, reason, summary }`. `reason` is `caller_requested`,
 `agent_stuck` or `agent_failure`.
 
@@ -46,5 +51,6 @@ given.
 
 | Version | Changes |
 |---|---|
+| v1.33.0 | Puts through a caller whose number is withheld or unknown; the callback offer suggests the calling number only when it is known, and asks for one otherwise |
 | v1.22.0 | `afterFailures` renamed `afterErrors`, and a tool result with `ok: false` no longer counts toward it; `afterFailedAttempts` added |
 | v1.21.0 | `<Handoff>` introduced |

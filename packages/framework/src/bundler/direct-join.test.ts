@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Room } from "@livekit/rtc-node";
+import { ParticipantKind, type Room } from "@livekit/rtc-node";
 import { trace } from "@opentelemetry/api";
 import { BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,8 @@ import { AppMessages, HostUnavailableError } from "../messages.js";
 import { createCallReporter, type HostedCallReporter } from "../hosted/call-reporter.js";
 import { EventJournal, type JournalRecord } from "../hosted/event-journal.js";
 import { MANAGEMENT_ADDRESS_ENV } from "../hosted/management-server.js";
+import type { PhoneCallParties } from "../phone-call.js";
+import { callerInfo } from "../server/voice/livekit-host/call-opening.js";
 import {
   PLATFORM_CREDENTIAL_VARS,
   clientContextInfo,
@@ -546,10 +548,13 @@ describe("a hosted call's client context", () => {
     clientContext?: Record<string, string>,
     direction?: "inbound" | "outbound",
     experiments?: Record<string, string>,
+    call?: PhoneCallParties,
   ) {
     const runtime = createInsuranceDemoRuntime();
     const session = new AgentSession(runtime, vi.fn<AgentLlmClient>());
     let atStart: Record<string, unknown> | undefined;
+    let hostCall: Readonly<Record<string, unknown>> | undefined;
+    let numberFromPhoneLine: boolean | undefined;
     const seams: JoinSeams = {
       createRoom: () =>
         ({ name: "room-1", connect: async () => undefined, disconnect: async () => undefined }) as unknown as Room,
@@ -558,6 +563,8 @@ describe("a hosted call's client context", () => {
         // The greeting is spoken from inside the voice session, so this is the latest point
         // the info must already be in place.
         atStart = { ...runtime.info.snapshot() };
+        hostCall = start.hostCall;
+        numberFromPhoneLine = start.numberFromPhoneLine;
         return { close: async () => start.onClosed?.() } as unknown as VoiceSessionHandle;
       },
       scratchRoot: SCRATCH_ROOT,
@@ -570,10 +577,11 @@ describe("a hosted call's client context", () => {
         ...(clientContext ? { clientContext } : {}),
         ...(direction ? { direction } : {}),
         ...(experiments ? { experiments } : {}),
+        ...(call ? { call } : {}),
       },
       seams,
     );
-    return atStart!;
+    return Object.assign(atStart!, { hostCallSeen: hostCall, numberFromPhoneLineSeen: numberFromPhoneLine });
   }
 
   it("puts the host's experiment variants on experiment.<name>, with the client context, before the session starts", async () => {
@@ -603,6 +611,44 @@ describe("a hosted call's client context", () => {
   it("puts the start request's direction on call.direction, inbound when it states none", async () => {
     expect(await infoAtVoiceStart(undefined, "outbound")).toMatchObject({ "call.direction": "outbound" });
     expect(await infoAtVoiceStart()).toMatchObject({ "call.direction": "inbound" });
+  });
+
+  it("puts the host's phone call on the agent's info before the session starts, and hands it to the opening", async () => {
+    const call = { fromE164: "+4915112345678", toE164: "+493012345678", fromWithheld: false, carrierVerified: true };
+    const { hostCallSeen, numberFromPhoneLineSeen: _source, ...info } = await infoAtVoiceStart(undefined, undefined, undefined, call);
+    const expected = {
+      "call.channel": "phone",
+      "caller.phoneNumber": "+4915112345678",
+      "caller.phoneNumberWithheld": false,
+      "call.agentNumber": "+493012345678",
+      "call.carrierVerified": true,
+    };
+    expect(info).toMatchObject(expected);
+    // The opening takes the caller's number from here alone, never from the room.
+    expect(hostCallSeen).toEqual(expected);
+
+    const outbound = await infoAtVoiceStart(undefined, "outbound", undefined, { ...call, fromE164: "+493012345678", toE164: "+4915112345678" });
+    expect(outbound).toMatchObject({ "caller.phoneNumber": "+4915112345678", "call.agentNumber": "+493012345678" });
+  });
+
+  it("a host that sends no phone call sets none of its keys, and the room is never the number's source", async () => {
+    const { hostCallSeen, numberFromPhoneLineSeen, ...info } = await infoAtVoiceStart();
+    expect(hostCallSeen).toBeUndefined();
+    // The managed runner and an environment direct join take the number from the call block
+    // alone: a SIP participant's sip.phoneNumber is not read (callerInfo then gives no number).
+    expect(numberFromPhoneLineSeen).toBeUndefined();
+    const withCall = await infoAtVoiceStart(undefined, undefined, undefined, { toE164: "+493012345678", fromWithheld: false });
+    expect(withCall.numberFromPhoneLineSeen).toBeUndefined();
+
+    // What the opening then records for a SIP caller with a real number in the room.
+    const sip = { identity: "sip_1", kind: ParticipantKind.SIP, attributes: { "sip.phoneNumber": "+4915112345678" } };
+    expect(callerInfo(sip, { numberFromPhoneLine: numberFromPhoneLineSeen })).toEqual({
+      "caller.identity": "sip_1",
+      "call.channel": "phone",
+    });
+    for (const key of ["call.channel", "caller.phoneNumber", "caller.phoneNumberWithheld", "call.agentNumber", "call.carrierVerified"]) {
+      expect(info).not.toHaveProperty([key]);
+    }
   });
 
   it("namespaces every key under client.", () => {

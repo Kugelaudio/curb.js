@@ -22,6 +22,7 @@ import type { AgentRunResponse, AgentTurnStreamEvent } from "../../llm/types.js"
 import type { OutgoingHostMessage } from "../../messages.js";
 import { kugelaudio } from "../../providers.js";
 import { END_CALL_TOOL_NAME } from "../../types.js";
+import { phoneCallInfo } from "../../phone-call.js";
 import { CALL_TRANSFER_RESULT_MESSAGE } from "../transfer-call/index.js";
 
 afterEach(() => {
@@ -42,7 +43,8 @@ const ANNOUNCE = "Einen Moment, ich verbinde Sie mit einem Kollegen.";
 function call(
   options: {
     props?: Partial<HandoffProps>;
-    phone?: boolean;
+    /** `"withheld"` and `"unknown"`: a phone call whose number the agent does not know. */
+    phone?: boolean | "withheld" | "unknown";
     outcome?: "answered" | "no_answer" | "busy";
     german?: boolean;
   } = {},
@@ -83,7 +85,14 @@ function call(
       </GlobalTools>
     </Agent>,
   );
-  if (options.phone !== false) runtime.updateInfo({ "caller.identity": "sip_caller-1", "caller.phoneNumber": "+491701234567" });
+  if (options.phone === "withheld" || options.phone === "unknown") {
+    runtime.updateInfo({
+      "caller.identity": "caller-1",
+      ...phoneCallInfo({ toE164: "+493012345678", fromWithheld: options.phone === "withheld" }),
+    });
+  } else if (options.phone !== false) {
+    runtime.updateInfo({ "caller.identity": "sip_caller-1", "caller.phoneNumber": "+491701234567" });
+  }
   const { sent, handoffs, requests } = attachFakes(runtime, options.outcome);
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const tools = () => runtime.snapshot().context.tools.map((tool) => tool.name);
@@ -180,6 +189,35 @@ describe("<Handoff>", () => {
     expect(missing).toMatchObject({ ok: false });
     const { result: recorded } = await runtime.callTool("request_callback", { name: "Anna", phone: "+49 170 7654321" });
     expect(recorded).toMatchObject({ ok: true });
+  });
+
+  it("puts a caller with a withheld number through, and asks them for a callback number without suggesting theirs", async () => {
+    const { runtime, sent, handoffs } = call({ phone: "withheld", outcome: "no_answer" });
+    const { result } = await runtime.callTool("handoff", { reason: "caller_requested", summary: "Wants a person.", announce: ANNOUNCE });
+    // Still a phone call: the transfer was asked for.
+    expect(sent).toHaveLength(1);
+    expect(handoffs[0]).toMatchObject({ outcome: "no_answer" });
+    expect(result.message).toContain("the number to call them back on");
+    expect(result.message).toContain("do not suggest the number they are calling from");
+    expect(result.message).not.toContain("on the number they are calling from or another one");
+    const { result: missing } = await runtime.callTool("request_callback", { name: "Anna" });
+    expect(missing).toMatchObject({ ok: false });
+  });
+
+  it("asks a caller whose number is unknown for a callback number", async () => {
+    const { runtime, sent } = call({ phone: "unknown", props: { hours: CLOSED } });
+    const { result } = await runtime.callTool("handoff", { reason: "caller_requested", summary: "Wants a person.", announce: ANNOUNCE });
+    expect(sent).toHaveLength(0);
+    expect(result.message).toContain("the number to call them back on, ");
+    expect(result.message).not.toContain("calling from");
+    const { result: recorded } = await runtime.callTool("request_callback", { name: "Anna", phone: "+49 170 7654321" });
+    expect(recorded).toMatchObject({ ok: true });
+  });
+
+  it("offers the number a caller is calling from when it is a real one", async () => {
+    const { runtime } = call({ props: { hours: CLOSED } });
+    const { result } = await runtime.callTool("handoff", { reason: "caller_requested", summary: "Wants a person.", announce: ANNOUNCE });
+    expect(result.message).toContain("on the number they are calling from or another one");
   });
 
   it("refuses a call without reason, summary or announcement, and dials nobody", async () => {

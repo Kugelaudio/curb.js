@@ -66,7 +66,7 @@ under `/v1/` answers `404 {"error":"unknown_version","detail":...,"versions":[1]
 
 Shapes (all in `protocol.schema.json`):
 
-- `StartCallRequest` = `{sessionId, realtimeUrl, realtimeToken, deploymentId?, configurationVersion?, clientContext?, direction?, experiments?}`.
+- `StartCallRequest` = `{sessionId, realtimeUrl, realtimeToken, deploymentId?, configurationVersion?, clientContext?, direction?, experiments?, call?}`.
   Strings are non-empty; `configurationVersion` is a positive integer. Unknown fields are
   ignored. `deploymentId` and `configurationVersion` are each compared only when both the
   runner and the request state them; a mismatch is `409 generation_mismatch`.
@@ -77,6 +77,24 @@ Shapes (all in `protocol.schema.json`):
   environment. Curb passes it on as sent: your host decides its limits, and since a browser
   wrote it, never an identity or a permission.
 - `direction` is `outbound` when your host dialed the caller, `inbound` (the default) otherwise; the agent reads it as `call.direction`.
+- `call` is the phone call's parties, for a call on a phone line:
+  `{fromE164?, toE164?, fromWithheld, carrierVerified?}`. `fromE164` is the calling party and
+  `toE164` the called party, by SIP leg (inbound: the caller and the number they dialed;
+  outbound: your caller ID and the person dialed), both E.164 (`+`, a non-zero digit, at most 15 digits in all, no
+  spaces). A real caller number: `fromE164` set, `fromWithheld: false`. A withheld number:
+  `fromE164` omitted, `fromWithheld: true`; never send a placeholder in its place. A number you
+  could not determine: `fromE164` omitted, `fromWithheld: false`; omit `toE164` too when you could
+  not determine it. `carrierVerified` says
+  whether the carrier verified `fromE164`, when you know. A malformed number, or `fromE164` sent
+  with `fromWithheld: true`, is `400 invalid_request`. The agent reads `call.channel: "phone"`,
+  `caller.phoneNumber` (the person on the phone: `fromE164` inbound, `toE164` outbound),
+  `caller.phoneNumberWithheld`, `call.agentNumber` (the other party) and, on an inbound call,
+  `call.carrierVerified`,
+  set before its session starts ([agent guide](./voice-sessions.md#how-a-call-opens)). `call` is
+  the runner's ONLY source for the caller's number: the room's SIP attributes are never read for
+  it, so your host may keep the number out of the room (a placeholder SIP identity and
+  `sip.phoneNumber` are fine). Without `call` the agent gets no number; a SIP caller is still a
+  phone call (`call.channel: "phone"`), so a transfer still works.
 - `experiments` is the variant your host assigned this call in each of the agent's
   experiments (the bundle manifest's `experiments`), experiment name to variant name
   (`{"greeting": "casual"}`), one string per key like `clientContext`. The agent reads each as
@@ -407,6 +425,10 @@ can offer transfers. The transfer asks with `askHost`, so it appears on the even
 | Host to agent, once the target answered or the dial failed | `call.transfer.result` | `{ transferId, outcome, dialStatus }`, with `outcome` one of `answered`, `no_answer`, `busy`, `failed`. Not a reply: it has no `inReplyTo` |
 
 Both replies set `inReplyTo` to the record's `id`.
+
+A transfer works on any phone call, also when the caller's number is withheld or unknown: the
+agent counts a call as a phone call when your start request carried `call` or the caller is a
+SIP participant.
 
 Dial the target into the call's LiveKit room. When it joins, the agent stops listening and
 speaking; when it leaves and the caller is still there, the agent takes the call back. A host

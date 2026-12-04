@@ -4,6 +4,7 @@ import { callTraceOf, type CallTrace } from "../../call-trace.js";
 import type { AgentInfo, AgentInfoStore } from "../../info-store.js";
 import { useAgentInfoStore } from "../../info-context.js";
 import { useAppMessages, type AppMessages } from "../../messages.js";
+import { isPhoneCall } from "../../phone-call.js";
 import {
   checkTransferEndedOption,
   trackTransfer,
@@ -184,8 +185,8 @@ async function askFirst(deps: TransferDeps, request: TransferCallRequest): Promi
     logError(`[curb] call transfer refused (${code}): ${message}`);
     return { outcome: "refused", code, message };
   };
-  const phoneNumber = deps.info()["caller.phoneNumber"];
-  if (!deps.messages.hostConnected || typeof phoneNumber !== "string" || phoneNumber.trim() === "") {
+  // A phone call, whether or not the caller's number is known: a withheld caller can be put through.
+  if (!deps.messages.hostConnected || !isPhoneCall(deps.info())) {
     return refused("transfer_unsupported_session", PHONE_CALLS_ONLY);
   }
   const host = deps.warm?.();
@@ -219,8 +220,8 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
     return { outcome: "failed", code: "transfer_no_reply", message, ...(transferId ? { transferId } : {}) };
   };
 
-  const phoneNumber = deps.info()["caller.phoneNumber"];
-  if (!deps.messages.hostConnected || typeof phoneNumber !== "string" || phoneNumber.trim() === "") {
+  // A phone call, whether or not the caller's number is known: a withheld caller can be put through.
+  if (!deps.messages.hostConnected || !isPhoneCall(deps.info())) {
     return refused("transfer_unsupported_session", PHONE_CALLS_ONLY);
   }
 
