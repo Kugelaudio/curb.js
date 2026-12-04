@@ -74,7 +74,9 @@ export async function typeCheckProject(
     resolveNodeTypes?: typeof resolveNodeTypes;
   } = {},
 ): Promise<TypeCheckResult> {
+  const T0 = performance.now(); const lap = (what: string) => process.stderr.write(`PHASE ${what} ${(performance.now() - T0).toFixed(0)} ms\n`);
   const ts = await (options.loadTypeScript ?? loadTypeScript)(projectRoot);
+  lap("load typescript");
   if (!ts) return { diagnostics: [typeScriptMissing(agentId)], checkedFiles: 0, unlisted: 0 };
 
   const root = realpathSync(projectRoot);
@@ -120,6 +122,7 @@ export async function typeCheckProject(
     projectReferences: parsed.projectReferences,
   });
   const program = builder.getProgram();
+  lap(`program (${program.getSourceFiles().length} files)`);
   const ownSource = `${toPosix(root)}/src/`;
   const ignored = IGNORED_SOURCE_DIRS.map((dir) => `${toPosix(root)}/${dir}`);
   const ownFiles = program
@@ -133,7 +136,10 @@ export async function typeCheckProject(
         !IGNORED_SOURCE_FILE.test(name.slice(toPosix(root).length + 1))
       );
     });
-  found.push(...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics());
+  found.push(...program.getOptionsDiagnostics());
+  lap("options diagnostics");
+  found.push(...program.getGlobalDiagnostics());
+  lap("global diagnostics (checker)");
   // First the files a change affects (changed ones and those that depend on them), so their
   // results are fresh: the per-file calls below then read the rest from the build info, which
   // they assume is current. Files outside the project's own are skipped, as before.
@@ -141,10 +147,13 @@ export async function typeCheckProject(
   while (builder.getSemanticDiagnosticsOfNextAffectedFile(undefined, (file) => !own.has(file))) {
     // Each affected file's diagnostics are cached by the builder and read below in file order.
   }
+  lap("affected files");
   for (const file of ownFiles) {
     found.push(...builder.getSyntacticDiagnostics(file), ...builder.getSemanticDiagnostics(file));
   }
+  lap("own files");
   saveBuildInfo(builder);
+  lap("save build info");
 
   const relevant = found.filter(
     (diagnostic) =>
