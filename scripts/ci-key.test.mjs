@@ -255,3 +255,12 @@ test("a pull request runs the unit tests its change reaches, and the CLI smoke t
   // A unit test whose imports reach a module that runs git is still a unit test.
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
 });
+
+test("the workflow's Linux legs are the Node versions the decision asks for", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const line = /node: \$\{\{ github\.event_name == 'pull_request' && fromJSON\('(\[.*?\])'\) \|\| fromJSON\('(\[.*?\])'\) \}\}/.exec(testYml);
+  assert.ok(line, "the Linux matrix names its Node versions");
+  const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
+  assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
+  assert.deepEqual(JSON.parse(line[2]), nodes("push"));
+});

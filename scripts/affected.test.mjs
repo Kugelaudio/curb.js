@@ -152,7 +152,7 @@ test("gate fails when the macOS suite fails, and when it is cancelled", () => {
   }
 });
 
-test("gate fails when test or affected fails, whatever the website suite did", () => {
+test("gate fails when the Linux job fails, whatever the website suite did", () => {
   assert.equal(gate({ TEST: "failure", WEBSITE: "success" }), 1);
   assert.equal(gate({ TEST: "failure", MACOS: "skipped", WEBSITE: "skipped" }), 1);
 });
