@@ -38,4 +38,4 @@ function PhoneStyle() {
 
 | Version | Changes |
 |---|---|
-| v1.33.0 | `useCall` introduced |
+| v1.34.0 | `useCall` introduced |
