@@ -62,7 +62,7 @@ jobs:
       matrix:
         node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
         # Each Linux suite is in exactly one group. types comes last in its job (see its step).
-        suites: [framework types, examples scaffolders, package smoke browser, scripts compat]
+        suites: [framework types, examples, package smoke browser, scripts compat scaffolders]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -328,6 +328,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
           CI_JOB: website
+          CI_SUITES: website
           CI_NODE: '24'
         run: node scripts/ci-key.mjs
       - if: ${{ steps.decide.outputs.checks != ' ' }}

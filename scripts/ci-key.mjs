@@ -274,13 +274,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
   const affected = changed ? pullRequestSuites(changed) : SUITES;
+  // A job decides only its own group of Linux suites (test.yml).
+  const suites = process.env.CI_SUITES?.split(" ");
+  const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
   // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
   // release, which run every test file.
   let frameworkFiles = null;
   let frameworkSplit = null;
-  if (changed && affected.includes("framework")) {
+  // The import graph takes seconds, so only the job that runs the framework's tests builds it.
+  if (changed && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
     frameworkFiles = files;
     frameworkSplit = { shared, isolated };
@@ -297,10 +301,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         repositoryId: process.env.GITHUB_REPOSITORY_ID,
       })
     : async () => null;
-  // A Linux job decides only its own group of suites (test.yml's matrix).
-  const suites = process.env.CI_SUITES?.split(" ");
   const decided = await decide({
-    checks: checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite)),
+    checks,
     affected,
     entries: gitEntries(),
     env: process.env,
