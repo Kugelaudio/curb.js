@@ -209,6 +209,8 @@ export function testFiles(tracked = trackedFiles()) {
 /** A test that starts Node itself: the CLI, a fork, a worker, or `node`. A test that runs git or
  * tar to set up its fixture is still a unit test. */
 const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
+/** ...with a call that starts it, not only a mention. */
+const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
 
 /** An integration test: one that starts Node (the CLI, a fork, a worker) or builds (its own imports reach the bundler).
  * These run on main and in the release; a pull request runs the others. */
@@ -216,7 +218,8 @@ export function isIntegration(testFile, options = {}) {
   const read = options.read ?? readCached;
   // By what the test does, never because the graph cannot judge it (that only makes it run on
   // every pull request): it starts Node itself, or its own imports reach the bundler.
-  if (STARTS_NODE.test(read(testFile))) return true;
+  const text = read(testFile);
+  if (STARTS_NODE.test(text) && STARTS_PROCESS.test(text)) return true;
   return importsOnly(testFile, read).has(BUNDLER);
 }
 
@@ -227,7 +230,9 @@ function importsOnly(testFile, read) {
   while (queue.length) {
     const file = queue.pop();
     if (!/\.(ts|tsx|js|mjs)$/.test(file)) continue;
-    for (const specifier of importsOf(read(file))) {
+    // Code only: a type-only import or a vi.mock target runs nothing of the module.
+    const code = read(file).replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "").replace(/vi\.(mock|importMock)\([^)]*\)/g, "");
+    for (const specifier of importsOf(code)) {
       const target = resolve(file, specifier);
       if (target && !seen.has(target)) {
         seen.add(target);
