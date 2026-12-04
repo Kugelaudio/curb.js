@@ -308,6 +308,10 @@ jobs:
   gate:
     needs: [affected, test, test-macos, website]
     if: always()
+    permissions:
+      contents: read
+      # On main, to tell the merged pull request's author that main failed after it.
+      pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -322,3 +326,16 @@ jobs:
           for result in "$TEST" "$MACOS" "$WEBSITE"; do
             [ "$result" = success ] || [ "$result" = skipped ]
           done
+      # Main runs the integration tests a pull request leaves out, so a failure here belongs to the
+      # pull request that merged it: its author gets a comment with this run.
+      - name: Tell the merged pull request's author
+        if: ${{ failure() && github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq 'map(select(.merged_at != null)) | .[0] // empty | "\(.number) \(.user.login)"' 2>/dev/null || true)
+          [ -n "$pr" ] || { echo "no merged pull request has $SHA"; exit 0; }
+          read -r number author <<< "$pr"
+          gh pr comment "$number" -R "$GITHUB_REPOSITORY" --body "@$author the test workflow failed on main after this pull request merged ($SHA): $RUN. Main runs the integration tests a pull request leaves out; please fix or revert."

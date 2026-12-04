@@ -129,13 +129,14 @@ export function closure(testFile, options = {}) {
   if (cacheable) {
     const known = closures.get(options.tracked) ?? new Map();
     closures.set(options.tracked, known);
-    if (!known.has(testFile)) known.set(testFile, closureOf(testFile, options));
-    return known.get(testFile);
+    const id = `${options.roots?.length === 0 ? "own" : "all"}:${options.judge === false ? "walk" : "judge"}:${testFile}`;
+    if (!known.has(id)) known.set(id, closureOf(testFile, options));
+    return known.get(id);
   }
   return closureOf(testFile, options);
 }
 
-function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles(), roots = spawnRoots(read) } = {}) {
+function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles(), roots = spawnRoots(read), judge = true } = {}) {
   const seen = new Set([testFile]);
   const queue = [testFile];
   // follow: the file runs (an import or a root), so what it imports is read too; a file the test only
@@ -147,8 +148,8 @@ function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles
     }
   };
   const testText = read(testFile);
-  if (BROAD_TEST.test(testText)) return { files: seen, broad: true, why: `${testFile} reads by the working directory or a glob` };
-  if (TEST_LOADS_BY_PATH.test(testText) && PATH_INTO_REPO.test(testText.replace(IMPORT, ""))) {
+  if (judge && BROAD_TEST.test(testText)) return { files: seen, broad: true, why: `${testFile} reads by the working directory or a glob` };
+  if (judge && TEST_LOADS_BY_PATH.test(testText) && PATH_INTO_REPO.test(testText.replace(IMPORT, ""))) {
     return { files: seen, broad: true, why: `${testFile} reads or runs files by a path it builds` };
   }
   // A path the test names that exists next to it is an input: a file, or every file under a directory.
@@ -181,7 +182,7 @@ function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles
         for (const path of packageAssets(tracked)) add(path, false);
       } else if (file.startsWith(`${PACKAGE}src/test-fixtures/`)) {
         // A fixture that finds files of its own reads fixtures, which every key holds.
-      } else if (LOCATES_ITSELF.test(text) && !(file in LOCATES_ONLY)) {
+      } else if (judge && LOCATES_ITSELF.test(text) && !(file in LOCATES_ONLY)) {
         return { files: seen, broad: true, why: `${file} finds files of its package at run time` };
       }
       if (!(file in LOCATES_ONLY) && READS_DISK.test(text) && importsOf(text).some((specifier) => /(^|\/)layout(\.js)?$/.test(specifier))) {
@@ -204,6 +205,48 @@ function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles
 export function testFiles(tracked = trackedFiles()) {
   return tracked.filter((path) => path.startsWith(`${PACKAGE}src/`) && /\.test\.tsx?$/.test(path)).sort();
 }
+
+/** A test that starts Node itself: the CLI, a fork, a worker, or `node`. A test that runs git or
+ * tar to set up its fixture is still a unit test. */
+const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
+/** ...with a call that starts it, not only a mention. */
+const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
+
+/** An integration test: one that starts Node (the CLI, a fork, a worker) or builds (its own imports reach the bundler).
+ * These run on main and in the release; a pull request runs the others. */
+export function isIntegration(testFile, options = {}) {
+  const read = options.read ?? readCached;
+  // By what the test does, never because the graph cannot judge it (that only makes it run on
+  // every pull request): it starts Node itself, or its own imports reach the bundler.
+  const text = read(testFile);
+  if (STARTS_NODE.test(text) && STARTS_PROCESS.test(text)) return true;
+  return importsOnly(testFile, read).has(BUNDLER);
+}
+
+/** The modules a file imports, and theirs: only import statements, no paths it names as data. */
+function importsOnly(testFile, read) {
+  const seen = new Set([testFile]);
+  const queue = [testFile];
+  while (queue.length) {
+    const file = queue.pop();
+    if (!/\.(ts|tsx|js|mjs)$/.test(file)) continue;
+    // Code only: a type-only import or a vi.mock target runs nothing of the module.
+    const code = read(file).replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "").replace(/vi\.(mock|importMock)\([^)]*\)/g, "");
+    for (const specifier of importsOf(code)) {
+      const target = resolve(file, specifier);
+      if (target && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return seen;
+}
+
+/** The one fast CLI test a pull request runs when it changes the CLI, the bundler or the shim: it
+ * starts the real CLI, so a CLI that no longer starts is caught before the merge. */
+export const SMOKE_TEST = `${PACKAGE}src/cli/args.test.ts`;
+export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)/;
 
 /** The test files a change reaches: those whose closure holds a changed file. */
 export function reached(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {

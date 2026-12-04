@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { closure, reached, resolve, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { closure, isIntegration, reached, resolve, SMOKE_TEST, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 const P = "packages/framework/";
 const tracked = trackedFiles();
@@ -104,4 +104,32 @@ test("the fixture project every test runs with counts with the framework it impo
   for (const change of ["src/index.ts", "src/components.tsx"]) {
     assert.ok(reaches([`${P}${change}`]).includes("src/server/startup-check.test.ts"), change);
   }
+});
+
+test("integration tests are those that start Node or build", () => {
+  for (const file of ["src/cli/check.test.ts", "src/bundler/layered-build.test.ts", "src/cli/dev.test.ts"]) {
+    assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), true, file);
+  }
+  assert.equal(isIntegration(`${P}src/compiler.test.tsx`, { tracked, roots }), false);
+  // Tests the graph cannot fully judge, by words in comments or in the projects they write, are
+  // still unit tests: they run on every pull request.
+  // foundation.test.ts runs git, which is no integration either.
+  // components.test and typecheck.test only say "node"; api-reference, call-trace and
+  // built-on-curb-testing read source files as text, which reach the bundler only as data.
+  for (const file of [
+    "src/agent.node.test.ts",
+    "src/testing/foundation.test.ts",
+    "src/public-api.test.ts",
+    "src/components.test.tsx",
+    "src/cli/typecheck.test.ts",
+    "src/api-reference.test.ts",
+    "src/call-trace.test.ts",
+    "src/cli/built-on-curb-testing.test.ts",
+  ]) {
+    assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), false, file);
+  }
+  // Its imports reach a module that runs git, and through the CLI the bundler: still a unit test.
+  assert.equal(isIntegration(`${P}src/testing/results.test.ts`, { tracked, roots }), false);
+  // The smoke test starts the real CLI, and is fast.
+  assert.equal(isIntegration(SMOKE_TEST, { tracked, roots }), true);
 });
