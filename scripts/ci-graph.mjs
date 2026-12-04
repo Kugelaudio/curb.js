@@ -205,6 +205,19 @@ export function testFiles(tracked = trackedFiles()) {
   return tracked.filter((path) => path.startsWith(`${PACKAGE}src/`) && /\.test\.tsx?$/.test(path)).sort();
 }
 
+/** An integration test: one the graph cannot judge, one that starts a process, or one that builds
+ * (reaches the bundler). These run on main and in the release; a pull request runs the others. */
+export function isIntegration(testFile, options = {}) {
+  const read = options.read ?? readCached;
+  const { files, broad } = closure(testFile, options);
+  return broad || SPAWNS.test(read(testFile)) || files.has(BUNDLER);
+}
+
+/** The one fast CLI test a pull request runs when it changes the CLI, the bundler or the shim: it
+ * starts the real CLI, so a CLI that no longer starts is caught before the merge. */
+export const SMOKE_TEST = `${PACKAGE}src/cli/args.test.ts`;
+export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)/;
+
 /** The test files a change reaches: those whose closure holds a changed file. */
 export function reached(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
   // A deleted or renamed file breaks whoever imported it, which the graph of what is left cannot see.

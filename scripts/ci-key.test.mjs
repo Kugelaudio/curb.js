@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestSuites } from "./ci-key.mjs";
+import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -238,4 +238,15 @@ test("a pull request's framework check runs the test files its change reaches, a
   assert.equal(framework(none).run, false);
   assert.equal(framework(none).why, "no framework test file reaches the change");
   assert.equal(none.find((c) => c.suite === "types").run, true, "the type check still runs");
+});
+
+test("a pull request runs the unit tests its change reaches, and the CLI smoke test only for a CLI change", () => {
+  const core = pullRequestFrameworkFiles(["packages/framework/src/components.tsx"]);
+  assert.ok(core.files.includes("src/compiler.test.tsx"), "a unit test it reaches");
+  assert.ok(!core.files.includes("src/cli/check.test.ts"), "integration tests run on main");
+  assert.ok(!core.files.includes("src/cli/args.test.ts"), "no smoke without a CLI change");
+  const cli = pullRequestFrameworkFiles(["packages/framework/src/cli/info.ts"]);
+  assert.ok(cli.files.includes("src/cli/args.test.ts"), "the CLI smoke test");
+  assert.ok(!cli.files.includes("src/cli/dev.test.ts"));
+  assert.ok(pullRequestFrameworkFiles(["packages/framework/src/bundler/layers.ts"]).smoke);
 });

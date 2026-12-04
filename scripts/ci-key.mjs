@@ -26,7 +26,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { PACKAGE, reached, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -125,6 +125,16 @@ export function pullRequestSuites(files) {
     }
   }
   return SUITES.filter((suite) => suites.has(suite));
+}
+
+/** The framework test files a pull request runs, relative to the package: the unit tests its
+ * change reaches, and the CLI smoke test when it changes the CLI, the bundler or the shim. */
+export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
+  const reachedFiles = reached(changed, { tracked, roots });
+  const unit = reachedFiles.filter((test) => !isIntegration(test, { tracked, roots }));
+  const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
+  const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
+  return { files, picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
 }
 
 /** The checks one kind of run asks for. Every Linux check runs in one job per Node version: a pull
@@ -226,14 +236,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
   const affected = changed ? pullRequestSuites(changed) : SUITES;
-  // A pull request runs the framework test files its change reaches by the import graph
-  // (scripts/ci-graph.mjs); main and the release run them all.
+  // A pull request runs the framework's unit test files its change reaches by the import graph
+  // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
+  // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
+  // release, which run every test file.
   let frameworkFiles = null;
   if (changed && affected.includes("framework")) {
-    const tracked = trackedFiles();
-    const picked = reached(changed, { tracked, roots: spawnRoots() });
-    if (picked.length < testFiles(tracked).length) frameworkFiles = picked.map((path) => path.slice(PACKAGE.length));
-    console.log(`framework: ${frameworkFiles ? `${picked.length} of ${testFiles(tracked).length} test files reach the change` : "every test file reaches the change"}`);
+    const { files, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
+    frameworkFiles = files;
+    console.log(
+      `framework: ${picked} of ${total} test files reach the change; ` +
+        `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
+    );
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
   const proven = trusted
