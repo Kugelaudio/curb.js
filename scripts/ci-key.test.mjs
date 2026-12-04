@@ -267,6 +267,16 @@ test("the workflow's Linux legs are the Node versions the decision asks for", ()
   assert.deepEqual(JSON.parse(line[2]), nodes("push"));
 });
 
+test("each Linux suite is in exactly one of the workflow's groups", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const groups = /^ {8}suites: \[(.*)\]$/m.exec(testYml)[1].split(", ");
+  assert.match(testYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
+  for (const event of ["pull_request", "push"]) {
+    const linux = [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.suite))];
+    assert.deepEqual(groups.flatMap((group) => group.split(" ")).sort(), linux.sort(), event);
+  }
+});
+
 test("files that change shared state run isolated; the rest share modules; a path inside another goes with it", () => {
   const texts = {
     "packages/framework/src/a.test.ts": "vi.mock('./x.js')",

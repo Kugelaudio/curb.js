@@ -162,8 +162,8 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
   return { shared: files.filter((file) => !isolated.has(file)), isolated: files.filter((file) => isolated.has(file)) };
 }
 
-/** The checks one kind of run asks for. Every Linux check runs in one job per Node version: a pull
- * request runs the engines floor, main also 24. macOS runs on main only. */
+/** The checks one kind of run asks for. A Linux job runs one group of them on one Node version
+ * (test.yml's matrix): a pull request runs the engines floor, main also 24. macOS runs on main only. */
 export function checksFor({ event }) {
   const pullRequest = event === "pull_request";
   const nodes = pullRequest ? ["22.12"] : ["22.12", "24"];
@@ -297,8 +297,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         repositoryId: process.env.GITHUB_REPOSITORY_ID,
       })
     : async () => null;
+  // A Linux job decides only its own group of suites (test.yml's matrix).
+  const suites = process.env.CI_SUITES?.split(" ");
   const decided = await decide({
-    checks: checksFor({ event }),
+    checks: checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite)),
     affected,
     entries: gitEntries(),
     env: process.env,
