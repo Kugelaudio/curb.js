@@ -75,6 +75,21 @@ Two changes can make `curb test` behave differently on a project that passed bef
   name, or pass the tool's `defineTool` value to [`fake`](./testing-api.md#fake) so TypeScript
   checks it. `curb check` reports the same scenario as `SCENARIO_UNKNOWN_TOOL`.
 
+## The caller's number in v1.33
+
+The caller's phone number now has one source per route ([How a call opens](./voice-sessions.md#how-a-call-opens)).
+If you self-host with your own host on a managed runner or direct join and your agent read
+`caller.phoneNumber` from the room's SIP participant (`sip.phoneNumber`), it gets no number from
+this release on. A SIP caller is still a phone call, so transfers keep working. To give the agent
+the number again, either:
+
+- send the `call` block in your host's start request (`POST /v1/sessions`, see the
+  [host protocol](./host-protocol.md#routes)), or
+- run the LiveKit worker (`npm start`, or a built artifact in worker mode), which still reads
+  `sip.phoneNumber` when it is a phone number.
+
+`curb dev` gives no caller number: its calls come from the browser.
+
 ## Next steps
 
 - [Guides](./examples.md): what to build next.

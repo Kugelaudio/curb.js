@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { initializeLogger, voice } from "@livekit/agents";
 import { WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { phoneCallInfo } from "../../phone-call.js";
 import {
   Agent,
   AgentAuthoringError,
@@ -33,7 +34,8 @@ function Transfers({ onTransfer, onEnded }: { onTransfer: (transfer: TransferCal
 function phoneCall(
   options: {
     reply?: (message: OutgoingHostMessage) => Record<string, unknown> | null;
-    phone?: boolean;
+    /** `"withheld"`: a phone call whose caller withheld their number. */
+    phone?: boolean | "withheld";
     host?: boolean;
     audio?: TransferAudio;
     onSend?: (message: OutgoingHostMessage) => void;
@@ -48,7 +50,11 @@ function phoneCall(
     </Agent>,
   );
   if (options.audio) attachTransferAudio(runtime.info, options.audio);
-  if (options.phone !== false) runtime.updateInfo({ "caller.identity": "sip_caller-1", "caller.phoneNumber": "+491701234567" });
+  if (options.phone === "withheld") {
+    runtime.updateInfo({ "caller.identity": "caller-1", ...phoneCallInfo({ toE164: "+493012345678", fromWithheld: true }) });
+  } else if (options.phone !== false) {
+    runtime.updateInfo({ "caller.identity": "sip_caller-1", "caller.phoneNumber": "+491701234567" });
+  }
   const sent: OutgoingHostMessage[] = [];
   if (options.host !== false) {
     runtime.messages.connectHost((message) => {
@@ -108,6 +114,18 @@ describe("useTransferCall", () => {
       },
     });
     await expect(transfer()({ to: "+493012345678" })).resolves.toEqual({ outcome: "answered", transferId: "t-2" });
+  });
+
+  it("puts through a caller who withheld their number: a phone call without a known number", async () => {
+    const { runtime, transfer, sent } = phoneCall({
+      phone: "withheld",
+      reply: () => {
+        queueMicrotask(() => void result(runtime, { transferId: "t-3", outcome: "answered", dialStatus: "ANSWER" }));
+        return { transferId: "t-3" };
+      },
+    });
+    await expect(transfer()({ to: "+493012345678" })).resolves.toEqual({ outcome: "answered", transferId: "t-3" });
+    expect(sent).toHaveLength(1);
   });
 
   it("resolves a refusal and logs one line, naming the plan feature for upgrade_required", async () => {
