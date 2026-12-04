@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites } from "./ci-key.mjs";
+import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -263,4 +263,60 @@ test("the workflow's Linux legs are the Node versions the decision asks for", ()
   const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
   assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
   assert.deepEqual(JSON.parse(line[2]), nodes("push"));
+});
+
+test("files that change shared state run isolated; the rest share modules; a path inside another goes with it", () => {
+  const texts = {
+    "packages/framework/src/a.test.ts": "vi.mock('./x.js')",
+    "packages/framework/src/a.test.tsx": "plain",
+    "packages/framework/src/b.test.ts": "process.env.KEY = 'x'",
+    "packages/framework/src/c.test.ts": "plain",
+    "packages/framework/src/d.test.ts": "vi.useFakeTimers()",
+  };
+  const names = Object.keys(texts).map((p) => p.slice("packages/framework/".length));
+  const { shared, isolated } = splitByIsolation(names, (p) => texts[p], names);
+  assert.deepEqual(shared, ["src/c.test.ts"]);
+  assert.deepEqual(isolated, ["src/a.test.ts", "src/a.test.tsx", "src/b.test.ts", "src/d.test.ts"]);
+});
+
+test("the three files that failed when sharing modules run isolated", () => {
+  const { isolated } = pullRequestFrameworkFiles(["packages/framework/src/components.tsx"]);
+  for (const file of ["src/voice-lifecycle.test.tsx", "src/voice-host-rate-limit.test.ts", "src/cli/test-mixed-mcp.test.ts"]) {
+    assert.ok(isolated.includes(file), file);
+  }
+});
+
+test("the framework step runs everything isolated without a list, and both halves of a list", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
+  assert.match(testYml, /--no-isolate \$SHARED \|\| failed=1/);
+  assert.match(testYml, /npm test --workspace packages\/framework -- \$ISOLATED \|\| failed=1/);
+});
+
+test("a listed file whose name an unlisted, isolated file contains runs isolated, since vitest would run both", () => {
+  const texts = { "packages/framework/src/a.test.ts": "plain", "packages/framework/src/a.test.tsx": "vi.spyOn(x, 'y')" };
+  const { shared, isolated } = splitByIsolation(["src/a.test.ts"], (p) => texts[p], ["src/a.test.ts", "src/a.test.tsx"]);
+  assert.deepEqual(shared, []);
+  assert.deepEqual(isolated, ["src/a.test.ts"]);
+});
+
+test("global writes through a cast or an alias, process-wide setters and the clock count as shared state", () => {
+  const isolated = (text) => splitByIsolation(["src/x.test.ts"], () => text, ["src/x.test.ts"]).isolated.length === 1;
+  for (const text of [
+    "(globalThis as { k?: number }).k = 1",
+    "const scope = globalThis as unknown as { y: number }; scope.y = 2",
+    "setGlobalDispatcher(agent)",
+    "setBundledAgentRegistry(registry)",
+    "Date.now = () => 0",
+    "process.env.KEY ??= 'x'",
+    "delete globalThis.WebSocket",
+    "Object.assign(process.env, { A: '1' })",
+    "process.env = { ...saved }",
+    "trace.setGlobalTracerProvider(provider)",
+    "globalThis.a.b = 1",
+  ]) {
+    assert.ok(isolated(text), text);
+  }
+  assert.ok(!isolated("const now = Date.now(); expect(globalThis.fetch).toBeDefined();"));
+  assert.ok(splitByIsolation(["src/server/voice/providers.test.ts"], () => "plain", ["src/server/voice/providers.test.ts"]).isolated.length === 1);
 });

@@ -97,10 +97,19 @@ jobs:
       - id: framework
         name: npm test --workspace packages/framework
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
-        # On a pull request, the test files its change reaches by the import graph; empty: all of them.
+        # On a pull request, the unit test files its change reaches by the import graph: those that
+        # change no shared state share one module cache per worker (--no-isolate, about half the
+        # time), the others run isolated. Main and the release run every file isolated.
         env:
-          FRAMEWORK_FILES: ${{ steps.decide.outputs.files_framework }}
-        run: npm test --workspace packages/framework -- $FRAMEWORK_FILES
+          SHARED: ${{ steps.decide.outputs.shared_framework }}
+          ISOLATED: ${{ steps.decide.outputs.isolated_framework }}
+          ALL: ${{ steps.decide.outputs.files_framework == '' }}
+        run: |
+          if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
+          failed=0
+          if [ -n "$SHARED" ]; then npm test --workspace packages/framework -- --no-isolate $SHARED || failed=1; fi
+          if [ -n "$ISOLATED" ]; then npm test --workspace packages/framework -- $ISOLATED || failed=1; fi
+          exit "$failed"
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

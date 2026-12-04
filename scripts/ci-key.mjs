@@ -26,7 +26,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -134,7 +134,32 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
   const unit = reachedFiles.filter((test) => !isIntegration(test, { tracked, roots }));
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
   const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
-  return { files, picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+  return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+}
+
+/** The files that may share one module cache per worker (vitest --no-isolate) and those that run
+ * isolated, because they change shared state. vitest takes a path as a substring filter, so a file
+ * whose path another contains goes with it to the isolated run. */
+export function splitByIsolation(files, read, allTests = testFiles().map((path) => path.slice(PACKAGE.length))) {
+  const needs = (file) => needsIsolation(`${PACKAGE}${file}`, read);
+  const isolated = new Set(files.filter(needs));
+  // vitest takes each path as a substring filter, so a listed file also runs every test file whose
+  // path contains it, listed or not: if one of those needs isolation, so does this run of it.
+  for (const file of files) {
+    if (allTests.some((other) => other !== file && other.includes(file) && needs(other))) isolated.add(file);
+  }
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const file of files) {
+      if (isolated.has(file)) continue;
+      if ([...isolated].some((other) => other.includes(file) || file.includes(other))) {
+        isolated.add(file);
+        moved = true;
+      }
+    }
+  }
+  return { shared: files.filter((file) => !isolated.has(file)), isolated: files.filter((file) => isolated.has(file)) };
 }
 
 /** The checks one kind of run asks for. Every Linux check runs in one job per Node version: a pull
@@ -157,11 +182,13 @@ export function checksFor({ event }) {
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
-export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null }) {
+export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null, frameworkSplit = null }) {
   const decided = [];
   for (const original of checks) {
-    // On a pull request the framework check runs the test files the change reaches (null: all).
-    const check = original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles } : original;
+    // On a pull request the framework check runs the test files the change reaches (null: all),
+    // those that change no shared state sharing modules (frameworkSplit).
+    const check =
+      original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
     if (check.files && !check.files.length) {
       decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" });
       continue;
@@ -228,6 +255,8 @@ export function matrices(decided) {
       entry.checks += `${check.suite} `;
       entry[`key_${check.suite}`] = check.key;
       if (check.files) entry[`files_${check.suite}`] = check.files.join(" ");
+      if (check.shared) entry[`shared_${check.suite}`] = check.shared.join(" ");
+      if (check.isolated) entry[`isolated_${check.suite}`] = check.isolated.join(" ");
       groups.set(check.node, entry);
     }
     const include = [...groups.values()];
@@ -250,9 +279,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
   // release, which run every test file.
   let frameworkFiles = null;
+  let frameworkSplit = null;
   if (changed && affected.includes("framework")) {
-    const { files, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
+    const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
     frameworkFiles = files;
+    frameworkSplit = { shared, isolated };
     console.log(
       `framework: ${picked} of ${total} test files reach the change; ` +
         `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
@@ -273,6 +304,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     env: process.env,
     proven,
     frameworkFiles,
+    frameworkSplit,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

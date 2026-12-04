@@ -110,8 +110,15 @@ export function spawnRoots(read = (path) => readFileSync(join(ROOT, path), "utf8
 }
 
 /** Every tracked file, for directories a test names. */
-export const trackedFiles = (cwd = ROOT) =>
-  execFileSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter(Boolean);
+const trackedByDir = new Map();
+/** Every tracked file, once per process and directory, so one decision shares one list (and the
+ * closures cached per list). */
+export const trackedFiles = (cwd = ROOT) => {
+  if (!trackedByDir.has(cwd)) {
+    trackedByDir.set(cwd, execFileSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter(Boolean));
+  }
+  return trackedByDir.get(cwd);
+};
 
 /** Non-source files of the framework package (docs, bin, manifests, ...), which a module can read by
  * layout.ts's paths. */
@@ -259,6 +266,30 @@ function importsOnly(testFile, read) {
  * starts the real CLI, so a CLI that no longer starts is caught before the merge. */
 export const SMOKE_TEST = `${PACKAGE}src/cli/args.test.ts`;
 export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)/;
+
+/** A test that changes what other test files would see if they shared its modules: it mocks or
+ * spies on a module, fakes timers, or changes the environment or a global. It runs isolated. */
+const CHANGES_SHARED_STATE = new RegExp(
+  [
+    String.raw`vi\.(mock|doMock|unmock|stubGlobal|stubEnv|spyOn|useFakeTimers|setSystemTime|resetModules)\(`,
+    String.raw`process\.env(\.\w+|\[[^\]]+\])\s*(=[^=]|\?\?=|\+=|\|\|=)`,
+    String.raw`delete process\.env|delete globalThis`,
+    // A global written directly, through a cast or through an alias of globalThis.
+    String.raw`globalThis(\.\w+|\[[^\]]+\])\s*=[^=]|\(globalThis as [^)]*\)|=\s*globalThis as\b|Object\.defineProperty\(\s*(globalThis|process)`,
+    // Process-wide setters: the fetch dispatcher, registries installed once, the clock.
+    String.raw`setGlobal\w*\(|\bset[A-Z]\w*Registry\(|Date\.now\s*=[^=]`,
+    // The environment replaced or merged into, and nested global writes.
+    String.raw`Object\.assign\(\s*(process\.env|globalThis)|process\.env\s*=[^=]|globalThis(\.\w+){2,}\s*=[^=]`,
+  ].join("|"),
+);
+/** Tests whose code under test changes process-wide state the text cannot show: providers.test
+ * builds a real Azure STT, whose constructor deletes globalThis.WebSocket. */
+const ISOLATED_BY_NAME = new Set([`${PACKAGE}src/server/voice/providers.test.ts`]);
+
+export function needsIsolation(testFile, read) {
+  read ??= readCached;
+  return ISOLATED_BY_NAME.has(testFile) || CHANGES_SHARED_STATE.test(read(testFile));
+}
 
 /** The test files a change reaches: those whose closure holds a changed file. */
 export function reached(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
