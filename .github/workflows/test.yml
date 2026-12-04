@@ -117,6 +117,25 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # PROBE, not for merging: curb check before and after the incremental type check.
+      - name: Time curb check, main's type check against this branch's
+        run: |
+          bin="$PWD/packages/framework/bin/curb.js"
+          tc=packages/framework/src/cli/typecheck.ts
+          git fetch -q --depth=1 origin main
+          cp "$tc" "$RUNNER_TEMP/after.ts"
+          git show FETCH_HEAD:"$tc" > "$RUNNER_TEMP/before.ts"
+          node "$bin" --help > /dev/null
+          run() { /usr/bin/time -f "%e" -o "$RUNNER_TEMP/t" node "$bin" check > "$RUNNER_TEMP/out-$1.txt" 2>&1 || true; echo "$1 $(cat "$RUNNER_TEMP/t") s"; }
+          for side in before after; do
+            cp "$RUNNER_TEMP/$side.ts" "$tc"
+            (cd examples/insurance-agent && rm -f .curb/typecheck.tsbuildinfo
+             run "$side-cold"; run "$side-warm1"; run "$side-warm2"
+             echo "// probe" >> src/agent/agent.tsx; run "$side-changed"; git checkout -q src/agent/agent.tsx; run "$side-back")
+          done
+          cp "$RUNNER_TEMP/after.ts" "$tc"
+          for r in cold warm1 warm2 changed back; do cmp -s "$RUNNER_TEMP/out-before-$r.txt" "$RUNNER_TEMP/out-after-$r.txt" && echo "$r: same output" || { echo "$r: OUTPUT DIFFERS"; diff "$RUNNER_TEMP/out-before-$r.txt" "$RUNNER_TEMP/out-after-$r.txt" | head -20; }; done
+          tail -5 "$RUNNER_TEMP/out-after-cold.txt"
       - id: framework
         name: npm test --workspace packages/framework
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
