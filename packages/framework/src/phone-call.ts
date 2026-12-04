@@ -9,7 +9,8 @@
  * - `caller.phoneNumberWithheld`: on a phone call, `true` when the caller withheld their number,
  *   `false` otherwise.
  * - `call.agentNumber`: the agent's own number on this call, when known.
- * - `call.carrierVerified`: whether the carrier verified the caller's number, when the host says.
+ * - `call.carrierVerified`: whether the carrier verified the caller's number, when the host says;
+ *   inbound calls only.
  *
  * No imports: blocks (agent code) and the voice host both read it.
  */
@@ -28,10 +29,6 @@ export type PhoneCallParties = {
 
 /** `+`, a non-zero digit, at most 15 digits in all: the shape the host protocol requires. */
 export const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
-
-export function isE164(value: string): boolean {
-  return E164_PATTERN.test(value);
-}
 
 /**
  * A number as a phone line reports it (LiveKit's `sip.phoneNumber`), or null when the value is
@@ -71,7 +68,8 @@ export function phoneCallInfo(
     // An outbound call dials a number, so the person's number cannot be withheld from the agent.
     "caller.phoneNumberWithheld": !outbound && call.fromWithheld,
     ...(agent ? { "call.agentNumber": agent } : {}),
-    ...(call.carrierVerified === undefined ? {} : { "call.carrierVerified": call.carrierVerified }),
+    // It describes `fromE164`, which on an outbound call is the agent's own number.
+    ...(outbound || call.carrierVerified === undefined ? {} : { "call.carrierVerified": call.carrierVerified }),
   };
 }
 

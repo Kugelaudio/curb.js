@@ -88,7 +88,8 @@ Shapes (all in `protocol.schema.json`):
   whether the carrier verified `fromE164`, when you know. A malformed number, or `fromE164` sent
   with `fromWithheld: true`, is `400 invalid_request`. The agent reads `call.channel: "phone"`,
   `caller.phoneNumber` (the person on the phone: `fromE164` inbound, `toE164` outbound),
-  `caller.phoneNumberWithheld`, `call.agentNumber` (the other party) and `call.carrierVerified`,
+  `caller.phoneNumberWithheld`, `call.agentNumber` (the other party) and, on an inbound call,
+  `call.carrierVerified`,
   set before its session starts ([agent guide](./voice-sessions.md#how-a-call-opens)). With
   `call` present the agent's caller number comes from it alone, so your host may keep the
   number out of the room (a placeholder SIP identity and `sip.phoneNumber` are fine). Without

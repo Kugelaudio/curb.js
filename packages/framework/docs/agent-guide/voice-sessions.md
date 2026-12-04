@@ -49,7 +49,7 @@ As soon as the caller is in the room, before any turn runs, the conversation's i
 | `caller.phoneNumber` | the number of the person on the phone: the caller on an inbound call, the person dialed on an outbound one. Absent when the number is withheld or unknown, and on calls that are not on a phone line |
 | `caller.phoneNumberWithheld` | a boolean on every phone call: `true` when the caller withheld their number, else `false`; absent on calls that are not on a phone line |
 | `call.agentNumber` | the agent's own number on this call (the number called on an inbound call, the number calling on an outbound one), so an agent with several numbers knows which line rang; absent when unknown |
-| `call.carrierVerified` | a boolean: whether the carrier verified the caller's number, as the host sent it; absent when the host did not say |
+| `call.carrierVerified` | a boolean: whether the carrier verified the caller's number, as the host sent it. Inbound calls only (on an outbound call `fromE164` is the agent's own number); absent when the host did not say |
 
 Where the phone keys come from:
 

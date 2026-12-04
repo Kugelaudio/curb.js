@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callingNumber, isE164, isPhoneCall, isWithheldMarker, phoneCallInfo, phoneLineNumber } from "./phone-call.js";
+import { callingNumber, isPhoneCall, isWithheldMarker, phoneCallInfo, phoneLineNumber } from "./phone-call.js";
 
 /**
  * Whether a call is on the phone, and the caller's number when it is a real one: the two are
@@ -39,16 +39,6 @@ describe("phoneLineNumber", () => {
   });
 });
 
-describe("isE164", () => {
-  it("takes +, a non-zero digit and at most 15 digits", () => {
-    expect(isE164("+4915112345678")).toBe(true);
-    expect(isE164("4915112345678")).toBe(false);
-    expect(isE164("+0151")).toBe(false);
-    expect(isE164("+49 151 12345678")).toBe(false);
-    expect(isE164("+1234567890123456")).toBe(false);
-  });
-});
-
 describe("phoneCallInfo", () => {
   const to = "+493012345678";
   const from = "+4915112345678";
@@ -80,7 +70,8 @@ describe("phoneCallInfo", () => {
   });
 
   it("an outbound call: the person is the called party, the agent the calling one", () => {
-    expect(phoneCallInfo({ fromE164: to, toE164: from, fromWithheld: false }, "outbound")).toEqual({
+    // carrierVerified is about fromE164, the agent's own number here: left out.
+    expect(phoneCallInfo({ fromE164: to, toE164: from, fromWithheld: false, carrierVerified: false }, "outbound")).toEqual({
       "call.channel": "phone",
       "caller.phoneNumber": from,
       "caller.phoneNumberWithheld": false,
