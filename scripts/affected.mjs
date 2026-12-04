@@ -43,6 +43,8 @@ const RULES = [
   [/^scripts\/self-host-smoke\./, ["smoke"]],
   [/^scripts\/browser-build-check\./, ["scripts", "browser"]],
   [/^scripts\/(npm-package|release-install-test|release-version)\./, ["scripts", "package"]],
+  // These decide which checks run, and how: like this workflow, a change runs everything.
+  [/^scripts\/(ci-key|ci-graph|affected)\.mjs$/, SUITES],
   [/^scripts\//, ["scripts"]],
 ];
 

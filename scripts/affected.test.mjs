@@ -170,3 +170,10 @@ test("a change only the website suite covers installs nothing in the Linux job",
   assert.match(testYml, /- if: \$\{\{ steps\.decide\.outputs\.checks != ' ' \}\}\n {8}run: npm ci/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });
+
+test("the scripts that decide which checks run ask for every suite, as the workflow does", () => {
+  for (const file of ["scripts/ci-key.mjs", "scripts/ci-graph.mjs", "scripts/affected.mjs"]) {
+    assert.deepEqual(affectedSuites([file]), SUITES, file);
+  }
+  assert.deepEqual(affectedSuites(["scripts/ci-key.test.mjs"]), ["scripts"]);
+});

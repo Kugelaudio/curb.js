@@ -40,6 +40,9 @@ test("a test reaches itself, and the fixtures and the lockfile reach every test"
   assert.equal(reaches([`${P}src/test-fixtures/project/src/agent/agent.tsx`]).length, all);
   assert.equal(reaches(["package-lock.json"]).length, all);
   assert.equal(reaches([`${P}vitest.config.ts`]).length, all);
+  // So does a change to how the tests run.
+  assert.equal(reaches([".github/workflows/test.yml"]).length, all);
+  assert.equal(reaches(["scripts/ci-key.mjs"]).length, all);
 });
 
 test("a change the CLI never loads leaves the CLI tests the graph can judge out", () => {
