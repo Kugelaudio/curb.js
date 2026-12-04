@@ -83,3 +83,19 @@ test("a build reaches the framework it bundles", () => {
 test("a file a test names by path is an input: build-your-own copies the scaffolder template", () => {
   assert.ok(reaches(["packages/create-curb.js/templates/default/src/agent/agent.tsx"]).includes("src/cli/build-your-own.test.ts"));
 });
+
+test("a helper that starts the CLI reaches what the CLI loads", () => {
+  const picked = reaches([`${P}src/cli/main.ts`]);
+  for (const path of ["src/bundler/declarations.test.ts", "src/cli/check-env.test.tsx", "src/cli/voices.test.ts"]) assert.ok(picked.includes(path), path);
+});
+
+test("the framework imported by its own name resolves to its source", () => {
+  assert.equal(resolve(`${P}src/x.ts`, "curb"), `${P}src/index.ts`);
+  assert.equal(resolve(`${P}src/x.ts`, "curb/orchestration"), `${P}src/orchestration.ts`);
+  const picked = reaches([`${P}src/orchestration.ts`]);
+  for (const path of ["src/testing/start.test.ts", "src/cli/test-mixed-mcp.test.ts"]) assert.ok(picked.includes(path), path);
+});
+
+test("a deleted or renamed file runs every test", () => {
+  assert.equal(reaches([`${P}src/no-such-file.ts`]).length, testFiles(tracked).length);
+});

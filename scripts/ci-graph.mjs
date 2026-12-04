@@ -58,11 +58,24 @@ const PREVIEW_SOURCES = [`${PACKAGE}src/preview/`, `${PACKAGE}src/vite/`, `${PAC
 /** Reads from disk; with layout.ts's paths that can be any file of the package. */
 const READS_DISK = /readFileSync|readdirSync|readFile\(|existsSync|cpSync|statSync|globSync/;
 
-const IMPORT = /(?:^|[^.\w])(?:import|export)\s+(?:type\s+)?(?:[^'"`;]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|require\(\s*["']([^"']+)["']\s*\)|vi\.mock\(\s*["']([^"']+)["']/g;
+const IMPORT = /(?:^|[^.\w])(?:import|export)\s+(?:type\s+)?(?:[^'"`;]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|require\(\s*["']([^"']+)["']\s*\)|vi\.(?:mock|importActual|importMock)\(\s*["']([^"']+)["']/g;
+
+/** "curb" and its subpaths, as the framework's package.json exports them (to src/). */
+const SELF_EXPORTS = (() => {
+  const manifest = JSON.parse(readFileSync(join(ROOT, PACKAGE, "package.json"), "utf8"));
+  const out = {};
+  for (const [subpath, target] of Object.entries(manifest.exports ?? {})) {
+    if (typeof target === "string") out[subpath === "." ? "curb" : `curb/${subpath.slice(2)}`] = `${PACKAGE}${target.slice(2)}`;
+  }
+  return out;
+})();
 
 /** The repository files a specifier from `from` resolves to, or null when it is a package. */
 export function resolve(from, specifier, exists = (path) => existsSync(join(ROOT, path))) {
   const bare = specifier.split("?")[0];
+  // The framework imported by its own name ("curb", "curb/testing", ...): its exports, in src/.
+  const self = SELF_EXPORTS[bare];
+  if (self) return self;
   let base;
   if (bare.startsWith("@/")) base = `${PACKAGE}src/${bare.slice(2)}`;
   else if (bare.startsWith(".")) base = normalize(join(dirname(from), bare));
@@ -150,6 +163,8 @@ export function closure(testFile, { read = (path) => readFileSync(join(ROOT, pat
         for (const path of packageAssets(tracked)) add(path, false);
       }
     }
+    // A module that starts a process (often the CLI shim) reaches what that process loads.
+    if (file !== testFile && SPAWNS.test(text)) for (const root of roots) add(root);
     for (const specifier of importsOf(text)) {
       const target = resolve(file, specifier, exists);
       // null: a package (the lockfile is in every key). undefined: text inside a string (a project
@@ -167,6 +182,9 @@ export function testFiles(tracked = trackedFiles()) {
 
 /** The test files a change reaches: those whose closure holds a changed file. */
 export function reached(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
+  // A deleted or renamed file breaks whoever imported it, which the graph of what is left cannot see.
+  const present = new Set(tracked);
+  if (changed.some((file) => !present.has(file))) return testFiles(tracked);
   const touched = new Set(changed);
   return testFiles(tracked).filter((test) => {
     const { files, broad } = closure(test, { tracked, roots });
