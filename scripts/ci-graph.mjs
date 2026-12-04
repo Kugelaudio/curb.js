@@ -269,11 +269,24 @@ export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)
 
 /** A test that changes what other test files would see if they shared its modules: it mocks or
  * spies on a module, fakes timers, or changes the environment or a global. It runs isolated. */
-const CHANGES_SHARED_STATE = /vi\.(mock|doMock|unmock|stubGlobal|stubEnv|spyOn|useFakeTimers|setSystemTime|resetModules)\(|process\.env\.\w+\s*=[^=]|process\.env\[[^\]]+\]\s*=[^=]|delete process\.env|globalThis\.\w+\s*=[^=]|Object\.defineProperty\(\s*(globalThis|process)/;
+const CHANGES_SHARED_STATE = new RegExp(
+  [
+    String.raw`vi\.(mock|doMock|unmock|stubGlobal|stubEnv|spyOn|useFakeTimers|setSystemTime|resetModules)\(`,
+    String.raw`process\.env(\.\w+|\[[^\]]+\])\s*(=[^=]|\?\?=|\+=|\|\|=)`,
+    String.raw`delete process\.env|delete globalThis`,
+    // A global written directly, through a cast or through an alias of globalThis.
+    String.raw`globalThis(\.\w+|\[[^\]]+\])\s*=[^=]|\(globalThis as [^)]*\)|=\s*globalThis as\b|Object\.defineProperty\(\s*(globalThis|process)`,
+    // Process-wide setters: the fetch dispatcher, registries installed once, the clock.
+    String.raw`setGlobalDispatcher\(|\bset[A-Z]\w*Registry\(|Date\.now\s*=[^=]`,
+  ].join("|"),
+);
+/** Tests whose code under test changes process-wide state the text cannot show: providers.test
+ * builds a real Azure STT, whose constructor deletes globalThis.WebSocket. */
+const ISOLATED_BY_NAME = new Set([`${PACKAGE}src/server/voice/providers.test.ts`]);
 
 export function needsIsolation(testFile, read) {
   read ??= readCached;
-  return CHANGES_SHARED_STATE.test(read(testFile));
+  return ISOLATED_BY_NAME.has(testFile) || CHANGES_SHARED_STATE.test(read(testFile));
 }
 
 /** The test files a change reaches: those whose closure holds a changed file. */

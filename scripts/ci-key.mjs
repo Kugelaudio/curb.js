@@ -140,8 +140,14 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
 /** The files that may share one module cache per worker (vitest --no-isolate) and those that run
  * isolated, because they change shared state. vitest takes a path as a substring filter, so a file
  * whose path another contains goes with it to the isolated run. */
-export function splitByIsolation(files, read) {
-  const isolated = new Set(files.filter((file) => needsIsolation(`${PACKAGE}${file}`, read)));
+export function splitByIsolation(files, read, allTests = testFiles().map((path) => path.slice(PACKAGE.length))) {
+  const needs = (file) => needsIsolation(`${PACKAGE}${file}`, read);
+  const isolated = new Set(files.filter(needs));
+  // vitest takes each path as a substring filter, so a listed file also runs every test file whose
+  // path contains it, listed or not: if one of those needs isolation, so does this run of it.
+  for (const file of files) {
+    if (allTests.some((other) => other !== file && other.includes(file) && needs(other))) isolated.add(file);
+  }
   let moved = true;
   while (moved) {
     moved = false;

@@ -273,7 +273,8 @@ test("files that change shared state run isolated; the rest share modules; a pat
     "packages/framework/src/c.test.ts": "plain",
     "packages/framework/src/d.test.ts": "vi.useFakeTimers()",
   };
-  const { shared, isolated } = splitByIsolation(Object.keys(texts).map((p) => p.slice("packages/framework/".length)), (p) => texts[p]);
+  const names = Object.keys(texts).map((p) => p.slice("packages/framework/".length));
+  const { shared, isolated } = splitByIsolation(names, (p) => texts[p], names);
   assert.deepEqual(shared, ["src/c.test.ts"]);
   assert.deepEqual(isolated, ["src/a.test.ts", "src/a.test.tsx", "src/b.test.ts", "src/d.test.ts"]);
 });
@@ -290,4 +291,28 @@ test("the framework step runs everything isolated without a list, and both halve
   assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
   assert.match(testYml, /--no-isolate \$SHARED \|\| failed=1/);
   assert.match(testYml, /npm test --workspace packages\/framework -- \$ISOLATED \|\| failed=1/);
+});
+
+test("a listed file whose name an unlisted, isolated file contains runs isolated, since vitest would run both", () => {
+  const texts = { "packages/framework/src/a.test.ts": "plain", "packages/framework/src/a.test.tsx": "vi.spyOn(x, 'y')" };
+  const { shared, isolated } = splitByIsolation(["src/a.test.ts"], (p) => texts[p], ["src/a.test.ts", "src/a.test.tsx"]);
+  assert.deepEqual(shared, []);
+  assert.deepEqual(isolated, ["src/a.test.ts"]);
+});
+
+test("global writes through a cast or an alias, process-wide setters and the clock count as shared state", () => {
+  const isolated = (text) => splitByIsolation(["src/x.test.ts"], () => text, ["src/x.test.ts"]).isolated.length === 1;
+  for (const text of [
+    "(globalThis as { k?: number }).k = 1",
+    "const scope = globalThis as unknown as { y: number }; scope.y = 2",
+    "setGlobalDispatcher(agent)",
+    "setBundledAgentRegistry(registry)",
+    "Date.now = () => 0",
+    "process.env.KEY ??= 'x'",
+    "delete globalThis.WebSocket",
+  ]) {
+    assert.ok(isolated(text), text);
+  }
+  assert.ok(!isolated("const now = Date.now(); expect(globalThis.fetch).toBeDefined();"));
+  assert.ok(splitByIsolation(["src/server/voice/providers.test.ts"], () => "plain", ["src/server/voice/providers.test.ts"]).isolated.length === 1);
 });
