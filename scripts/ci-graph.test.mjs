@@ -99,3 +99,9 @@ test("the framework imported by its own name resolves to its source", () => {
 test("a deleted or renamed file runs every test", () => {
   assert.equal(reaches([`${P}src/no-such-file.ts`]).length, testFiles(tracked).length);
 });
+
+test("the fixture project every test runs with counts with the framework it imports", () => {
+  for (const change of ["src/index.ts", "src/components.tsx"]) {
+    assert.ok(reaches([`${P}${change}`]).includes("src/server/startup-check.test.ts"), change);
+  }
+});

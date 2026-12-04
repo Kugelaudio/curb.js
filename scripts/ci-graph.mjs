@@ -50,6 +50,8 @@ export const LOCATES_ONLY = {
   "packages/framework/src/cli/typecheck.ts": "an installed package (the lockfile)",
   "packages/framework/src/llm/ai-sdk.ts": "local .env files for a key, which are not in the repository",
 };
+/** The project every test runs with (vitest.config.ts sets AGENT_PROJECT_DIR to it). */
+const FIXTURE_PROJECT = `${PACKAGE}src/test-fixtures/project/`;
 /** The bundler, which bundles the framework itself into a build. */
 const BUNDLER = `${PACKAGE}src/bundler/index.ts`;
 /** The preview's Vite config, which serves and builds the page from the preview's sources. */
@@ -139,6 +141,9 @@ export function closure(testFile, { read = (path) => readFileSync(join(ROOT, pat
     for (const path of tracked) if (path === target || path.startsWith(`${target}/`)) add(path);
   }
   if (SPAWNS.test(testText)) for (const root of roots) add(root);
+  // Every test runs with the fixture project as its agent project (AGENT_PROJECT_DIR), loaded by a
+  // computed import the graph cannot follow: its code, and the framework it imports, count for all.
+  for (const path of tracked) if (path.startsWith(FIXTURE_PROJECT) && /\.(ts|tsx|js|mjs)$/.test(path)) add(path);
   while (queue.length) {
     const file = queue.pop();
     const text = file === testFile ? testText : read(file);
