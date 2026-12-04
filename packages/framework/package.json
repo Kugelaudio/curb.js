@@ -137,7 +137,7 @@
     "@types/ws": "^8.18.2",
     "@vercel/nft": "1.11.15",
     "@vitejs/plugin-react": "6.3.0",
-    "@xyflow/react": "12.12.1",
+    "@xyflow/react": "13.0.3",
     "ai": "7.0.183",
     "buffer": "^6.0.3",
     "class-variance-authority": "0.7.1",
