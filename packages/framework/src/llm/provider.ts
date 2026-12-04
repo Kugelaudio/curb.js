@@ -4,7 +4,7 @@
  * environment, read through the table in `provider-keys.ts`. Read per turn, so a changed prop
  * applies to the next turn.
  *
- *   kugelaudio.llm({ model?, temperature?, topP?, seed? })
+ *   kugelaudio.llm({ model?, temperature?, topP?, seed?, reasoningEffort?, maxOutputTokens? })
  *                                     KUGELAUDIO_API_KEY, on KugelAudio's AI gateway:
  *                                     KUGELAUDIO_API_BASE (else the EU API) + /v1/ai
  *   anthropic(model)                  ANTHROPIC_API_KEY (resolved in ai-sdk.ts)
@@ -15,10 +15,13 @@
  */
 
 import { kugelaudioGatewayUrl, LLM_KEYS } from "../provider-keys.js";
-import type { LlmDescriptor, OpenaiCompatibleOptions } from "../providers.js";
+import type { KugelaudioLlmOptions, LlmDescriptor, OpenaiCompatibleOptions } from "../providers.js";
+
+/** What a `kugelaudio.llm()` request carries besides the model: sampling, reasoning and the cap. */
+type KugelaudioRequestOptions = Pick<KugelaudioLlmOptions, "temperature" | "topP" | "seed" | "reasoningEffort" | "maxOutputTokens">;
 
 export type LlmProviderConfig =
-  | { kind: "kugelaudio"; model: string; baseUrl: string; apiKey: string; temperature?: number; topP?: number; seed?: number }
+  | ({ kind: "kugelaudio"; model: string; baseUrl: string; apiKey: string } & KugelaudioRequestOptions)
   | { kind: "anthropic"; model: string }
   | { kind: "openai"; model: string; apiKey: string }
   | ({ kind: "openai-compatible"; model: string; baseUrl: string; apiKey: string | undefined } & Omit<
@@ -43,12 +46,12 @@ export function resolveLlmProvider(
             "in the project .env (see .env.example). A hosted agent gets it from the platform.",
         );
       }
-      const { model, temperature, topP, seed } = descriptor.options;
-      // Only the sampling fields: a descriptor built by hand may carry other properties.
-      const sampling = Object.fromEntries(
-        Object.entries({ temperature, topP, seed }).filter(([, value]) => value !== undefined),
-      ) as { temperature?: number; topP?: number; seed?: number };
-      return { ...sampling, kind: "kugelaudio", model, baseUrl: kugelaudioGatewayUrl(env), apiKey };
+      const { model, temperature, topP, seed, reasoningEffort, maxOutputTokens } = descriptor.options;
+      // Only the request fields: a descriptor built by hand may carry other properties.
+      const request = Object.fromEntries(
+        Object.entries({ temperature, topP, seed, reasoningEffort, maxOutputTokens }).filter(([, value]) => value !== undefined),
+      ) as KugelaudioRequestOptions;
+      return { ...request, kind: "kugelaudio", model, baseUrl: kugelaudioGatewayUrl(env), apiKey };
     }
     case "anthropic":
       return { kind: "anthropic", model: descriptor.options.model };
