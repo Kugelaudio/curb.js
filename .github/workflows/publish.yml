@@ -34,6 +34,13 @@ name: publish
 #                   package npm holds are skipped. A publish that can never succeed leaves a tag
 #                   naming a version npm lacks. It stays, because tags are immutable, so that number
 #                   is skipped and the next release notes start after it.
+#   npm holds a     npm takes a version and serves it minutes later; `npm publish` has succeeded
+#   version back    long before. It can also hold one as a staged version, which a maintainer
+#                   approves with 2FA on npmjs.com (the package's Staged Packages). The job waits
+#                   15 minutes per package and sends the scaffolders only once npm serves the
+#                   curb.js they pin, so `npm create` never names a version nobody can install.
+#                   When the wait runs out: approve it or wait, then "Re-run failed jobs". A rerun
+#                   before npm serves it is refused as "previously staged version" and waits again.
 #   release fails   "Re-run failed jobs" finishes it.
 #
 # create-kugelaudio is built and verified in every run, but the repository variable
@@ -200,7 +207,7 @@ jobs:
     environment:
       name: npm
       deployment: false
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
       id-token: write
@@ -229,33 +236,43 @@ jobs:
           done
       - name: Publish what npm lacks
         run: |
-          # curb.js first: the others pin it.
-          for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            tag="$DIST_TAG"
-            [[ "$name" != create-kugelaudio ]] || tag="$KUGELAUDIO_TAG"
+          # npm takes a version first and serves it minutes later, and it can hold one back as a
+          # staged version until a maintainer approves it. So a package is sent only once npm
+          # serves what it pins: curb.js first, and the scaffolders after npm serves it. A
+          # scaffolder that is public before its curb.js sets up projects that cannot install.
+          tag_of() { if [[ "$1" == create-kugelaudio ]]; then echo "$KUGELAUDIO_TAG"; else echo "$DIST_TAG"; fi; }
+          send() {
+            local name=$1 tag
+            tag=$(tag_of "$name")
             if [[ -z "$tag" ]]; then
               echo "$name is not published: CREATE_KUGELAUDIO is not set"
             elif npm view "$name@$VERSION" version >/dev/null 2>&1; then
               echo "$name@$VERSION is already on npm"
+            elif npm publish --access public --tag "$tag" "./out/$name-$VERSION.tgz" 2> publish.err; then
+              cat publish.err >&2
             else
-              npm publish --access public --tag "$tag" "./out/$name-$VERSION.tgz"
+              cat publish.err >&2
+              # A rerun finds what an earlier attempt sent and npm has not released yet.
+              grep -q "previously staged version" publish.err || exit 1
+              echo "npm already holds $name@$VERSION and has not released it yet"
             fi
-          done
-      - name: Read the publication back
-        run: |
-          for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            [[ "$name" != create-kugelaudio || -n "$KUGELAUDIO_TAG" ]] || continue
-            spec="$name@$VERSION"
-            tarball="out/$name-$VERSION.tgz"
-            expected="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-            for attempt in $(seq 1 60); do
-              found=$(npm view "$spec" dist.integrity 2>/dev/null) || found=""
-              [[ "$found" == "$expected" ]] && break
+          }
+          served() {
+            local name=$1 expected found attempt
+            [[ -n "$(tag_of "$name")" ]] || return 0
+            expected="sha512-$(openssl dgst -sha512 -binary "out/$name-$VERSION.tgz" | openssl base64 -A)"
+            for attempt in $(seq 1 90); do
+              found=$(npm view "$name@$VERSION" dist.integrity 2>/dev/null) || found=""
+              if [[ "$found" == "$expected" ]]; then echo "$name@$VERSION is on npm"; return 0; fi
               sleep 10
             done
-            [[ "$found" == "$expected" ]] || { echo "npm serves ${found:-nothing} for $spec, expected $expected" >&2; exit 1; }
-            echo "$spec is on npm"
-          done
+            echo "::error::npm took $name@$VERSION and serves ${found:-nothing} for it, expected $expected. It is still processing it, or it holds it as a staged version: then a maintainer approves it with 2FA on npmjs.com, under the package's Staged Packages. Once npm serves it, Re-run failed jobs finishes the release." >&2
+            return 1
+          }
+          send curb.js
+          served curb.js || { echo "Nothing that pins curb.js@$VERSION was published." >&2; exit 1; }
+          for name in create-curb.js create-curb create-kugelaudio; do send "$name"; done
+          for name in create-curb.js create-curb create-kugelaudio; do served "$name"; done
 
   installed:
     name: installed (Node ${{ matrix.node }})

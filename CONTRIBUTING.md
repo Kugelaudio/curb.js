@@ -127,6 +127,11 @@ failed:
   tag and every package npm already holds. If the publish can never succeed, the tag stays, because
   `v*` tags cannot be deleted: that version is skipped, and the notes of the next stable release
   start after it.
+  npm serves a version minutes after it took it, and can hold one back as a staged version until a
+  maintainer approves it with 2FA on npmjs.com, under the package's Staged Packages. The job sends
+  the scaffolders only once npm serves the `curb.js` they pin, and waits 15 minutes per package.
+  When that wait runs out, approve the version or wait until npm serves it, then re-run: a rerun
+  before that is refused as "previously staged version" and waits again.
 - **`release`:** use **Re-run failed jobs**.
 - **`installed`:** the version is out and cannot be taken back, so the fix is a new release.
 

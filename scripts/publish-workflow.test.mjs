@@ -79,11 +79,14 @@ echo "$GET_REF"
   return { ...result, posted };
 }
 
-/** Runs one step of the publish job in a folder holding the four tarballs, with a stand-in for npm
- * that knows no version, except that `npm view` serves the right integrity for every name in
- * `served`, and with a `sleep` that returns at once and is counted. Returns the npm commands it
- * ran, how often it slept, and the step's result. */
-function runPublishStep(t, step, { distTag, kugelaudioTag, served = [] }) {
+/** Runs the publish job's publishing step in a folder holding the four tarballs, with a stand-in
+ * for npm and a `sleep` that returns at once and is counted. npm serves every name in `served`
+ * from the start. A publish makes npm serve the name at once, except a name in `held`, which npm
+ * takes and never serves, and a name in `staged`, which npm refuses as a version it already holds;
+ * `refused` is refused for another reason. Returns the npm commands in the order they ran, how
+ * often it slept, and the step's result. */
+function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], staged = [], refused = [] }) {
+  const step = "Publish what npm lacks";
   const start = job("publish").indexOf(`- name: ${step}\n`);
   assert.notEqual(start, -1, `the publish job has no step named ${step}`);
   const script = /run: \|\n((?: {10}.*\n)+)/.exec(job("publish").slice(start))?.[1].replace(/^ {10}/gm, "");
@@ -91,12 +94,15 @@ function runPublishStep(t, step, { distTag, kugelaudioTag, served = [] }) {
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const cwd = join(bin, "work");
   mkdirSync(join(cwd, "out"), { recursive: true });
-  mkdirSync(join(bin, "integrity"));
+  for (const state of ["integrity", "known", "held", "staged", "refused"]) mkdirSync(join(bin, state));
   for (const name of ["curb.js", "create-curb.js", "create-curb", "create-kugelaudio"]) {
     const tarball = Buffer.from(`${name} 9.9.9 tarball`);
     writeFileSync(join(cwd, "out", `${name}-9.9.9.tgz`), tarball);
-    const integrity = `sha512-${createHash("sha512").update(tarball).digest("base64")}`;
-    if (served.includes(name)) writeFileSync(join(bin, "integrity", name), integrity);
+    writeFileSync(join(bin, "known", name), `sha512-${createHash("sha512").update(tarball).digest("base64")}`);
+    if (served.includes(name)) writeFileSync(join(bin, "integrity", name), readFileSync(join(bin, "known", name)));
+    for (const [state, names] of Object.entries({ held, staged, refused })) {
+      if (names.includes(name)) writeFileSync(join(bin, state, name), "");
+    }
   }
   const calls = join(bin, "calls");
   const sleeps = join(bin, "sleeps");
@@ -104,9 +110,27 @@ function runPublishStep(t, step, { distTag, kugelaudioTag, served = [] }) {
     join(bin, "npm"),
     `#!/usr/bin/env bash
 echo "$*" >> "${calls}"
-[[ "$1" == view ]] || exit 0
-served="${join(bin, "integrity")}/\${2%@*}"
-[[ -f "$served" ]] && cat "$served"
+if [[ "$1" == view ]]; then
+  name="\${2%@*}"
+  [[ -f "${bin}/integrity/$name" ]] || exit 1
+  if [[ "$3" == dist.integrity ]]; then cat "${bin}/integrity/$name"; else echo 9.9.9; fi
+  exit 0
+fi
+[[ "$1" == publish ]] || exit 0
+name="\${@: -1}"; name="\${name#./out/}"; name="\${name%-9.9.9.tgz}"
+echo "npm notice Publishing to https://registry.npmjs.org/" >&2
+if [[ -f "${bin}/staged/$name" ]]; then
+  echo "npm error code E409" >&2
+  echo "npm error 409 Conflict - PUT https://registry.npmjs.org/$name - Cannot publish over previously staged version \\"9.9.9\\"." >&2
+  exit 1
+fi
+if [[ -f "${bin}/refused/$name" ]]; then
+  echo "npm error code E403" >&2
+  echo "npm error 403 Forbidden - PUT https://registry.npmjs.org/$name" >&2
+  exit 1
+fi
+echo "+ $name@9.9.9"
+[[ -f "${bin}/held/$name" ]] || cp "${bin}/known/$name" "${bin}/integrity/$name"
 `,
     { mode: 0o755 },
   );
@@ -125,9 +149,11 @@ served="${join(bin, "integrity")}/\${2%@*}"
   const slept = existsSync(sleeps) ? readFileSync(sleeps, "utf8").split("\n").filter(Boolean).length : 0;
   return {
     ...result,
+    ran,
     slept,
     published: ran.filter((line) => line.startsWith("publish ")),
-    viewed: ran.filter((line) => line.startsWith("view ")).map((line) => line.split(" ")[1]),
+    /** The specs whose integrity the step asked npm for, in order. */
+    viewed: ran.filter((line) => line.startsWith("view ") && line.endsWith(" dist.integrity")).map((line) => line.split(" ")[1]),
   };
 }
 
@@ -225,20 +251,20 @@ test("the package suite runs publish.yml's tarball commands", () => {
 });
 
 test("a release without the variable publishes three names and is not held up", (t) => {
-  const { status, stderr, published } = runPublishStep(t, "Publish what npm lacks", { distTag: "latest", kugelaudioTag: "" });
+  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "" });
   assert.equal(status, 0, stderr);
   assert.deepEqual(published, [
     'publish --access public --tag latest ./out/curb.js-9.9.9.tgz',
     'publish --access public --tag latest ./out/create-curb.js-9.9.9.tgz',
     'publish --access public --tag latest ./out/create-curb-9.9.9.tgz',
   ]);
+  for (const name of ["curb.js", "create-curb.js", "create-curb"]) assert.match(stdout, new RegExp(`^${name}@9\\.9\\.9 is on npm$`, "m"));
+  assert.doesNotMatch(stdout, /create-kugelaudio@/);
+  assert.equal(slept, 0);
 });
 
 test("a stable release with create-kugelaudio held leaves its latest alone", (t) => {
-  const { status, stderr, published } = runPublishStep(t, "Publish what npm lacks", {
-    distTag: "latest",
-    kugelaudioTag: "preview",
-  });
+  const { status, stderr, published } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "preview" });
   assert.equal(status, 0, stderr);
   assert.equal(published.at(-1), "publish --access public --tag preview ./out/create-kugelaudio-9.9.9.tgz");
   assert.equal(published.length, 4);
@@ -246,45 +272,70 @@ test("a stable release with create-kugelaudio held leaves its latest alone", (t)
 });
 
 test("create-kugelaudio goes to latest only when plan says so, and always last", (t) => {
-  const { published } = runPublishStep(t, "Publish what npm lacks", { distTag: "latest", kugelaudioTag: "latest" });
+  const { published, viewed } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "latest" });
   assert.equal(published.at(-1), "publish --access public --tag latest ./out/create-kugelaudio-9.9.9.tgz");
-});
-
-const published3 = ["curb.js", "create-curb.js", "create-curb"];
-
-test("the read-back does not wait for a name that was not published", (t) => {
-  const { status, stderr, stdout, viewed, slept } = runPublishStep(t, "Read the publication back", {
-    distTag: "latest",
-    kugelaudioTag: "",
-    served: published3,
-  });
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(viewed, published3.map((name) => `${name}@9.9.9`));
-  for (const name of published3) assert.match(stdout, new RegExp(`^${name}@9\\.9\\.9 is on npm$`, "m"));
-  assert.doesNotMatch(stdout, /create-kugelaudio/);
-  assert.equal(slept, 0);
-});
-
-test("the read-back waits for create-kugelaudio when plan publishes it", (t) => {
-  const { status, stderr, viewed } = runPublishStep(t, "Read the publication back", {
-    distTag: "latest",
-    kugelaudioTag: "preview",
-    served: [...published3, "create-kugelaudio"],
-  });
-  assert.equal(status, 0, stderr);
+  // And it is read back like the others.
   assert.equal(viewed.at(-1), "create-kugelaudio@9.9.9");
 });
 
-test("the read-back keeps asking for ten minutes, then fails on a publication npm does not serve", (t) => {
-  const { status, stderr, viewed, slept } = runPublishStep(t, "Read the publication back", {
+// npm printed "+ curb.js@1.34.0" and served the version 55 minutes later, while the scaffolders that
+// pin it were public within five: `npm create curb.js@latest` set up projects that could not install.
+test("no scaffolder is sent before npm serves the curb.js it pins", (t) => {
+  const { status, stderr, ran } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "" });
+  assert.equal(status, 0, stderr);
+  const served = ran.indexOf("view curb.js@9.9.9 dist.integrity");
+  const scaffolder = ran.findIndex((line) => line.startsWith("publish ") && line.includes("create-curb"));
+  assert.ok(served !== -1 && served < scaffolder, ran.join("\n"));
+});
+
+test("a curb.js npm took and does not serve stops the release before any scaffolder, and says what to do", (t) => {
+  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["curb.js"] });
+  assert.notEqual(status, 0);
+  assert.deepEqual(published, ['publish --access public --tag latest ./out/curb.js-9.9.9.tgz']);
+  assert.match(stderr, /npm took curb\.js@9\.9\.9 and serves nothing for it, expected sha512-/);
+  assert.match(stderr, /staged version/);
+  assert.match(stderr, /Staged Packages/);
+  assert.match(stderr, /Re-run failed jobs/);
+  assert.match(stderr, /Nothing that pins curb\.js@9\.9\.9 was published\./);
+  assert.ok(slept * 10 >= 600, `the wait gave up after ${slept} waits`);
+});
+
+test("a rerun while npm still holds the version waits for it instead of failing on the refusal", (t) => {
+  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", staged: ["curb.js"] });
+  assert.notEqual(status, 0);
+  // npm's own refusal is shown, and it is read as "already sent", not as a failed publish.
+  assert.match(stderr, /Cannot publish over previously staged version/);
+  assert.match(stdout, /npm already holds curb\.js@9\.9\.9 and has not released it yet/);
+  assert.ok(slept > 0);
+  assert.match(stderr, /Staged Packages/);
+  assert.deepEqual(published, ['publish --access public --tag latest ./out/curb.js-9.9.9.tgz']);
+});
+
+test("a rerun after npm released the version skips it and finishes the release", (t) => {
+  const { status, stderr, stdout, published } = runPublishStep(t, {
     distTag: "latest",
     kugelaudioTag: "",
-    served: ["curb.js"],
+    served: ["curb.js", "create-curb.js"],
   });
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /^curb\.js@9\.9\.9 is already on npm$/m);
+  assert.deepEqual(published, ['publish --access public --tag latest ./out/create-curb-9.9.9.tgz']);
+  for (const name of ["curb.js", "create-curb.js", "create-curb"]) assert.match(stdout, new RegExp(`^${name}@9\\.9\\.9 is on npm$`, "m"));
+});
+
+test("a publish npm refuses for another reason stops at once", (t) => {
+  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", refused: ["curb.js"] });
   assert.notEqual(status, 0);
-  assert.match(stderr, /npm serves nothing for create-curb\.js@9\.9\.9, expected sha512-/);
-  assert.equal(viewed.filter((spec) => spec === "create-curb.js@9.9.9").length, slept);
-  assert.ok(slept * 10 >= 600, `the read-back gave up after ${slept} waits`);
+  assert.match(stderr, /E403/);
+  assert.equal(published.length, 1);
+  assert.equal(slept, 0);
+});
+
+test("a scaffolder npm does not serve fails the release, after the wait", (t) => {
+  const { status, stderr, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["create-curb.js"] });
+  assert.notEqual(status, 0);
+  assert.match(stderr, /npm took create-curb\.js@9\.9\.9 and serves nothing for it/);
+  assert.ok(slept * 10 >= 600, `the wait gave up after ${slept} waits`);
 });
 
 test("the tag create-kugelaudio gets comes from plan, for every job that needs it", () => {
