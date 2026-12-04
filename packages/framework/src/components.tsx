@@ -459,4 +459,4 @@ function isFieldElement(value: unknown): value is ReactElement<FieldProps> {
   return isValidElement<FieldProps>(value) && value.type === Field;
 }
 
-// Probe: measure the checks of a change to this file (not for merging).
+// Probe: measure the checks of a change to this file, cached type check (not for merging).
