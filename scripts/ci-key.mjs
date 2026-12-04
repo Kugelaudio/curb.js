@@ -208,6 +208,15 @@ export function githubProofs({ token, repository, repositoryId, fetchImpl = fetc
   };
 }
 
+/** One Linux leg's checks as step outputs: `checks` (" a b ", " " for none), `key_<suite>` and
+ * `files_<suite>`. */
+export function linuxLegOutputs(decided, node) {
+  const entry = JSON.parse(matrices(decided).linux).include.find((e) => e.node === node) ?? { checks: " " };
+  return Object.entries(entry)
+    .filter(([name]) => name !== "node")
+    .map(([name, value]) => `${name}=${value}`);
+}
+
 /** The matrix each job of test.yml reads: one entry per runner and Node version that has a check to
  * run, naming its checks (" a b ", padded so `contains` matches whole names) and each one's key. */
 export function matrices(decided) {
@@ -270,6 +279,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (process.env.GITHUB_OUTPUT) {
     const lines = Object.entries(matrices(decided)).map(([name, value]) => `${name}=${value}`);
+    // The Linux leg that decides runs its own checks: its Node version's entry, flat.
+    if (process.env.CI_NODE) lines.push(...linuxLegOutputs(decided, process.env.CI_NODE));
     appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   }
   if (process.env.GITHUB_STEP_SUMMARY) {

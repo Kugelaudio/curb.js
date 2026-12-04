@@ -177,10 +177,13 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      assert.equal((body.match(new RegExp(`contains\\(matrix\\.checks, ' ${suite} '\\)`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
-      assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ matrix\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
+      // The Linux job reads its own decision (steps.decide.outputs), the others their matrix.
+      const from = job === "linux" ? "steps\\.decide\\.outputs" : "matrix";
+      assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
+      assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
+      assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
       // The check runs only on a good setup, and its proof uploads only when its own step succeeded.
-      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains`));
+      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains\\(`));
       assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8}uses: actions/upload-artifact@`));
     }
   }
@@ -251,4 +254,13 @@ test("a pull request runs the unit tests its change reaches, and the CLI smoke t
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/bundler/layers.ts"]).smoke);
   // A unit test whose imports reach a module that runs git is still a unit test.
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
+});
+
+test("the workflow's Linux legs are the Node versions the decision asks for", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const line = /node: \$\{\{ github\.event_name == 'pull_request' && fromJSON\('(\[.*?\])'\) \|\| fromJSON\('(\[.*?\])'\) \}\}/.exec(testYml);
+  assert.ok(line, "the Linux matrix names its Node versions");
+  const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
+  assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
+  assert.deepEqual(JSON.parse(line[2]), nodes("push"));
 });
