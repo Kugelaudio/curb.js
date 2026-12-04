@@ -106,11 +106,17 @@ test("the fixture project every test runs with counts with the framework it impo
   }
 });
 
-test("integration tests are those that start processes, build, or that the graph cannot judge", () => {
-  for (const file of ["src/cli/check.test.ts", "src/bundler/layered-build.test.ts", "src/cli/dev.test.ts", "src/public-api.test.ts"]) {
+test("integration tests are those that start Node or build", () => {
+  for (const file of ["src/cli/check.test.ts", "src/bundler/layered-build.test.ts", "src/cli/dev.test.ts"]) {
     assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), true, file);
   }
   assert.equal(isIntegration(`${P}src/compiler.test.tsx`, { tracked, roots }), false);
+  // Tests the graph cannot fully judge, by words in comments or in the projects they write, are
+  // still unit tests: they run on every pull request.
+  // foundation.test.ts runs git, which is no integration either.
+  for (const file of ["src/agent.node.test.ts", "src/testing/foundation.test.ts", "src/public-api.test.ts"]) {
+    assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), false, file);
+  }
   // Its imports reach a module that runs git, and through the CLI the bundler: still a unit test.
   assert.equal(isIntegration(`${P}src/testing/results.test.ts`, { tracked, roots }), false);
   // The smoke test starts the real CLI, and is fast.
