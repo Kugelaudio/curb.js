@@ -100,7 +100,7 @@ jobs:
         # On a pull request, the test files its change reaches by the import graph; empty: all of them.
         env:
           FRAMEWORK_FILES: ${{ steps.decide.outputs.files_framework }}
-        run: npm test --workspace packages/framework -- $FRAMEWORK_FILES
+        run: npm test --workspace packages/framework -- --no-isolate $FRAMEWORK_FILES
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
