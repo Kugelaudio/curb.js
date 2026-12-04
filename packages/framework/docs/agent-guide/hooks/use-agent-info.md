@@ -52,6 +52,7 @@ export default scenario({
 
 | Version | Changes |
 |---|---|
-| v1.33.0 | Phone calls carry `call.channel`, `caller.phoneNumberWithheld`, `call.agentNumber` and `call.carrierVerified`; `caller.phoneNumber` is set only for a real number; read them typed with [`useCaller`](./use-caller.md) and [`useCall`](./use-call.md) |
+| v1.34.0 | The caller and the call can be read typed, with [`useCaller`](./use-caller.md) and [`useCall`](./use-call.md) |
+| v1.33.0 | Phone calls carry `call.channel`, `caller.phoneNumberWithheld`, `call.agentNumber` and `call.carrierVerified`; `caller.phoneNumber` is set only for a real number |
 | v1.30.0 | `useAgentInfo(meta)` added |
 | v0.1.2 | `useAgentInfo` introduced |

@@ -36,4 +36,4 @@ function CallerNumber() {
 
 | Version | Changes |
 |---|---|
-| v1.33.0 | `useCaller` introduced |
+| v1.34.0 | `useCaller` introduced |
