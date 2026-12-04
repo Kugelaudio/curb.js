@@ -26,9 +26,10 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
+import { PACKAGE, reached, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
-export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs"];
+export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
 
 /** The suite whose inputs a check reads: the type check reads what the framework suite reads. */
 export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
@@ -69,6 +70,9 @@ export function suiteInputs(suite, entries) {
 export function checkKey(check, entries, env = {}) {
   const hash = createHash("sha256");
   hash.update(`check ${check.suite} ${check.runsOn} node ${check.node}\n`);
+  // A pull request's framework check runs only the test files its change reaches: those are part of
+  // what it proves.
+  if (check.files) hash.update(`files ${check.files.join(" ")}\n`);
   hash.update(`image ${env.ImageOS ?? "-"} ${env.ImageVersion ?? "-"}\n`);
   for (const { mode, blob, path } of suiteInputs(check.suite, entries)) hash.update(`${mode} ${blob} ${path}\n`);
   return `${check.suite}-${hash.digest("hex").slice(0, 40)}`;
@@ -143,9 +147,15 @@ export function checksFor({ event }) {
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
-export async function decide({ checks, affected, entries, env, proven }) {
+export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null }) {
   const decided = [];
-  for (const check of checks) {
+  for (const original of checks) {
+    // On a pull request the framework check runs the test files the change reaches (null: all).
+    const check = original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles } : original;
+    if (check.files && !check.files.length) {
+      decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no framework test file reaches the change" });
+      continue;
+    }
     const key = checkKey(check, entries, env);
     if (!affected.includes(inputSuite(check.suite))) {
       decided.push({ ...check, key, run: false, why: "not affected" });
@@ -198,6 +208,7 @@ export function matrices(decided) {
       const entry = groups.get(check.node) ?? { node: check.node, checks: " " };
       entry.checks += `${check.suite} `;
       entry[`key_${check.suite}`] = check.key;
+      if (check.files) entry[`files_${check.suite}`] = check.files.join(" ");
       groups.set(check.node, entry);
     }
     const include = [...groups.values()];
@@ -210,12 +221,20 @@ export function matrices(decided) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const event = process.env.GITHUB_EVENT_NAME ?? "push";
   // A pull request's checkout is its merge commit, so the first parent is the base it merges into.
-  const affected =
+  const changed =
     event === "pull_request"
-      ? pullRequestSuites(
-          execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean),
-        )
-      : SUITES;
+      ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
+      : null;
+  const affected = changed ? pullRequestSuites(changed) : SUITES;
+  // A pull request runs the framework test files its change reaches by the import graph
+  // (scripts/ci-graph.mjs); main and the release run them all.
+  let frameworkFiles = null;
+  if (changed && affected.includes("framework")) {
+    const tracked = trackedFiles();
+    const picked = reached(changed, { tracked, roots: spawnRoots() });
+    if (picked.length < testFiles(tracked).length) frameworkFiles = picked.map((path) => path.slice(PACKAGE.length));
+    console.log(`framework: ${frameworkFiles ? `${picked.length} of ${testFiles(tracked).length} test files reach the change` : "every test file reaches the change"}`);
+  }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
   const proven = trusted
     ? githubProofs({
@@ -230,6 +249,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     entries: gitEntries(),
     env: process.env,
     proven,
+    frameworkFiles,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

@@ -225,3 +225,17 @@ test("a proof counts only from a run of this repository, unexpired, under the ex
   assert.equal(await proofs(api([], false))("k"), null, "an API error runs the check");
   assert.equal(await proofs(async () => { throw new Error("ECONNRESET"); })("k"), null, "a failed request runs the check");
 });
+
+test("a pull request's framework check runs the test files its change reaches, and its key names them", async () => {
+  const some = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: ["src/a.test.ts"] });
+  const all = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null });
+  const framework = (decided) => decided.find((c) => c.suite === "framework");
+  assert.deepEqual(framework(some).files, ["src/a.test.ts"]);
+  assert.notEqual(framework(some).key, framework(all).key);
+  assert.equal(JSON.parse(matrices(some).linux).include[0].files_framework, "src/a.test.ts");
+  assert.equal(JSON.parse(matrices(all).linux).include[0].files_framework, undefined, "no list: every file");
+  const none = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: [] });
+  assert.equal(framework(none).run, false);
+  assert.equal(framework(none).why, "no framework test file reaches the change");
+  assert.equal(none.find((c) => c.suite === "types").run, true, "the type check still runs");
+});
