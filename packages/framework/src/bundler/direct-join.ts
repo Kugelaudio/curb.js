@@ -118,9 +118,10 @@ export type DirectJoinConfig = {
   /**
    * The phone call's parties, the start request's `call`. The agent reads them as
    * `caller.phoneNumber`, `caller.phoneNumberWithheld`, `call.agentNumber` and
-   * `call.carrierVerified` (`phoneCallInfo`), set before the session starts, and the caller's
-   * number then comes from them alone, never from the room. Absent: the caller's info comes from
-   * the room's phone line participant, as on every other route.
+   * `call.carrierVerified` (`phoneCallInfo`), set before the session starts. This route's ONLY
+   * source for the caller's number: the room's SIP attributes are never read for it. Absent: the
+   * call has no caller number, and a SIP caller still counts as a phone call. Only the LiveKit
+   * worker reads the number from the phone line (`numberFromPhoneLine`).
    */
   call?: PhoneCallParties;
   /**

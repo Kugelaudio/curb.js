@@ -136,11 +136,13 @@ const PhoneCall = z.discriminatedUnion("fromWithheld", [
  * it could not be determined. A real caller number: `fromE164` set and
  * `fromWithheld: false`. A withheld number: `fromE164` omitted and `fromWithheld: true`. A number
  * that could not be determined: `fromE164` omitted and `fromWithheld: false`. `carrierVerified`
- * says whether the carrier verified `fromE164`, when the host knows. TRUSTED: when it is present
- * the agent's caller number comes from it alone, never from the room (a host may keep the number
- * out of the room). The agent reads `caller.phoneNumber`, `caller.phoneNumberWithheld`,
- * `call.agentNumber` and `call.carrierVerified` (`../phone-call.ts`). Absent: the runner reads the
- * phone line's participant, as before.
+ * says whether the carrier verified `fromE164`, when the host knows. TRUSTED, and the runner's
+ * ONLY source for the caller's number: the room's SIP attributes are never read for it (a host may
+ * keep the number out of the room). The agent reads `caller.phoneNumber`,
+ * `caller.phoneNumberWithheld`, `call.agentNumber` and `call.carrierVerified` (`../phone-call.ts`).
+ * Absent: the agent gets no caller number, and a SIP caller still counts as a phone call
+ * (`call.channel: "phone"`). Only the LiveKit worker, which no host sends `call`, reads the number
+ * from the phone line.
  */
 export const StartCallRequest = z.object({
   sessionId: nonEmpty,

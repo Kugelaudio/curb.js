@@ -62,8 +62,8 @@ function opening(firstTurn: "agent" | "user" | undefined, participants: CallPart
   return { call, events, replies, reply, participants };
 }
 
-/** A call whose conversation is a real session, for `firstTurn: { say }`. */
-/** A call on the worker route, whose phone line is the caller number's source. */
+/** A call whose conversation is a real session, for `firstTurn: { say }`, on the worker route,
+ * whose phone line is the caller number's source. */
 function sayingCall(firstTurn: AgentFirstTurn, participants: CallParticipant[]) {
   const llm = vi.fn<AgentLlmClient>(async () => ({ text: "Gern.", toolCalls: [] }));
   const session = new AgentSession(createInsuranceDemoRuntime(), llm, { opening: openingLineOf(firstTurn) });
