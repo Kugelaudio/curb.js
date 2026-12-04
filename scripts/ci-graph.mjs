@@ -115,7 +115,27 @@ const packageAssets = (tracked) => tracked.filter((path) => path.startsWith(PACK
 
 /** `{ files: Set<path>, broad: boolean, why?: string }` for one test file: every repository file it
  * can read. `broad` means the graph cannot tell, and the test reads everything. */
-export function closure(testFile, { read = (path) => readFileSync(join(ROOT, path), "utf8"), exists, tracked = trackedFiles(), roots = spawnRoots(read) } = {}) {
+/** Each file read once per process: the graph reads the same modules for every test. */
+const texts = new Map();
+const readCached = (path) => {
+  if (!texts.has(path)) texts.set(path, readFileSync(join(ROOT, path), "utf8"));
+  return texts.get(path);
+};
+/** Each test's closure once per list of tracked files (the same list for one decision). */
+const closures = new WeakMap();
+
+export function closure(testFile, options = {}) {
+  const cacheable = !options.read && !options.exists && options.tracked;
+  if (cacheable) {
+    const known = closures.get(options.tracked) ?? new Map();
+    closures.set(options.tracked, known);
+    if (!known.has(testFile)) known.set(testFile, closureOf(testFile, options));
+    return known.get(testFile);
+  }
+  return closureOf(testFile, options);
+}
+
+function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles(), roots = spawnRoots(read) } = {}) {
   const seen = new Set([testFile]);
   const queue = [testFile];
   // follow: the file runs (an import or a root), so what it imports is read too; a file the test only
