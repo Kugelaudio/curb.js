@@ -177,10 +177,13 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      assert.equal((body.match(new RegExp(`contains\\(matrix\\.checks, ' ${suite} '\\)`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
-      assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ matrix\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
+      // The Linux job reads its own decision (steps.decide.outputs), the others their matrix.
+      const from = job === "linux" ? "steps\\.decide\\.outputs" : "matrix";
+      assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
+      assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
+      assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
       // The check runs only on a good setup, and its proof uploads only when its own step succeeded.
-      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains`));
+      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains\\(`));
       assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8}uses: actions/upload-artifact@`));
     }
   }

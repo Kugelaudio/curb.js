@@ -9,7 +9,7 @@ name: test
 # does not ask for the suites built on it (examples, compat, smoke, browser, package); main asks for
 # all of them. Of those, a check runs only when no green result exists for the hash of its inputs. A
 # check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, and the
-# affected suites job's summary links it. check:independence always runs, on everything.
+# Linux job's decide step summary links it. check:independence always runs, on everything.
 # gate is the required check: it always reports, so a pull request that skips test can merge.
 # publish.yml's verify job runs every suite before a release, reusing nothing.
 #
@@ -41,62 +41,52 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  affected:
-    name: affected suites
+  # Every Linux check in one job per Node version, so it installs once.
+  test:
+    name: test (Linux, Node ${{ matrix.node }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 40
     permissions:
       contents: read
       # Reads the proofs, the artifacts of earlier runs.
       actions: read
+    # What the macOS and website jobs run; every leg writes the same lists.
     outputs:
-      linux: ${{ steps.decide.outputs.linux }}
-      linux-runs: ${{ steps.decide.outputs.linux-runs }}
       macos: ${{ steps.decide.outputs.macos }}
       macos-runs: ${{ steps.decide.outputs.macos-runs }}
       website: ${{ steps.decide.outputs.website }}
       website-runs: ${{ steps.decide.outputs.website-runs }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      # setup-node pins the engines floor; the image's own Node is newer.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22.12'
-      - id: decide
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-        run: node scripts/ci-key.mjs
-      - run: npm run check:independence
-
-  # Every Linux check in one job per Node version, so it installs once.
-  test:
-    name: test (Linux, Node ${{ matrix.node }})
-    needs: affected
-    if: needs.affected.outputs.linux-runs == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
     strategy:
       fail-fast: false
       # A pull request runs the engines floor, which '22' would skip by resolving to the newest
-      # 22.x. main runs both majors the README promises. scripts/ci-key.mjs writes the list.
-      matrix: ${{ fromJSON(needs.affected.outputs.linux) }}
+      # 22.x. main runs both majors the README promises.
+      matrix:
+        node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its base, which a pull request's change is measured against.
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # Which checks this leg runs (scripts/ci-key.mjs), in this job rather than one of its own.
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_NODE: ${{ matrix.node }}
+        run: node scripts/ci-key.mjs
+      - if: ${{ matrix.node == '22.12' }}
+        run: npm run check:independence
       # A damaged cache fails npm ci instead of being refetched, so it goes and the install runs again.
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - if: ${{ steps.decide.outputs.checks != ' ' }}
+        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
       # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
@@ -105,76 +95,76 @@ jobs:
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: framework
         name: npm test --workspace packages/framework
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
         # On a pull request, the test files its change reaches by the import graph; empty: all of them.
         env:
-          FRAMEWORK_FILES: ${{ matrix.files_framework }}
+          FRAMEWORK_FILES: ${{ steps.decide.outputs.files_framework }}
         run: npm test --workspace packages/framework -- $FRAMEWORK_FILES
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_framework }}
+          name: pass-${{ steps.decide.outputs.key_framework }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       - id: scaffolders
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scaffolders ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
       - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_scaffolders }}
+          name: pass-${{ steps.decide.outputs.key_scaffolders }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       # A test that hangs fails with its name after two minutes instead of using up the job.
       - id: scripts
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scripts ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
         run: node --test --test-timeout=120000 "scripts/*.test.mjs"
       - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_scripts }}
+          name: pass-${{ steps.decide.outputs.key_scripts }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       - id: examples
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' examples ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
         run: npm run check:examples
       - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_examples }}
+          name: pass-${{ steps.decide.outputs.key_examples }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       - id: compat
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' compat ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
         run: npm run check:compat
       - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_compat }}
+          name: pass-${{ steps.decide.outputs.key_compat }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       - id: smoke
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' smoke ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
         run: npm run smoke:self-host
       - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_smoke }}
+          name: pass-${{ steps.decide.outputs.key_smoke }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       - id: browser
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' browser ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
         run: npm run check:browser
       - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_browser }}
+          name: pass-${{ steps.decide.outputs.key_browser }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
@@ -183,7 +173,7 @@ jobs:
       # a preview so that the channel's own paths run.
       - id: package
         name: Pack, install and dry-run the tarballs
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' package ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
         env:
           VERSION: 0.0.0-preview.0
         run: |
@@ -197,19 +187,30 @@ jobs:
       - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_package }}
+          name: pass-${{ steps.decide.outputs.key_package }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
       # Last: tsc writes packages/framework/dist/, which no check before it should see.
+      # The type check is incremental: its build info and output come back from the last run with
+      # the same lockfile, tsconfig and Node (main writes them, a pull request reads them), and tsc
+      # checks again only what changed since.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        continue-on-error: true
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/curb-tsc
+          key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
       - id: types
         name: npm run build
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' types ') }}
-        run: npm run build --workspace packages/framework
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
       - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pass-${{ matrix.key_types }}
+          name: pass-${{ steps.decide.outputs.key_types }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
@@ -217,12 +218,12 @@ jobs:
   # macOS runs on main only (the release runs it too): the framework and scaffolder unit tests.
   test-macos:
     name: test (macOS, Node 22.12)
-    needs: affected
-    if: needs.affected.outputs.macos-runs == 'true'
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.macos-runs == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 40
     strategy:
-      matrix: ${{ fromJSON(needs.affected.outputs.macos) }}
+      matrix: ${{ fromJSON(needs.test.outputs.macos) }}
     defaults:
       run:
         shell: bash
@@ -268,12 +269,12 @@ jobs:
   # The site has its own lockfile and a higher Node floor, so it is not a row of test.
   website:
     name: website (Node ${{ matrix.node }})
-    needs: affected
-    if: needs.affected.outputs.website-runs == 'true'
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.website-runs == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
-      matrix: ${{ fromJSON(needs.affected.outputs.website) }}
+      matrix: ${{ fromJSON(needs.test.outputs.website) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -306,7 +307,7 @@ jobs:
           overwrite: true
 
   gate:
-    needs: [affected, test, test-macos, website]
+    needs: [test, test-macos, website]
     if: always()
     permissions:
       contents: read
@@ -316,14 +317,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          AFFECTED: ${{ needs.affected.result }}
           TEST: ${{ needs.test.result }}
           MACOS: ${{ needs.test-macos.result }}
           WEBSITE: ${{ needs.website.result }}
         run: |
-          echo "affected: $AFFECTED, test: $TEST, macos: $MACOS, website: $WEBSITE"
-          [ "$AFFECTED" = success ]
-          for result in "$TEST" "$MACOS" "$WEBSITE"; do
+          echo "test: $TEST, macos: $MACOS, website: $WEBSITE"
+          # The Linux job always runs: it decides, and runs the Linux checks.
+          [ "$TEST" = success ]
+          for result in "$MACOS" "$WEBSITE"; do
             [ "$result" = success ] || [ "$result" = skipped ]
           done
       # Main runs the integration tests a pull request leaves out, so a failure here belongs to the

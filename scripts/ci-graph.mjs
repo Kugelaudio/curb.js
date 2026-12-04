@@ -212,12 +212,20 @@ const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\
 /** ...with a call that starts it, not only a mention. */
 const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
 
+/** Tests that run on main and in the release only, by decision, for what they run. */
+export const MAIN_ONLY = {
+  [`${PACKAGE}src/server/voice/s2s/s2s-call.test.tsx`]: "the real voice host over sockets and timers (about 45 s); back-office, call-record, instructions and unavailable-line test its logic on pull requests",
+  [`${PACKAGE}src/cli/test-host.test.ts`]: "curb test on the project's real host",
+  [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
+};
+
 /** An integration test: one that starts Node (the CLI, a fork, a worker) or builds (its own imports reach the bundler).
  * These run on main and in the release; a pull request runs the others. */
 export function isIntegration(testFile, options = {}) {
   const read = options.read ?? readCached;
   // By what the test does, never because the graph cannot judge it (that only makes it run on
   // every pull request): it starts Node itself, or its own imports reach the bundler.
+  if (testFile in MAIN_ONLY) return true;
   const text = read(testFile);
   if (STARTS_NODE.test(text) && STARTS_PROCESS.test(text)) return true;
   return importsOnly(testFile, read).has(BUNDLER);
