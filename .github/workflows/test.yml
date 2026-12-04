@@ -1,6 +1,6 @@
 name: test
 
-# Linux runs every suite, in one job per Node version, so it installs once. macOS runs the
+# Linux runs every suite, in a few jobs side by side per Node version. macOS runs the
 # framework and scaffolder unit tests on the engines floor, on main only. Windows is supported
 # through WSL, which is Linux, so it has no job of its own.
 #
@@ -42,9 +42,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every Linux check in one job per Node version, so it installs once.
+  # The Linux checks, in groups of about the same length that run side by side.
   test:
-    name: test (Linux, Node ${{ matrix.node }})
+    name: test (Linux, Node ${{ matrix.node }}, ${{ matrix.suites }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -61,6 +61,8 @@ jobs:
       # 22.x. main runs both majors the README promises.
       matrix:
         node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
+        # Each Linux suite is in exactly one group. types comes last in its job (see its step).
+        suites: [framework types, examples scaffolders, package smoke browser, scripts compat]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -79,8 +81,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
           CI_NODE: ${{ matrix.node }}
+          CI_SUITES: ${{ matrix.suites }}
         run: node scripts/ci-key.mjs
-      - if: ${{ matrix.node == '22.12' }}
+      - if: ${{ matrix.node == '22.12' && startsWith(matrix.suites, 'framework ') }}
         run: npm run check:independence
       # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
       # the OS and the install's environment are the same as in main's last install; npm ci runs only
