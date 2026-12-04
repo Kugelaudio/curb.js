@@ -19,6 +19,8 @@ import { diagnoseScenarios, writtenToolNames, type CheckedScenario } from "../sc
 import type { Env } from "../provider-keys.js";
 import type { StoredProjectKey } from "./cloud/credentials.js";
 import { checkConfiguration, formatConfiguration, projectEnvironment, type Configuration } from "./check-env.js";
+import { Worker } from "node:worker_threads";
+import { COMPILED, frameworkModule } from "../layout.js";
 import { typeCheckProject, type TypeCheckResult } from "./typecheck.js";
 import { diagnoseVoices, type findVoice } from "./voices.js";
 
@@ -57,18 +59,24 @@ export async function checkProject(
 ): Promise<CheckReport> {
   const root = realpathSync(projectRoot);
   const started = Date.now();
-  const typeCheck = await (options.typeCheck ?? typeCheckProject)(root, AGENT_ID);
-  const typeCheckMs = Date.now() - started;
-
-  const diagnostics: AuthoringDiagnostic[] = [...typeCheck.diagnostics];
-  if (existsSync(join(root, "src", "orchestration"))) diagnostics.push(orchestrationIgnored());
-
+  // The type check does not need the agent to load: it runs in a worker beside the agent's load,
+  // so a project whose module throws on import still gets the type error behind it.
+  const typeChecking = (options.typeCheck ? options.typeCheck(root, AGENT_ID) : typeCheckBeside(root, AGENT_ID)).then((result) => ({
+    result,
+    ms: Date.now() - started,
+  }));
   let agent: DiscoveredAgent | null = null;
+  let loadFailure: AuthoringDiagnostic | null = null;
   try {
     agent = await discoverAgent(resolveAgentDir(root), AGENT_ID);
   } catch (error) {
-    diagnostics.push(agentLoadFailure(error, root, AGENT_ID));
+    loadFailure = agentLoadFailure(error, root, AGENT_ID);
   }
+  const { result: typeCheck, ms: typeCheckMs } = await typeChecking;
+
+  const diagnostics: AuthoringDiagnostic[] = [...typeCheck.diagnostics];
+  if (existsSync(join(root, "src", "orchestration"))) diagnostics.push(orchestrationIgnored());
+  if (loadFailure) diagnostics.push(loadFailure);
   const notes: string[] = [];
   if (agent) {
     const diagnosable: DiagnosableAgent = {
@@ -114,6 +122,29 @@ export async function checkProject(
     configuration: environment.configuration,
     notes: [...notes, ...voices.notes],
   };
+}
+
+/** The type check in a worker thread (`typecheck-worker.ts`); in this thread when no worker can
+ * start or it fails, so a check never loses its type errors to the worker. */
+async function typeCheckBeside(root: string, agentId: string): Promise<TypeCheckResult> {
+  try {
+    return await new Promise<TypeCheckResult>((resolve, reject) => {
+      const worker = new Worker(frameworkModule("typecheck-worker"), {
+        workerData: { projectRoot: root, agentId },
+        // From the TypeScript source in a checkout, the worker loads it the way this thread does.
+        execArgv: COMPILED ? [] : ["--import", import.meta.resolve("tsx")],
+      });
+      worker.once("message", (message: { ok: true; result: TypeCheckResult } | { ok: false; error: string }) => {
+        void worker.terminate();
+        if (message.ok) resolve(message.result);
+        else reject(new Error(message.error));
+      });
+      worker.once("error", reject);
+      worker.once("exit", (code) => reject(new Error(`the type-check worker exited with ${code}`)));
+    });
+  } catch {
+    return typeCheckProject(root, agentId);
+  }
 }
 
 /** The project's `mcp.tools.json`, or null when it has none; a file that cannot be read is a note. */

@@ -23,6 +23,7 @@ export const DIST_ENTRIES = {
   client: "client/index.ts",
   cli: "cli/main.ts",
   "dev-child": "cli/dev-child.ts",
+  "typecheck-worker": "cli/typecheck-worker.ts",
   "voice-worker": "server/voice/livekit-host/worker.ts",
   "hosted-runtime": "bundler/hosted-runtime.ts",
 } as const;
