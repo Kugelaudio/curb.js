@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 
 /** A run of a diagnostic's text: prose, something typed exactly as written, or a link. */
 export type InlinePart = { text: string; code: boolean; href?: string };
@@ -30,6 +30,20 @@ function withoutScheme(url: string): string {
   return url.replace(/^https?:\/\//, "");
 }
 
+/** What is typed as written stays on one line (`.inline-code`), but a long path may break after
+ * each of its slashes rather than run out of a narrow window. */
+function breaksAfterSlashes(text: string): ReactNode {
+  const pieces = text.split(/(?<=\/)(?=.)/);
+  return pieces.length === 1
+    ? text
+    : pieces.map((piece, index) => (
+        <Fragment key={index}>
+          {piece}
+          {index < pieces.length - 1 ? <wbr /> : null}
+        </Fragment>
+      ));
+}
+
 /** A diagnostic's sentence with its commands, files and variables set apart from the prose,
  * and its web addresses as links that open in a new tab. */
 export function InlineText({ text }: { text: string }) {
@@ -42,7 +56,7 @@ export function InlineText({ text }: { text: string }) {
           </a>
         ) : part.code ? (
           <code key={index} className="inline-code">
-            {part.text}
+            {breaksAfterSlashes(part.text)}
           </code>
         ) : (
           <Fragment key={index}>{part.text}</Fragment>

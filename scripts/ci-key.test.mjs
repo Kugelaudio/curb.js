@@ -1,0 +1,342 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { existsSync } from "node:fs";
+import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
+import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
+
+/** A small checkout: each path with a blob id. */
+const tree = {
+  "package-lock.json": "lock1",
+  "package.json": "root1",
+  ".github/workflows/test.yml": "wf1",
+  "scripts/ci-key.mjs": "key1",
+  "scripts/affected.mjs": "aff1",
+  "scripts/check-projects.mjs": "cp1",
+  "packages/framework/src/index.ts": "src1",
+  "packages/framework/src/test-fixtures/project/context/a.md": "fix1",
+  "packages/framework/docs/build-verification.md": "doc1",
+  "packages/create-curb.js/bin/create-curb.js": "cc1",
+  "examples/insurance-agent/src/agent/agent.tsx": "ex1",
+  "website/src/pages/index.astro": "web1",
+  "CONTRIBUTING.md": "contrib1",
+};
+const entries = (changes = {}) =>
+  Object.entries({ ...tree, ...changes })
+    .map(([path, blob]) => ({ mode: "100644", blob, path }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+
+const framework = { suite: "framework", runsOn: "ubuntu-24.04", node: "22.12" };
+const image = { ImageOS: "ubuntu24", ImageVersion: "20261130.1" };
+const key = (check, changes, env = image) => checkKey(check, entries(changes), env);
+
+test("each kind of input changes the framework check's key", () => {
+  const base = key(framework);
+  for (const [what, changes] of [
+    ["a source file", { "packages/framework/src/index.ts": "src2" }],
+    ["a fixture the tests read", { "packages/framework/src/test-fixtures/project/context/a.md": "fix2" }],
+    ["a new file in the package", { "packages/framework/src/new.ts": "new1" }],
+    ["the lockfile", { "package-lock.json": "lock2" }],
+    ["the root manifest", { "package.json": "root2" }],
+    ["the workflow", { ".github/workflows/test.yml": "wf2" }],
+    ["the key script", { "scripts/ci-key.mjs": "key2" }],
+    ["the suite map", { "scripts/affected.mjs": "aff2" }],
+    ["an unknown file", { "something/new.txt": "x" }],
+  ]) {
+    assert.notEqual(key(framework, changes), base, what);
+  }
+  assert.notEqual(key(framework, {}, { ...image, ImageVersion: "20261207.1" }), base, "the runner image");
+  assert.notEqual(key({ ...framework, node: "24" }), base, "the Node version");
+  assert.notEqual(key({ ...framework, runsOn: "macos-latest" }), base, "the runner");
+});
+
+test("what a suite does not read leaves its key alone", () => {
+  const base = key(framework);
+  for (const [what, changes] of [
+    ["a repository doc", { "CONTRIBUTING.md": "contrib2" }],
+    ["the site", { "website/src/pages/index.astro": "web2" }],
+    ["an example", { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }],
+  ]) {
+    assert.equal(key(framework, changes), base, what);
+  }
+});
+
+test("a suite's own inputs, and only those, change its key", () => {
+  const examples = { suite: "examples", runsOn: "ubuntu-24.04", node: "22.12" };
+  assert.notEqual(key(examples, { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }), key(examples));
+  assert.notEqual(key(examples, { "scripts/check-projects.mjs": "cp2" }), key(examples));
+  // The examples are built on the framework, so its code is theirs too.
+  assert.notEqual(key(examples, { "packages/framework/src/index.ts": "src2" }), key(examples));
+  const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
+  assert.equal(key(website, { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }), key(website));
+});
+
+test("a key holds the files a suite's tests read, beyond what affected.mjs maps to it", () => {
+  const scaffolders = { suite: "scaffolders", runsOn: "ubuntu-24.04", node: "22.12" };
+  // template-check runs the framework's CLI; scaffold.test reads the agent guide.
+  assert.notEqual(key(scaffolders, { "packages/framework/src/index.ts": "src2" }), key(scaffolders));
+  assert.notEqual(key(scaffolders, { "packages/framework/docs/agent-guide/x.md": "g2" }), key(scaffolders));
+  // build-your-own.test reads the agent guide; the framework's other docs count too.
+  assert.notEqual(key(framework, { "packages/framework/docs/agent-guide/testing-foundation.md": "g2" }), key(framework));
+  assert.notEqual(key(framework, { "packages/framework/docs/build-verification.md": "doc2" }), key(framework));
+  // build-your-own.test copies the scaffolder template.
+  assert.notEqual(key(framework, { "packages/create-curb.js/templates/default/src/agent/agent.tsx": "t2" }), key(framework));
+  // The site reads the CLI's source (agent-prompt.test) and the template's AGENTS.md.
+  const site = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
+  assert.notEqual(key(site, { "packages/framework/src/cli/main.ts": "m2" }), key(site));
+  assert.notEqual(key(site, { "packages/create-curb.js/templates/default/AGENTS.md": "a2" }), key(site));
+  // The site reads CHANGELOG.md, which affected.mjs ignores.
+  const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
+  assert.notEqual(key(website, { "CHANGELOG.md": "c2" }), key(website));
+  // The scripts suite reads the framework's test file list, and everything else.
+  const scripts = { suite: "scripts", runsOn: "ubuntu-24.04", node: "22.12" };
+  assert.notEqual(key(scripts, { "packages/framework/src/new.test.ts": "t1" }), key(scripts));
+});
+
+test("the type check reads what the framework suite reads", () => {
+  const types = { suite: "types", runsOn: "ubuntu-24.04", node: "22.12" };
+  assert.notEqual(key(types, { "packages/framework/src/index.ts": "src2" }), key(types));
+  assert.equal(key(types, { "examples/insurance-agent/src/agent/agent.tsx": "ex2" }), key(types));
+  assert.match(key(types), /^types-[0-9a-f]{40}$/);
+});
+
+const checks = checksFor({ event: "pull_request" });
+
+test("a check runs when affected and unproven, and is reused when proven", async () => {
+  const provenKey = checkKey(checks.find((c) => c.suite === "framework"), entries(), image);
+  const decided = await decide({
+    checks,
+    affected: ["framework", "examples"],
+    entries: entries(),
+    env: image,
+    proven: async (k) => (k === provenKey ? "https://github.com/o/r/actions/runs/1" : null),
+  });
+  const by = (job, suite) => decided.find((c) => c.job === job && c.suite === suite);
+  assert.equal(by("linux", "framework").run, false);
+  assert.equal(by("linux", "framework").why, "reused https://github.com/o/r/actions/runs/1");
+  assert.equal(by("linux", "types").run, true, "the type check follows the framework suite");
+  assert.equal(by("linux", "examples").run, true);
+  assert.equal(by("website", "website").run, false);
+  assert.equal(by("linux", "scaffolders").run, false, "not affected");
+});
+
+test("macOS runs on main only, and always there", async () => {
+  const all = async () => "https://github.com/o/r/actions/runs/1";
+  assert.equal(checks.filter((c) => c.job === "macos").length, 0, "no macOS on a pull request");
+  const onPush = await decide({ checks: checksFor({ event: "push" }), affected: ["framework", "scaffolders"], entries: entries(), env: image, proven: all });
+  const macos = onPush.filter((c) => c.job === "macos");
+  assert.deepEqual(macos.map((c) => c.suite), ["framework", "scaffolders"]);
+  assert.ok(macos.every((c) => c.run));
+  assert.ok(onPush.filter((c) => c.job === "linux" && c.suite === "framework").every((c) => !c.run));
+});
+
+test("a framework-internal change asks a pull request for the framework's own suites only", () => {
+  assert.deepEqual(pullRequestSuites(["packages/framework/src/cli/dev.ts"]), ["framework"]);
+  assert.deepEqual(pullRequestSuites(["packages/framework/src/server/voice/s2s/call.ts", "packages/framework/src/x.test.ts"]), ["framework"]);
+  for (const file of [
+    "packages/framework/src/index.ts",
+    "packages/framework/src/providers.ts",
+    "packages/framework/src/orchestration.ts",
+    "packages/framework/src/client/index.ts",
+    "packages/framework/src/testing/index.ts",
+    "packages/framework/src/public-api.txt",
+    "packages/framework/package.json",
+    "packages/framework/bin/curb.js",
+    "packages/framework/scripts/build-dist.ts",
+    "packages/framework/tsconfig.dist.json",
+    "packages/framework/tsconfig.json",
+    "packages/framework/index.html",
+    "packages/framework/src/vite/preview-config.ts",
+    "packages/framework/NOTICE",
+  ]) {
+    for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
+      assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
+    }
+  }
+  // A framework file with a rule of its own keeps it: the README is checked by the tarball build.
+  assert.deepEqual(pullRequestSuites(["packages/framework/README.md"]), ["package", "website"]);
+  // A change to a dependent itself still asks for it.
+  assert.ok(pullRequestSuites(["examples/insurance-agent/src/agent/agent.tsx"]).includes("examples"));
+  assert.ok(pullRequestSuites(["compat/projects/a/package.json"]).includes("compat"));
+  assert.ok(pullRequestSuites(["packages/create-curb.js/templates/default/package.json"]).includes("browser"));
+  assert.ok(pullRequestSuites(["scripts/npm-package.mjs"]).includes("package"));
+  // The lockfile and the workflow still ask for everything.
+  assert.ok(pullRequestSuites(["package-lock.json"]).includes("examples"));
+  assert.ok(pullRequestSuites([".github/workflows/test.yml"]).includes("package"));
+});
+
+test("every check has exactly one step and one proof in its job", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const jobs = Object.fromEntries(
+    testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
+  );
+  const jobOf = { linux: "test", macos: "test-macos", website: "website" };
+  for (const name of Object.values(jobOf)) {
+    // ready is a plain step (default success()), after the install and before every check.
+    assert.match(jobs[name], /- id: ready\n {8}run: /, `${name} has its ready step`);
+  }
+  for (const event of ["pull_request", "push"]) {
+    for (const { job, suite } of checksFor({ event })) {
+      const body = jobs[jobOf[job]];
+      // The Linux job reads its own decision (steps.decide.outputs), the others their matrix.
+      const from = job === "linux" ? "steps\\.decide\\.outputs" : "matrix";
+      assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
+      assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
+      assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
+      // The check runs only on a good setup, and its proof uploads only when its own step succeeded.
+      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains\\(`));
+      assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8}uses: actions/upload-artifact@`));
+    }
+  }
+});
+
+test("matrices group a job's checks per Node version, with each check's key", async () => {
+  const decided = await decide({ checks: checksFor({ event: "push" }), affected: ["framework", "website"], entries: entries(), env: image, proven: async () => null });
+  const out = matrices(decided);
+  const linux = JSON.parse(out.linux).include;
+  assert.deepEqual(linux.map((e) => e.node), ["22.12", "24"]);
+  assert.equal(linux[0].checks, " framework types ");
+  assert.match(linux[0].key_framework, /^framework-[0-9a-f]{40}$/);
+  assert.equal(out["linux-runs"], "true");
+  assert.equal(JSON.parse(out.macos).include[0].checks, " framework ");
+  const none = matrices(await decide({ checks, affected: ["website"], entries: entries(), env: image, proven: async () => null }));
+  assert.equal(none["linux-runs"], "false");
+  assert.deepEqual(JSON.parse(none.linux), { include: [] });
+  assert.equal(none["website-runs"], "true");
+});
+
+test("a pull request runs the engines floor; main runs 24 too", () => {
+  const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
+  assert.deepEqual(nodes("pull_request"), ["22.12"]);
+  assert.deepEqual(nodes("push"), ["22.12", "24"]);
+});
+
+/** A fake artifacts API answering with these artifacts. */
+const api = (artifacts, ok = true) => async () => ({ ok, json: async () => ({ artifacts }) });
+const artifact = (name, run = {}) => ({
+  name,
+  expired: false,
+  workflow_run: { id: 42, repository_id: 7, head_repository_id: 7, ...run },
+});
+const proofs = (fetchImpl) => githubProofs({ token: "t", repository: "o/r", repositoryId: 7, fetchImpl });
+
+test("a proof counts only from a run of this repository, unexpired, under the exact name", async () => {
+  assert.equal(await proofs(api([artifact("pass-k")]))("k"), "https://github.com/o/r/actions/runs/42");
+  assert.equal(await proofs(api([artifact("pass-k", { head_repository_id: 99 })]))("k"), null, "a fork's pull request");
+  assert.equal(await proofs(api([artifact("pass-k", { repository_id: 99 })]))("k"), null, "another repository");
+  assert.equal(await proofs(api([{ ...artifact("pass-k"), expired: true }]))("k"), null, "expired");
+  assert.equal(await proofs(api([artifact("pass-k2")]))("k"), null, "another key");
+  assert.equal(await proofs(api([], false))("k"), null, "an API error runs the check");
+  assert.equal(await proofs(async () => { throw new Error("ECONNRESET"); })("k"), null, "a failed request runs the check");
+});
+
+test("a pull request's framework check runs the test files its change reaches, and its key names them", async () => {
+  const some = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: ["src/a.test.ts"] });
+  const all = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null });
+  const framework = (decided) => decided.find((c) => c.suite === "framework");
+  assert.deepEqual(framework(some).files, ["src/a.test.ts"]);
+  assert.notEqual(framework(some).key, framework(all).key);
+  assert.equal(JSON.parse(matrices(some).linux).include[0].files_framework, "src/a.test.ts");
+  assert.equal(JSON.parse(matrices(all).linux).include[0].files_framework, undefined, "no list: every file");
+  const none = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: [] });
+  assert.equal(framework(none).run, false);
+  assert.equal(framework(none).why, "no unit test reaches the change; the integration tests run on main");
+  assert.equal(none.find((c) => c.suite === "types").run, true, "the type check still runs");
+});
+
+test("a pull request runs the unit tests its change reaches, and the CLI smoke test only for a CLI change", () => {
+  const core = pullRequestFrameworkFiles(["packages/framework/src/components.tsx"]);
+  assert.ok(core.files.includes("src/compiler.test.tsx"), "a unit test it reaches");
+  assert.ok(!core.files.includes("src/cli/check.test.ts"), "integration tests run on main");
+  assert.ok(!core.files.includes("src/cli/args.test.ts"), "no smoke without a CLI change");
+  const cli = pullRequestFrameworkFiles(["packages/framework/src/cli/info.ts"]);
+  assert.ok(cli.files.includes("src/cli/args.test.ts"), "the CLI smoke test");
+  assert.ok(!cli.files.includes("src/cli/dev.test.ts"));
+  assert.ok(pullRequestFrameworkFiles(["packages/framework/src/bundler/layers.ts"]).smoke);
+  // A unit test whose imports reach a module that runs git is still a unit test.
+  assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
+});
+
+test("the workflow's Linux legs are the Node versions the decision asks for", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const line = /node: \$\{\{ github\.event_name == 'pull_request' && fromJSON\('(\[.*?\])'\) \|\| fromJSON\('(\[.*?\])'\) \}\}/.exec(testYml);
+  assert.ok(line, "the Linux matrix names its Node versions");
+  const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
+  assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
+  assert.deepEqual(JSON.parse(line[2]), nodes("push"));
+});
+
+test("files that change shared state run isolated; the rest share modules; a path inside another goes with it", () => {
+  const texts = {
+    "packages/framework/src/a.test.ts": "vi.mock('./x.js')",
+    "packages/framework/src/a.test.tsx": "plain",
+    "packages/framework/src/b.test.ts": "process.env.KEY = 'x'",
+    "packages/framework/src/c.test.ts": "plain",
+    "packages/framework/src/d.test.ts": "vi.resetModules()",
+  };
+  const names = Object.keys(texts).map((p) => p.slice("packages/framework/".length));
+  const { shared, isolated } = splitByIsolation(names, (p) => texts[p], names);
+  assert.deepEqual(shared, ["src/c.test.ts"]);
+  assert.deepEqual(isolated, ["src/a.test.ts", "src/a.test.tsx", "src/b.test.ts", "src/d.test.ts"]);
+});
+
+test("the three files that failed when sharing modules run isolated", () => {
+  const { isolated } = pullRequestFrameworkFiles(["packages/framework/src/components.tsx"]);
+  for (const file of ["src/voice-lifecycle.test.tsx", "src/voice-host-rate-limit.test.ts", "src/cli/test-mixed-mcp.test.ts"]) {
+    assert.ok(isolated.includes(file), file);
+  }
+});
+
+test("the framework step runs everything isolated without a list, and both halves of a list", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
+  assert.match(testYml, /--no-isolate \$SHARED \|\| failed=1/);
+  assert.match(testYml, /npm test --workspace packages\/framework -- \$ISOLATED \|\| failed=1/);
+});
+
+test("a listed file whose name an unlisted, isolated file contains runs isolated, since vitest would run both", () => {
+  const texts = { "packages/framework/src/a.test.ts": "plain", "packages/framework/src/a.test.tsx": "vi.mock('./y.js')" };
+  const { shared, isolated } = splitByIsolation(["src/a.test.ts"], (p) => texts[p], ["src/a.test.ts", "src/a.test.tsx"]);
+  assert.deepEqual(shared, []);
+  assert.deepEqual(isolated, ["src/a.test.ts"]);
+});
+
+test("global writes through a cast or an alias, process-wide setters and the clock count as shared state", () => {
+  const isolated = (text) => splitByIsolation(["src/x.test.ts"], () => text, ["src/x.test.ts"]).isolated.length === 1;
+  for (const text of [
+    "(globalThis as { k?: number }).k = 1",
+    "const scope = globalThis as unknown as { y: number }; scope.y = 2",
+    "setGlobalDispatcher(agent)",
+    "setBundledAgentRegistry(registry)",
+    "Date.now = () => 0",
+    "process.env.KEY ??= 'x'",
+    "delete globalThis.WebSocket",
+    "Object.assign(process.env, { A: '1' })",
+    "process.env = { ...saved }",
+    "trace.setGlobalTracerProvider(provider)",
+    "globalThis.a.b = 1",
+    "vi.doUnmock('./a')",
+  ]) {
+    assert.ok(isolated(text), text);
+  }
+  assert.ok(!isolated("const now = Date.now(); expect(globalThis.fetch).toBeDefined();"));
+  assert.ok(splitByIsolation(["src/server/voice/providers.test.ts"], () => "plain", ["src/server/voice/providers.test.ts"]).isolated.length === 1);
+});
+
+test("spies, stubs and fake timers share modules: vitest.config.ts puts them back after every test", () => {
+  const isolated = (text) => splitByIsolation(["src/x.test.ts"], () => text, ["src/x.test.ts"]).isolated.length === 1;
+  for (const text of ["vi.spyOn(a, 'b')", "vi.stubEnv('A', '1')", "vi.stubGlobal('fetch', f)", "vi.useFakeTimers()"]) {
+    assert.ok(!isolated(text), text);
+  }
+  const config = readFileSync(new URL("../packages/framework/vitest.config.ts", import.meta.url), "utf8");
+  for (const option of ["restoreMocks: true", "unstubEnvs: true", "unstubGlobals: true", "./src/test-fixtures/restore-timers.ts"]) {
+    assert.ok(config.includes(option), option);
+  }
+});
+
+test("every test isolated by name still exists, so a rename cannot silently share its modules", () => {
+  for (const file of ISOLATED_BY_NAME) {
+    assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), file);
+  }
+});

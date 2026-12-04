@@ -50,11 +50,19 @@ name: publish
 on:
   push:
     branches: [main]
+    # A merge that changes only tests publishes nothing: no test file reaches npm (the framework
+    # ships bin/, dist/ built from src/ entry points, and docs/; the scaffolder bin/ and templates/).
+    # Its next release carries what it changed, as a README change does.
     paths:
       - packages/framework/**
       - packages/create-curb.js/**
       - '!packages/framework/docs/**'
       - '!packages/*/*.md'
+      - '!packages/framework/src/**/*.test.ts'
+      - '!packages/framework/src/**/*.test.tsx'
+      - '!packages/framework/src/test-fixtures/**'
+      - '!packages/framework/vitest.config.ts'
+      - '!packages/create-curb.js/test/**'
   workflow_dispatch:
     inputs:
       channel:
