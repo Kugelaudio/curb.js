@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { existsSync } from "node:fs";
+import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
 import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
@@ -271,7 +273,7 @@ test("files that change shared state run isolated; the rest share modules; a pat
     "packages/framework/src/a.test.tsx": "plain",
     "packages/framework/src/b.test.ts": "process.env.KEY = 'x'",
     "packages/framework/src/c.test.ts": "plain",
-    "packages/framework/src/d.test.ts": "vi.useFakeTimers()",
+    "packages/framework/src/d.test.ts": "vi.resetModules()",
   };
   const names = Object.keys(texts).map((p) => p.slice("packages/framework/".length));
   const { shared, isolated } = splitByIsolation(names, (p) => texts[p], names);
@@ -294,7 +296,7 @@ test("the framework step runs everything isolated without a list, and both halve
 });
 
 test("a listed file whose name an unlisted, isolated file contains runs isolated, since vitest would run both", () => {
-  const texts = { "packages/framework/src/a.test.ts": "plain", "packages/framework/src/a.test.tsx": "vi.spyOn(x, 'y')" };
+  const texts = { "packages/framework/src/a.test.ts": "plain", "packages/framework/src/a.test.tsx": "vi.mock('./y.js')" };
   const { shared, isolated } = splitByIsolation(["src/a.test.ts"], (p) => texts[p], ["src/a.test.ts", "src/a.test.tsx"]);
   assert.deepEqual(shared, []);
   assert.deepEqual(isolated, ["src/a.test.ts"]);
@@ -314,9 +316,27 @@ test("global writes through a cast or an alias, process-wide setters and the clo
     "process.env = { ...saved }",
     "trace.setGlobalTracerProvider(provider)",
     "globalThis.a.b = 1",
+    "vi.doUnmock('./a')",
   ]) {
     assert.ok(isolated(text), text);
   }
   assert.ok(!isolated("const now = Date.now(); expect(globalThis.fetch).toBeDefined();"));
   assert.ok(splitByIsolation(["src/server/voice/providers.test.ts"], () => "plain", ["src/server/voice/providers.test.ts"]).isolated.length === 1);
+});
+
+test("spies, stubs and fake timers share modules: vitest.config.ts puts them back after every test", () => {
+  const isolated = (text) => splitByIsolation(["src/x.test.ts"], () => text, ["src/x.test.ts"]).isolated.length === 1;
+  for (const text of ["vi.spyOn(a, 'b')", "vi.stubEnv('A', '1')", "vi.stubGlobal('fetch', f)", "vi.useFakeTimers()"]) {
+    assert.ok(!isolated(text), text);
+  }
+  const config = readFileSync(new URL("../packages/framework/vitest.config.ts", import.meta.url), "utf8");
+  for (const option of ["restoreMocks: true", "unstubEnvs: true", "unstubGlobals: true", "./src/test-fixtures/restore-timers.ts"]) {
+    assert.ok(config.includes(option), option);
+  }
+});
+
+test("every test isolated by name still exists, so a rename cannot silently share its modules", () => {
+  for (const file of ISOLATED_BY_NAME) {
+    assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), file);
+  }
 });
