@@ -75,7 +75,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-          cache: npm
       # Which checks this leg runs (scripts/ci-key.mjs), in this job rather than one of its own.
       - id: decide
         env:
@@ -85,9 +84,32 @@ jobs:
         run: node scripts/ci-key.mjs
       - if: ${{ matrix.node == '22.12' }}
         run: npm run check:independence
-      # A damaged cache fails npm ci instead of being refetched, so it goes and the install runs again.
-      - if: ${{ steps.decide.outputs.checks != ' ' }}
-        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      # The installed node_modules come back whole when the lockfile, Node and the OS are the same as
+      # in main's last install, and npm ci runs only when they are not. No package has an install
+      # or prepare script, so the install writes nothing but node_modules. Only main saves them.
+      - id: modules
+        if: ${{ steps.decide.outputs.checks != ' ' }}
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
+      - id: install
+        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
       # Runs only when checkout, Node and the install succeeded: every check below needs it, so no

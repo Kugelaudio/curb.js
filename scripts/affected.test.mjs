@@ -167,7 +167,9 @@ test("gate passes a suite that succeeded or was not needed, and needs the Linux 
 });
 
 test("a change only the website suite covers installs nothing in the Linux job", () => {
-  assert.match(testYml, /- if: \$\{\{ steps\.decide\.outputs\.checks != ' ' \}\}\n {8}run: npm ci/);
+  // Neither the node_modules restore nor the install runs for a leg with no check.
+  assert.match(testYml, /- id: modules\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' \}\}/);
+  assert.match(testYml, /- id: install\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: npm ci/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });
 
