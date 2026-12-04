@@ -277,7 +277,9 @@ const CHANGES_SHARED_STATE = new RegExp(
     // A global written directly, through a cast or through an alias of globalThis.
     String.raw`globalThis(\.\w+|\[[^\]]+\])\s*=[^=]|\(globalThis as [^)]*\)|=\s*globalThis as\b|Object\.defineProperty\(\s*(globalThis|process)`,
     // Process-wide setters: the fetch dispatcher, registries installed once, the clock.
-    String.raw`setGlobalDispatcher\(|\bset[A-Z]\w*Registry\(|Date\.now\s*=[^=]`,
+    String.raw`setGlobal\w*\(|\bset[A-Z]\w*Registry\(|Date\.now\s*=[^=]`,
+    // The environment replaced or merged into, and nested global writes.
+    String.raw`Object\.assign\(\s*(process\.env|globalThis)|process\.env\s*=[^=]|globalThis(\.\w+){2,}\s*=[^=]`,
   ].join("|"),
 );
 /** Tests whose code under test changes process-wide state the text cannot show: providers.test

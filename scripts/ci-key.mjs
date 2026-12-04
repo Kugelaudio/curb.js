@@ -134,7 +134,7 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
   const unit = reachedFiles.filter((test) => !isIntegration(test, { tracked, roots }));
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
   const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
-  return { files, ...splitByIsolation(files), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+  return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
 }
 
 /** The files that may share one module cache per worker (vitest --no-isolate) and those that run

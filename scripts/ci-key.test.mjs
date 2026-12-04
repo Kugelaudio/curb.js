@@ -310,6 +310,10 @@ test("global writes through a cast or an alias, process-wide setters and the clo
     "Date.now = () => 0",
     "process.env.KEY ??= 'x'",
     "delete globalThis.WebSocket",
+    "Object.assign(process.env, { A: '1' })",
+    "process.env = { ...saved }",
+    "trace.setGlobalTracerProvider(provider)",
+    "globalThis.a.b = 1",
   ]) {
     assert.ok(isolated(text), text);
   }
