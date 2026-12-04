@@ -16,6 +16,7 @@ import { AppMessages, HostUnavailableError } from "../messages.js";
 import { createCallReporter, type HostedCallReporter } from "../hosted/call-reporter.js";
 import { EventJournal, type JournalRecord } from "../hosted/event-journal.js";
 import { MANAGEMENT_ADDRESS_ENV } from "../hosted/management-server.js";
+import type { PhoneCallParties } from "../phone-call.js";
 import {
   PLATFORM_CREDENTIAL_VARS,
   clientContextInfo,
@@ -546,10 +547,12 @@ describe("a hosted call's client context", () => {
     clientContext?: Record<string, string>,
     direction?: "inbound" | "outbound",
     experiments?: Record<string, string>,
+    call?: PhoneCallParties,
   ) {
     const runtime = createInsuranceDemoRuntime();
     const session = new AgentSession(runtime, vi.fn<AgentLlmClient>());
     let atStart: Record<string, unknown> | undefined;
+    let hostCall: Readonly<Record<string, unknown>> | undefined;
     const seams: JoinSeams = {
       createRoom: () =>
         ({ name: "room-1", connect: async () => undefined, disconnect: async () => undefined }) as unknown as Room,
@@ -558,6 +561,7 @@ describe("a hosted call's client context", () => {
         // The greeting is spoken from inside the voice session, so this is the latest point
         // the info must already be in place.
         atStart = { ...runtime.info.snapshot() };
+        hostCall = start.hostCall;
         return { close: async () => start.onClosed?.() } as unknown as VoiceSessionHandle;
       },
       scratchRoot: SCRATCH_ROOT,
@@ -570,10 +574,11 @@ describe("a hosted call's client context", () => {
         ...(clientContext ? { clientContext } : {}),
         ...(direction ? { direction } : {}),
         ...(experiments ? { experiments } : {}),
+        ...(call ? { call } : {}),
       },
       seams,
     );
-    return atStart!;
+    return Object.assign(atStart!, { hostCallSeen: hostCall });
   }
 
   it("puts the host's experiment variants on experiment.<name>, with the client context, before the session starts", async () => {
@@ -603,6 +608,32 @@ describe("a hosted call's client context", () => {
   it("puts the start request's direction on call.direction, inbound when it states none", async () => {
     expect(await infoAtVoiceStart(undefined, "outbound")).toMatchObject({ "call.direction": "outbound" });
     expect(await infoAtVoiceStart()).toMatchObject({ "call.direction": "inbound" });
+  });
+
+  it("puts the host's phone call on the agent's info before the session starts, and hands it to the opening", async () => {
+    const call = { fromE164: "+4915112345678", toE164: "+493012345678", fromWithheld: false, carrierVerified: true };
+    const { hostCallSeen, ...info } = await infoAtVoiceStart(undefined, undefined, undefined, call);
+    const expected = {
+      "call.channel": "phone",
+      "caller.phoneNumber": "+4915112345678",
+      "caller.phoneNumberWithheld": false,
+      "call.agentNumber": "+493012345678",
+      "call.carrierVerified": true,
+    };
+    expect(info).toMatchObject(expected);
+    // The opening takes the caller's number from here alone, never from the room.
+    expect(hostCallSeen).toEqual(expected);
+
+    const outbound = await infoAtVoiceStart(undefined, "outbound", undefined, { ...call, fromE164: "+493012345678", toE164: "+4915112345678" });
+    expect(outbound).toMatchObject({ "caller.phoneNumber": "+4915112345678", "call.agentNumber": "+493012345678" });
+  });
+
+  it("a host that sends no phone call sets none of its keys, as before", async () => {
+    const { hostCallSeen, ...info } = await infoAtVoiceStart();
+    expect(hostCallSeen).toBeUndefined();
+    for (const key of ["call.channel", "caller.phoneNumber", "caller.phoneNumberWithheld", "call.agentNumber", "call.carrierVerified"]) {
+      expect(info).not.toHaveProperty([key]);
+    }
   });
 
   it("namespaces every key under client.", () => {

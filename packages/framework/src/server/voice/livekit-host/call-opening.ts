@@ -12,6 +12,7 @@
 import { ParticipantKind } from "@livekit/rtc-node";
 import type { AgentFirstTurn } from "../../../config.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
+import { isWithheldMarker, phoneLineNumber } from "../../../phone-call.js";
 import { logError } from "../../log.js";
 
 /** Synthetic input that asks the model to open an agent-first call. Kept out of the visible
@@ -42,13 +43,33 @@ export function isCaller(participant: CallParticipant): boolean {
 
 /**
  * What the agent reads about its caller with `useAgentInfo`, the same keys on every route:
- * `caller.identity`, and `caller.phoneNumber` when the caller dialed in over SIP.
+ * `caller.identity`, and on a phone call `call.channel: "phone"` with the number keys of
+ * `../../../phone-call.ts`.
+ *
+ * `hostCall` is the info a host's `call` block gave (`phoneCallInfo`). When it is there the
+ * caller's number comes from it alone: a host may keep the number out of the room, so the
+ * participant's attributes may hold a placeholder. Without it, a SIP participant's
+ * `sip.phoneNumber` (the person on the phone, inbound or outbound) becomes `caller.phoneNumber`
+ * only when it is a phone number (`phoneLineNumber`), and `sip.trunkPhoneNumber` (the agent's
+ * line) `call.agentNumber`.
  */
-export function callerInfo(participant: CallParticipant): Record<string, string> {
-  const phoneNumber = participant.attributes?.["sip.phoneNumber"]?.trim();
+export function callerInfo(
+  participant: CallParticipant,
+  hostCall?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const identity = { "caller.identity": participant.identity };
+  if (hostCall !== undefined) return { ...identity, ...hostCall };
+  const attributes = participant.attributes ?? {};
+  const phoneNumber = phoneLineNumber(attributes["sip.phoneNumber"]);
+  const onPhone = participant.kind === ParticipantKind.SIP || phoneNumber !== null;
+  if (!onPhone) return identity;
+  const agentNumber = phoneLineNumber(attributes["sip.trunkPhoneNumber"]);
   return {
-    "caller.identity": participant.identity,
-    ...(phoneNumber ? { "caller.phoneNumber": phoneNumber } : {}),
+    ...identity,
+    "call.channel": "phone",
+    ...(phoneNumber === null ? {} : { "caller.phoneNumber": phoneNumber }),
+    "caller.phoneNumberWithheld": phoneNumber === null && isWithheldMarker(attributes["sip.phoneNumber"]),
+    ...(agentNumber === null ? {} : { "call.agentNumber": agentNumber }),
   };
 }
 
@@ -63,7 +84,12 @@ export type CallOpeningOptions = {
   /** The room's remote participants right now. */
   participants: () => Iterable<CallParticipant>;
   /** Puts the caller's info on the conversation. Called once, before any turn can run. */
-  recordCaller: (info: Record<string, string>) => void;
+  recordCaller: (info: Record<string, unknown>) => void;
+  /**
+   * The phone call's info from the host's `call` block (`phoneCallInfo`), when the host sent one.
+   * The caller's number then comes from it alone, never from the room.
+   */
+  hostCall?: Readonly<Record<string, unknown>>;
   /** Speaks a reply the model writes: the session's `generateReply`. */
   generateReply: (options: { userInput: string; allowInterruptions: boolean }) => GreetingReply;
   /** Opens the conversation with the agent's fixed line (`firstTurn: { say }`) and returns it; null
@@ -123,7 +149,7 @@ export function createCallOpening(options: CallOpeningOptions): CallOpening {
       for (const participant of options.participants()) {
         if (!isCaller(participant)) continue;
         callerRecorded = true;
-        options.recordCaller(callerInfo(participant));
+        options.recordCaller(callerInfo(participant, options.hostCall));
         break;
       }
     }

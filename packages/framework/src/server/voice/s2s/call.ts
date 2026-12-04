@@ -225,6 +225,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
   const opening = createCallOpening({
     firstTurn: options.firstTurn,
     participants: () => callerSide(room.participants()),
+    ...(options.hostCall ? { hostCall: options.hostCall } : {}),
     recordCaller: (info) => {
       bundle.session.updateInfo(info);
       startModel();

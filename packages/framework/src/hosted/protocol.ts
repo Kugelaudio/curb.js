@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { E164_PATTERN } from "../phone-call.js";
 import { AdjustablePath, EffectiveSettings, SessionUpdate } from "../settings-update.js";
 
 /**
@@ -87,6 +88,21 @@ export const ErrorBody = z.object({
     .optional(),
 });
 
+const e164 = z.string().regex(E164_PATTERN, "must be an E.164 number: +, then 2 to 15 digits");
+
+/** A phone call's parties, `StartCallRequest.call`. A withheld number is never sent as one. */
+const PhoneCall = z
+  .object({
+    fromE164: e164.optional(),
+    toE164: e164,
+    fromWithheld: z.boolean(),
+    carrierVerified: z.boolean().optional(),
+  })
+  .refine((call) => !(call.fromWithheld && call.fromE164 !== undefined), {
+    message: "fromE164 must be omitted when fromWithheld is true",
+    path: ["fromE164"],
+  });
+
 /**
  * Starts one call. Carries no customer secrets: the runner already holds its environment.
  *
@@ -107,6 +123,16 @@ export const ErrorBody = z.object({
  * as `experiment.<name>` (`useVariant`) from before its first turn. TRUSTED, unlike
  * `clientContext`: the host assigned it, so the runner applies it as sent. Absent and empty mean
  * the same.
+ *
+ * `call` is the phone call's parties, when the call is on a phone line: `fromE164` the calling
+ * party and `toE164` the called party, both E.164. A real caller number: `fromE164` set and
+ * `fromWithheld: false`. A withheld number: `fromE164` omitted and `fromWithheld: true`. A number
+ * that could not be determined: `fromE164` omitted and `fromWithheld: false`. `carrierVerified`
+ * says whether the carrier verified `fromE164`, when the host knows. TRUSTED: when it is present
+ * the agent's caller number comes from it alone, never from the room (a host may keep the number
+ * out of the room). The agent reads `caller.phoneNumber`, `caller.phoneNumberWithheld`,
+ * `call.agentNumber` and `call.carrierVerified` (`../phone-call.ts`). Absent: the runner reads the
+ * phone line's participant, as before.
  */
 export const StartCallRequest = z.object({
   sessionId: nonEmpty,
@@ -117,6 +143,7 @@ export const StartCallRequest = z.object({
   clientContext: z.record(z.string(), z.string()).optional(),
   direction: z.enum(["inbound", "outbound"]).optional(),
   experiments: z.record(z.string(), z.string()).optional(),
+  call: PhoneCall.optional(),
 });
 
 /** `accepted: false` is an idempotent repeat of a call this runner already holds. */

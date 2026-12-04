@@ -2,6 +2,7 @@ import { ParticipantKind } from "@livekit/rtc-node";
 import { describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient } from "../../../agent-session.js";
 import { openingLineOf, type AgentFirstTurn } from "../../../config.js";
+import { phoneCallInfo } from "../../../phone-call.js";
 import { createInsuranceDemoRuntime } from "../../../test-fixtures/insurance-runtime.js";
 import {
   AGENT_FIRST_TURN_PROMPT,
@@ -85,15 +86,48 @@ function sayingCall(firstTurn: AgentFirstTurn, participants: CallParticipant[]) 
 }
 
 describe("callerInfo", () => {
+  const SIP_CALLER_INFO = {
+    "caller.identity": "sip_+498955500000",
+    "call.channel": "phone",
+    "caller.phoneNumber": "+49 89 555 0000",
+    "caller.phoneNumberWithheld": false,
+    "call.agentNumber": "+49 30 123",
+  };
+
   it("names the caller, and the number a SIP caller dialed in from", () => {
-    expect(callerInfo(SIP_CALLER)).toEqual({
-      "caller.identity": "sip_+498955500000",
-      "caller.phoneNumber": "+49 89 555 0000",
-    });
+    expect(callerInfo(SIP_CALLER)).toEqual(SIP_CALLER_INFO);
     expect(callerInfo({ identity: "user" })).toEqual({ "caller.identity": "user" });
     expect(callerInfo({ identity: "user", attributes: { "sip.phoneNumber": "  " } })).toEqual({
       "caller.identity": "user",
     });
+  });
+
+  it("never takes a placeholder for the caller's number, and still knows the call is on the phone", () => {
+    const placeholder = { identity: "caller-7c9e6679", kind: ParticipantKind.SIP, attributes: { "sip.phoneNumber": "caller-7c9e6679" } };
+    expect(callerInfo(placeholder)).toEqual({
+      "caller.identity": "caller-7c9e6679",
+      "call.channel": "phone",
+      "caller.phoneNumberWithheld": false,
+    });
+    // Not a SIP participant either: nothing about a phone at all.
+    expect(callerInfo({ identity: "caller-1", attributes: { "sip.phoneNumber": "caller-1" } })).toEqual({
+      "caller.identity": "caller-1",
+    });
+  });
+
+  it("says a SIP caller who sent anonymous withheld their number", () => {
+    const anonymous = { identity: "sip_anonymous", kind: ParticipantKind.SIP, attributes: { "sip.phoneNumber": "anonymous" } };
+    expect(callerInfo(anonymous)).toMatchObject({ "call.channel": "phone", "caller.phoneNumberWithheld": true });
+    expect(callerInfo(anonymous)).not.toHaveProperty("caller.phoneNumber");
+  });
+
+  it("takes the number from the host's call block alone when there is one", () => {
+    const hostCall = phoneCallInfo({ toE164: "+493012345678", fromWithheld: true });
+    const info = callerInfo(SIP_CALLER, hostCall);
+    expect(info).toEqual({ "caller.identity": "sip_+498955500000", ...hostCall });
+    expect(info).not.toHaveProperty("caller.phoneNumber");
+    const known = callerInfo(SIP_CALLER, phoneCallInfo({ fromE164: "+4915112345678", toE164: "+493012345678", fromWithheld: false }));
+    expect(known["caller.phoneNumber"]).toBe("+4915112345678");
   });
 });
 
@@ -105,7 +139,7 @@ describe("createCallOpening", () => {
     // session can speak.
     call.update();
     expect(events).toEqual([
-      'caller {"caller.identity":"sip_+498955500000","caller.phoneNumber":"+49 89 555 0000"}',
+      'caller {"caller.identity":"sip_+498955500000","call.channel":"phone","caller.phoneNumber":"+49 89 555 0000","caller.phoneNumberWithheld":false,"call.agentNumber":"+49 30 123"}',
     ]);
 
     call.sessionStarted();

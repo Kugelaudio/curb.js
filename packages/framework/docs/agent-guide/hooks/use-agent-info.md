@@ -51,5 +51,6 @@ export default scenario({
 
 | Version | Changes |
 |---|---|
+| v1.33.0 | Phone calls carry `call.channel`, `caller.phoneNumberWithheld`, `call.agentNumber` and `call.carrierVerified`; `caller.phoneNumber` is set only for a real number |
 | v1.30.0 | `useAgentInfo(meta)` added |
 | v0.1.2 | `useAgentInfo` introduced |

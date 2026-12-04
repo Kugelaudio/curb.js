@@ -8,6 +8,28 @@ came from, the email of a logged-in visitor. Use it so the agent does not have t
 | `useAgentInfo()` | What the call knows: `caller.phoneNumber`, `call.direction` and more ([the full list](./voice-sessions.md#how-a-call-opens)) | Yes, the framework or your host set it |
 | `useClient()` | What the caller's page said, the `client.*` keys | No, anyone can edit a link |
 
+## The caller's number
+
+On a phone call, `call.channel` is `"phone"`. `caller.phoneNumber` is the number of the person on
+the phone, only when it is a real one; `caller.phoneNumberWithheld` is `true` when they withheld
+it. A withheld or unknown number leaves `caller.phoneNumber` unset, and the call is still a phone
+call (a transfer still works). `call.agentNumber` is the number of yours that rang.
+
+```tsx
+import { Text, useAgentInfo } from "curb";
+
+function CallerNumber() {
+  const number = useAgentInfo((info) => info["caller.phoneNumber"] as string | undefined);
+  const withheld = useAgentInfo((info) => info["caller.phoneNumberWithheld"] === true);
+  if (number) return <Text>The caller is calling from {number}. To call back, ask whether that number is the right one.</Text>;
+  if (withheld) return <Text>The caller withheld their number. To call back, ask for a number.</Text>;
+  return null;
+}
+```
+
+Look the number up in your own contacts from a tool rather than rendering a record by it. Do not
+log it.
+
 ## `client.*` is written by the page
 
 `useClient()` reads these keys as one object without the prefix,
