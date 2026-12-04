@@ -22,7 +22,10 @@ const RULES = [
   // manifests to its tagline.
   // scripts/dependency-pins.test.mjs reads every lockfile and both published manifests.
   [/^website\/package-lock\.json$/, ["scripts", "website"]],
-  [/^(website\/|README\.md$|packages\/framework\/docs\/agent-guide\/)/, ["website"]],
+  // The framework's tests read the agent guide too (build-your-own, the API reference, what the model
+  // receives).
+  [/^packages\/framework\/docs\/agent-guide\//, ["framework", "website"]],
+  [/^(website\/|README\.md$)/, ["website"]],
   // scripts/pages-workflow.test.mjs and scripts/workflow-safety.test.mjs read it, so an edit can fail them.
   [/^\.github\/workflows\/pages\.yml$/, ["scripts", "website"]],
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],

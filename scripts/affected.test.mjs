@@ -19,13 +19,11 @@ test("repository settings no test reads run nothing", () => {
 });
 
 test("what the site reads runs the website suite", () => {
-  for (const file of [
-    "website/src/pages/index.astro",
-    "packages/framework/docs/agent-guide/tools.md",
-    "README.md",
-  ]) {
+  for (const file of ["website/src/pages/index.astro", "README.md"]) {
     assert.deepEqual(affectedSuites([file]), ["website"]);
   }
+  // The framework's tests read the agent guide as well.
+  assert.deepEqual(affectedSuites(["packages/framework/docs/agent-guide/tools.md"]), ["framework", "website"]);
 });
 
 test("the manifests the site checks run the website suite with their own suites", () => {
