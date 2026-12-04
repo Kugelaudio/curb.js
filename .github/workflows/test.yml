@@ -84,9 +84,10 @@ jobs:
         run: node scripts/ci-key.mjs
       - if: ${{ matrix.node == '22.12' }}
         run: npm run check:independence
-      # The installed node_modules come back whole when the lockfile, Node and the OS are the same as
-      # in main's last install, and npm ci runs only when they are not. No package has an install
-      # or prepare script, so the install writes nothing but node_modules. Only main saves them.
+      # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
+      # the OS and the install's environment are the same as in main's last install; npm ci runs only
+      # when they are not, so a manifest the lockfile disagrees with still fails it. The install
+      # scripts root allows (esbuild, sharp, ...) write only inside node_modules. Only main saves.
       - id: modules
         if: ${{ steps.decide.outputs.checks != ' ' }}
         continue-on-error: true
@@ -96,7 +97,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
@@ -109,7 +110,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
       # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
