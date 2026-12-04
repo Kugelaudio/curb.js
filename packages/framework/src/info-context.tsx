@@ -1,5 +1,7 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type { z } from "zod";
+import type { CallerInfo, CallInfo } from "./call-info.js";
+import { callerInfo, callInfo } from "./call-info.js";
 import { EXPERIMENT_INFO_PREFIX } from "./experiments.js";
 import type { AgentInfo } from "./info-store.js";
 import { AgentInfoStore } from "./info-store.js";
@@ -134,6 +136,45 @@ export function useVariant(experiment: string): string | undefined {
     const variant = info[`${EXPERIMENT_INFO_PREFIX}${experiment}`];
     return typeof variant === "string" ? variant : undefined;
   });
+}
+
+/**
+ * Who is on the other end of a phone call: their number, only when it is a real one, and whether
+ * they withheld it. Off the phone (a web call, `curb say`) the number is `undefined` and
+ * `phoneNumberWithheld` is false.
+ *
+ * ```tsx
+ * const { phoneNumber, phoneNumberWithheld } = useCaller();
+ * if (phoneNumber) return <Instruction>{`The caller is calling from ${phoneNumber}.`}</Instruction>;
+ * if (phoneNumberWithheld) return <Instruction>The caller withheld their number. Ask for it only if you need it.</Instruction>;
+ * return null;
+ * ```
+ *
+ * A number is what the caller's phone line says, not proof of identity: check `useCall().carrierVerified`
+ * before you treat it as one. Read from the same store as `useAgentInfo` (`caller.phoneNumber`,
+ * `caller.phoneNumberWithheld`) and compared by content, so it is the same object until a value changes.
+ */
+export function useCaller(): CallerInfo {
+  return useInfoSelector("useCaller", callerInfo);
+}
+
+/**
+ * The call itself: whether it is on a phone line, who placed it, the agent's own number on it, and
+ * whether the carrier verified the caller's number.
+ *
+ * ```tsx
+ * const { onPhone, direction } = useCall();
+ * if (!onPhone) return null;
+ * return direction === "outbound"
+ *   ? <Instruction>You called this person. Say who you are and why you are calling.</Instruction>
+ *   : <Instruction>Keep answers short: the caller is on the phone.</Instruction>;
+ * ```
+ *
+ * Read from the same store as `useAgentInfo` (`call.channel`, `call.direction`, `call.agentNumber`,
+ * `call.carrierVerified`) and compared by content, so it is the same object until a value changes.
+ */
+export function useCall(): CallInfo {
+  return useInfoSelector("useCall", callInfo);
 }
 
 function clientInfo(info: AgentInfo): ClientInfo {

@@ -11,14 +11,14 @@ page's context ([Knowing the caller](./knowing-the-caller.md)).
 
 ## Greet like a caller
 
-The agent reads `call.direction`: `outbound` when it placed the call. Open with who is
+The agent reads `useCall().direction`: `outbound` when it placed the call. Open with who is
 calling and why, and say that an AI speaks:
 
 ```tsx
-import { Text, useAgentInfo, useClient } from "curb";
+import { Text, useCall, useClient } from "curb";
 
 export function OutboundOpening() {
-  const direction = useAgentInfo((info) => info["call.direction"]);
+  const { direction } = useCall();
   const { name, topic } = useClient();
   if (direction !== "outbound") return null;
   return (
@@ -32,15 +32,15 @@ export function OutboundOpening() {
 
 ## Tell a callback from an incoming call
 
-The agent reads `call.direction`: `outbound` when it is calling the visitor back, `inbound`
+The agent reads `useCall().direction`: `outbound` when it is calling the visitor back, `inbound`
 for every other call. Open a callback by saying who is calling, that the visitor asked for
 the call, and that they are speaking with an AI:
 
 ```tsx
-import { Text, useAgentInfo } from "curb";
+import { Text, useCall } from "curb";
 
 export function CallbackGreeting() {
-  const direction = useAgentInfo((info) => info["call.direction"]);
+  const { direction } = useCall();
   return direction === "outbound" ? (
     <Text>
       You are calling the visitor back because they asked for a call on the website. Open

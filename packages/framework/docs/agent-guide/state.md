@@ -71,8 +71,8 @@ Every action your prompt or a tool result offers the caller needs its tool
 rendered in that state: a result that offers a callback while no callback tool
 is rendered makes a promise the model cannot keep.
 
-`useAgentInfo((info) => info["caller.phoneNumber"])` reads host-injected
-session info (e.g. caller ID on the voice bridge), selector-based. `useClient()` reads the
+`useCaller()` and `useCall()` read the caller's number and the call's facts that the host set;
+`useAgentInfo((info) => info["<key>"])` reads any other session info, selector-based. `useClient()` reads the
 `client.*` keys without the prefix (`const { email } = useClient()`). They come from the
 caller's page and are forgeable: prefill with them, but never lock a branch like the one
 above on them (see [Knowing the caller](./knowing-the-caller.md#client-is-written-by-the-page)).
