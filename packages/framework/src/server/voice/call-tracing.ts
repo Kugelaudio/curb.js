@@ -1,7 +1,8 @@
 import type { Attributes } from "@opentelemetry/api";
 
 import { startCallTrace } from "../../call-spans.js";
-import { attachCallTrace, type CallTrace } from "../../call-trace.js";
+import { attachCallTrace, type CallTrace, type ConsultTraceEvent } from "../../call-trace.js";
+import { isPhoneCall } from "../../phone-call.js";
 import type { AgentSessionBundle } from "../connection.js";
 import type { VoiceSessionHandle, VoiceSessionStartOptions } from "./orchestration.js";
 
@@ -22,8 +23,19 @@ export async function traceCall<Options extends Pick<VoiceSessionStartOptions, "
       // What a transfer came to is in the call's record too, with how long the caller waited
       // for it and the number it went to, so whoever reads the record can tell destinations
       // apart. That number is the author's own; it stays off the spans.
-      transfer: (outcome, durationMs, to) =>
-        options.reporter?.event("transfer", { outcome, ...(to ? { to } : {}) }, durationMs),
+      transfer: (outcome, durationMs, to, how) =>
+        options.reporter?.event(
+          "transfer",
+          { outcome, ...(to ? { to } : {}), ...(how?.warm ? { warm: true } : {}) },
+          durationMs,
+        ),
+      // A warm transfer's consultation, step by step, beside the caller's own turns: both legs
+      // of the call in one record. What the person at the number said is a consult turn, never
+      // a caller turn.
+      consult: (event) => {
+        const { kind, durationMs, ...payload } = event as ConsultTraceEvent & { durationMs?: number };
+        options.reporter?.event(`transfer_consult_${kind}`, payload, durationMs);
+      },
       // The person taking over reads why the call came to them and what was already collected.
       handoff: (record) => options.reporter?.event("handoff", record),
       callbackRequest: (record) => options.reporter?.event("callback_request", record),
@@ -68,13 +80,13 @@ export async function traceCall<Options extends Pick<VoiceSessionStartOptions, "
 
 /**
  * What the call's own span says about the call. The channel is known once the caller is: a
- * caller with a phone number is on a phone line. Never the number: that is the caller's data.
+ * phone call (`isPhoneCall`), also one whose number is withheld, or a web call. Never the
+ * number: that is the caller's data.
  */
 function callAttributes(bundle: AgentSessionBundle): Attributes {
   const info = bundle.runtime.info.snapshot();
   const direction = info["call.direction"];
-  const phoneNumber = info["caller.phoneNumber"];
-  const onPhone = typeof phoneNumber === "string" && phoneNumber.trim() !== "";
+  const onPhone = isPhoneCall(info);
   return {
     ...(typeof info["caller.identity"] === "string" ? { "curb.call.channel": onPhone ? "phone" : "web" } : {}),
     ...(typeof direction === "string" ? { "curb.call.direction": direction } : {}),

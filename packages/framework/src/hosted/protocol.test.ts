@@ -5,6 +5,7 @@ import {
   PROTOCOL_SCHEMAS,
   protocolJsonSchema,
   renderProtocolJsonSchema,
+  StartCallRequest,
   type ProtocolTypeName,
 } from "./protocol.js";
 
@@ -89,4 +90,25 @@ describe("protocol fixtures", () => {
       expect(PROTOCOL_SCHEMAS[fixture.type].safeParse(fixture.value).success).toBe(false);
     });
   }
+
+  // A rule only Zod knows (a `.refine()`) is missing from the published schema, which hosts in
+  // other languages and the self-host smoke validate with: the emitted schema must agree too.
+  it("agrees with the emitted JSON Schema on every fixture", async () => {
+    const { schemaValidator } = (await import(here("../../../../scripts/lib/json-schema-lite.mjs"))) as {
+      schemaValidator: (document: unknown) => { validate: (name: string, value: unknown) => string[] };
+    };
+    const schema = schemaValidator(protocolJsonSchema());
+    const disagree = [
+      ...fixtures("valid").filter((f) => schema.validate(f.type, f.value).length > 0).map((f) => `valid/${f.file}`),
+      ...fixtures("invalid").filter((f) => schema.validate(f.type, f.value).length === 0).map((f) => `invalid/${f.file}`),
+    ];
+    expect(disagree).toEqual([]);
+  });
+
+  it("names call.fromE164 when a withheld call carries a number", () => {
+    const withheld = fixtures("invalid").find((f) => f.file === "StartCallRequest.phone_withheld_with_number.json")!;
+    const parsed = StartCallRequest.safeParse(withheld.value);
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["call.fromE164"]);
+  });
 });

@@ -440,6 +440,33 @@ describe("runManaged calls", () => {
     await running;
   });
 
+  it("hands the start request's phone call to the call, and refuses one whose number is not E.164", async () => {
+    const log = quiet();
+    const join = vi.fn(async (_config: { sessionId?: string; call?: unknown }) => fakeSession());
+    const running = runManaged({ address: "127.0.0.1:0", maxSessions: 2 }, { warm: async () => fakeWarm(), join });
+    const ready = await waitFor(() => hostedLines(log).find((line) => line.event === "ready"));
+    const address = String(ready.address);
+
+    const room = { realtimeUrl: "wss://rooms.invalid", realtimeToken: "t" };
+    const call = { toE164: "+493012345678", fromWithheld: true };
+    expect((await http(address, "/v1/sessions", "POST", { sessionId: "s1", ...room, call })).status).toBe(202);
+    expect((await http(address, "/v1/sessions", "POST", { sessionId: "s2", ...room })).status).toBe(202);
+    const placeholder = { fromE164: "caller-7c9e6679", toE164: "+493012345678", fromWithheld: false };
+    const refused = await http(address, "/v1/sessions", "POST", { sessionId: "s3", ...room, call: placeholder });
+    expect(refused.status).toBe(400);
+    expect(JSON.parse(refused.body)).toMatchObject({ error: "invalid_request" });
+    expect(refused.body).toContain("call.fromE164");
+
+    const bySession = new Map(join.mock.calls.map(([config]) => [config.sessionId, config]));
+    expect(bySession.get("s1")?.call).toEqual(call);
+    expect(bySession.get("s2")).not.toHaveProperty("call");
+    expect(bySession.has("s3")).toBe(false);
+
+    for (const sessionId of ["s1", "s2"]) await http(address, `/v1/sessions/${sessionId}`, "DELETE");
+    expect((await http(address, "/v1/runner/drain", "POST")).status).toBe(202);
+    await running;
+  });
+
   it("hands the start request's direction to the call, and none when it states none", async () => {
     const log = quiet();
     const join = vi.fn(async (_config: { sessionId?: string; direction?: string }) => fakeSession());

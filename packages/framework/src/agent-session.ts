@@ -260,6 +260,26 @@ export class AgentSession {
     return this.llmLog.records;
   }
 
+  /**
+   * One request to this session's model outside the conversation, such as a warm transfer's
+   * reading of a reply at the transfer number: recorded in {@link llmTrace} like every step and
+   * held to the same timeout. Rejects when `signal` aborts, the model fails or the time runs out.
+   */
+  async ask(request: AgentRunRequest, signal?: AbortSignal): Promise<AgentRunResponse> {
+    const call = this.llmLog.sent(request);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
+    const aborted = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    try {
+      return await untilAborted(this.llm({ ...request, signal: aborted }), aborted);
+    } catch (error) {
+      this.llmLog.failed(call, describeError(error));
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** The action waiting for the caller's yes (`<Tool confirm>`), or null. Treat as read-only. */
   get pendingConfirmation(): PendingConfirmation | null {
     return this.pending;
@@ -465,7 +485,8 @@ export class AgentSession {
     if (signal?.aborted) cancel.abort();
     else signal?.addEventListener("abort", onCancel, { once: true });
     try {
-      if (cancel.signal.aborted) {
+      // No turn runs for a call the agent left: whatever arrives now is not for it to answer.
+      if (cancel.signal.aborted || this.runtime.leftCall) {
         yield { type: "done", reply: "" };
         return;
       }
@@ -483,6 +504,13 @@ export class AgentSession {
         return;
       }
       if (admission === "cancelled") {
+        yield { type: "done", reply: "" };
+        return;
+      }
+      // The agent left the call while this turn waited for the one that put the caller through:
+      // it is admitted now and has nothing to answer. Nothing of it reaches the transcript.
+      if (this.runtime.leftCall) {
+        this.turns.leave();
         yield { type: "done", reply: "" };
         return;
       }
@@ -580,6 +608,9 @@ export class AgentSession {
       const confirms = (name: string) => this.runtime.confirms(name);
       while (true) {
         controller.signal.throwIfAborted();
+        // The agent left the call (a warm transfer put the caller through): the conversation
+        // is over for it. No step follows, whatever the model would say to a tool's result.
+        if (this.runtime.leftCall) break;
         if (steps >= this.maxSteps) {
           unanswered = {
             kind: "step_limit",

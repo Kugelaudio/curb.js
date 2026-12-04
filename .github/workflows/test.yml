@@ -1,30 +1,33 @@
 name: test
 
-# Linux runs every suite. macOS runs the framework and scaffolder unit tests on the engines floor.
-# Windows is supported through WSL, which is Linux, so it has no job of its own.
-# A pull request runs only the suites its changes can affect
-# (scripts/affected.mjs); main runs them all. check:independence always runs, on everything.
-# gate is the required check: it always reports, so a pull request that skips test can merge.
-# The test and package jobs run on curb-js-runner, this repository's self-hosted runner. affected
-# suites and gate take seconds and run on curb-js-light, a runner of their own, so they never wait
-# behind a test job.
+# Linux runs every suite, in a few jobs side by side per Node version. macOS runs the
+# framework and scaffolder unit tests on the engines floor, on main only. Windows is supported
+# through WSL, which is Linux, so it has no job of its own.
 #
-# A test leg's steps should finish in well under 20 minutes. Its 40-minute timeout is a margin for
-# a busy machine, not room to grow into. What runs on one Node only (the static
-# browser build and the tarballs) is the package job, which runs beside the legs instead of
-# after one of them.
+# scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
+# affect (scripts/affected.mjs), except that a change inside the framework, not its public surface,
+# does not ask for the suites built on it (examples, compat, smoke, browser, package); main asks for
+# all of them. Of those, a check runs only when no green result exists for the hash of its inputs. A
+# check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, and the
+# Linux job's decide step summary links it. check:independence always runs, on everything.
+# gate is the required check: it always reports, so a pull request whose checks are all reused or not
+# needed can merge.
+# publish.yml's verify job runs every suite before a release, reusing nothing.
 #
-# Self-hosted runners persist between jobs, so a fork's pull request runs the same jobs on a
-# GitHub-hosted runner instead. It must run them, not skip them: gate passes a skipped job. Each
-# runs-on names who may use a self-hosted runner, so anything else lands on the hosted one, and
-# scripts/workflow-safety.test.mjs holds every job to that. pull_request reads this file from the
-# pull request, so a fork could edit runs-on: approving its run is what stops that.
+# Every job runs on a GitHub-hosted runner, a fresh machine per job. A fork's pull request runs the
+# same jobs. It must run them, not skip them: gate passes a skipped job.
+# scripts/workflow-safety.test.mjs holds every job to a hosted runner or its fork-safe expression.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: Run every check, reusing no earlier green result
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,78 +42,229 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  affected:
-    name: affected suites
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'curb-js-light' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    outputs:
-      suites: ${{ steps.affected.outputs.suites }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      # The runner image puts no node or npm on PATH; every job brings its own.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22.12'
-      - id: affected
-        run: node scripts/affected.mjs
-      - run: npm run check:independence
-
+  # The Linux checks, in groups of about the same length that run side by side.
   test:
-    name: test (Node ${{ matrix.node }})
-    needs: affected
-    if: needs.affected.outputs.suites != '' && needs.affected.outputs.suites != 'website'
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'curb-js-runner' || 'ubuntu-24.04' }}
+    name: test (Linux, Node ${{ matrix.node }}, ${{ matrix.suites }})
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      # Reads the proofs, the artifacts of earlier runs.
+      actions: read
+    # What the macOS job runs; every leg writes the same lists.
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+      macos-runs: ${{ steps.decide.outputs.macos-runs }}
     strategy:
       fail-fast: false
+      # A pull request runs the engines floor, which '22' would skip by resolving to the newest
+      # 22.x. main runs both majors the README promises.
       matrix:
-        # A pull request runs the engines floor, which '22' would skip by resolving to the newest
-        # 22.x. main runs both majors the README promises.
         node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
+        # Each Linux suite is in exactly one group. types comes last in its job (see its step).
+        suites: [framework, examples, package browser, scripts scaffolders smoke, compat types]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its base, which a pull request's change is measured against.
+          fetch-depth: 2
           persist-credentials: false
-      # A self-hosted runner keeps ~/.npm on its own disk, so only a hosted one restores it from
-      # GitHub's cache.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-      # A damaged cache fails npm ci instead of being refetched, so it goes and the install runs again.
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      # tsc skips output it believes is written, so the tsbuildinfo and the output are kept together.
-      - name: npm run build
-        if: contains(needs.affected.outputs.suites, 'framework')
+      # Which checks this leg runs (scripts/ci-key.mjs), in this job rather than one of its own.
+      - id: decide
         env:
-          TSC_CACHE: ${{ hashFiles('package-lock.json') }}-${{ matrix.node }}
-        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/$TSC_CACHE/info" --outDir "$HOME/.cache/curb-tsc/$TSC_CACHE/dist"
-      - run: npm test --workspace packages/framework
-        if: contains(needs.affected.outputs.suites, 'framework')
-      - run: npm test --workspace packages/create-curb.js
-        if: contains(needs.affected.outputs.suites, 'scaffolders')
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_NODE: ${{ matrix.node }}
+          CI_SUITES: ${{ matrix.suites }}
+        run: node scripts/ci-key.mjs
+      - if: ${{ matrix.node == '22.12' && matrix.suites == 'framework' }}
+        run: npm run check:independence
+      # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
+      # the OS and the install's environment are the same as in main's last install; npm ci runs only
+      # when they are not, so a manifest the lockfile disagrees with still fails it. The install
+      # scripts root allows (esbuild, sharp, ...) write only inside node_modules. Only main saves.
+      - id: modules
+        if: ${{ steps.decide.outputs.checks != ' ' }}
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
+      - id: install
+        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
+      # looks it up by name. Every check runs even after another one failed, so each gets its answer.
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - id: framework
+        name: npm test --workspace packages/framework
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
+        # On a pull request, the unit test files its change reaches by the import graph: those that
+        # change no shared state share one module cache per worker (--no-isolate, about half the
+        # time), the others run isolated. Main and the release run every file isolated.
+        env:
+          SHARED: ${{ steps.decide.outputs.shared_framework }}
+          ISOLATED: ${{ steps.decide.outputs.isolated_framework }}
+          ALL: ${{ steps.decide.outputs.files_framework == '' }}
+        run: |
+          if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
+          failed=0
+          if [ -n "$SHARED" ]; then npm test --workspace packages/framework -- --no-isolate $SHARED || failed=1; fi
+          if [ -n "$ISOLATED" ]; then npm test --workspace packages/framework -- $ISOLATED || failed=1; fi
+          exit "$failed"
+      - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_framework }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: scaffolders
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
+        run: npm test --workspace packages/create-curb.js
+      - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_scaffolders }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
       # A test that hangs fails with its name after two minutes instead of using up the job.
-      - run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-        if: contains(needs.affected.outputs.suites, 'scripts')
-      - run: npm run check:examples
-        if: contains(needs.affected.outputs.suites, 'examples')
-      - run: npm run check:compat
-        if: contains(needs.affected.outputs.suites, 'compat')
-      - run: npm run smoke:self-host
-        if: contains(needs.affected.outputs.suites, 'smoke')
+      - id: scripts
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
+        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+      - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_scripts }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: examples
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
+        run: npm run check:examples
+      - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_examples }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: compat
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
+        run: npm run check:compat
+      - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_compat }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: smoke
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
+        run: npm run smoke:self-host
+      - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_smoke }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: browser
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
+        run: npm run check:browser
+      - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_browser }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
+      # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
+      # a preview so that the channel's own paths run.
+      - id: package
+        name: Pack, install and dry-run the tarballs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
+        env:
+          VERSION: 0.0.0-preview.0
+        run: |
+          mkdir out
+          node scripts/npm-package.mjs "$VERSION" out
+          node scripts/release-install-test.mjs out
+          # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
+          for name in curb.js create-curb.js create-curb create-kugelaudio; do
+            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz"
+          done
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_package }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      # Last: tsc writes packages/framework/dist/, which no check before it should see.
+      # The type check is incremental: its build info and output come back from main's last run with
+      # the same lockfile, tsconfig and Node, and tsc checks again only what changed since. A push to
+      # main or a dispatch saves them (a push whose type check was reused saves nothing, so a fresh
+      # dispatch warms it); pull requests only read, so they take no cache space.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/curb-tsc
+          key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
+      - id: types
+        name: npm run build
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+      - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_types }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/curb-tsc
+          key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
 
+  # macOS runs on main only (the release runs it too): the framework and scaffolder unit tests.
   test-macos:
     name: test (macOS, Node 22.12)
-    needs: affected
-    if: contains(needs.affected.outputs.suites, 'framework') || contains(needs.affected.outputs.suites, 'scaffolders')
+    needs: test
+    if: ${{ !cancelled() && needs.test.outputs.macos-runs == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 40
+    strategy:
+      matrix: ${{ fromJSON(needs.test.outputs.macos) }}
     defaults:
       run:
         shell: bash
@@ -125,84 +279,116 @@ jobs:
           node-version: '22.12'
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - run: npm test --workspace packages/framework
-        if: contains(needs.affected.outputs.suites, 'framework')
-      - run: npm test --workspace packages/create-curb.js
-        if: contains(needs.affected.outputs.suites, 'scaffolders')
-
-  # What one Node is enough for, beside the test legs rather than after one of them.
-  package:
-    name: package (Node 22.12)
-    needs: affected
-    if: contains(needs.affected.outputs.suites, 'browser') || contains(needs.affected.outputs.suites, 'package')
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'curb-js-runner' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
+      # looks it up by name. Every check runs even after another one failed, so each gets its answer.
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - id: framework
+        name: npm test --workspace packages/framework
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
+        run: npm test --workspace packages/framework
+      - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          name: pass-${{ matrix.key_framework }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: scaffolders
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scaffolders ') }}
+        run: npm test --workspace packages/create-curb.js
+      - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          node-version: '22.12'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - run: npm run check:browser
-        if: contains(needs.affected.outputs.suites, 'browser')
-      # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
-      # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
-      # a preview so that the channel's own paths run.
-      - name: Pack, install and dry-run the tarballs
-        if: contains(needs.affected.outputs.suites, 'package')
-        env:
-          VERSION: 0.0.0-preview.0
-        run: |
-          mkdir out
-          node scripts/npm-package.mjs "$VERSION" out
-          node scripts/release-install-test.mjs out
-          # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
-          for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz"
-          done
+          name: pass-${{ matrix.key_scaffolders }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
 
   # The site has its own lockfile and a higher Node floor, so it is not a row of test.
   website:
-    needs: affected
-    if: contains(needs.affected.outputs.suites, 'website')
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'curb-js-runner' || 'ubuntu-24.04' }}
+    name: website (Node 24)
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reads the proofs, the artifacts of earlier runs.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its base, which a pull request's change is measured against.
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # The job decides for itself, with the runner's own Node, so it does not wait for the Linux job.
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_JOB: website
+          CI_SUITES: website
+          CI_NODE: '24'
+        run: node scripts/ci-key.mjs
+      - if: ${{ steps.decide.outputs.checks != ' ' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache: npm
           cache-dependency-path: website/package-lock.json
-      - run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
+      # looks it up by name. Every check runs even after another one failed, so each gets its answer.
+      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
+      # check runs, and none earns a proof, on a broken setup.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - id: website
+        name: npm ci, test and build the site
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' website ') }}
         working-directory: website
-      - run: npm test
-        working-directory: website
-      - run: npm run build
-        working-directory: website
+        run: |
+          npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+          npm test
+          npm run build
+      - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_website }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
 
   gate:
-    needs: [affected, test, test-macos, package, website]
+    needs: [test, test-macos, website]
     if: always()
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'curb-js-light' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      # On main, to tell the merged pull request's author that main failed after it.
+      pull-requests: write
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          AFFECTED: ${{ needs.affected.result }}
           TEST: ${{ needs.test.result }}
           MACOS: ${{ needs.test-macos.result }}
-          PACKAGE: ${{ needs.package.result }}
           WEBSITE: ${{ needs.website.result }}
         run: |
-          echo "affected: $AFFECTED, test: $TEST, macos: $MACOS, package: $PACKAGE, website: $WEBSITE"
-          [ "$AFFECTED" = success ]
-          for result in "$TEST" "$MACOS" "$PACKAGE" "$WEBSITE"; do
-            [ "$result" = success ] || [ "$result" = skipped ]
-          done
+          echo "test: $TEST, macos: $MACOS, website: $WEBSITE"
+          # The Linux and website jobs always run: each decides which of its checks to run.
+          [ "$TEST" = success ]
+          [ "$WEBSITE" = success ]
+          [ "$MACOS" = success ] || [ "$MACOS" = skipped ]
+      # Main runs the integration tests a pull request leaves out, so a failure here belongs to the
+      # pull request that merged it: its author gets a comment with this run.
+      - name: Tell the merged pull request's author
+        if: ${{ failure() && github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq 'map(select(.merged_at != null)) | .[0] // empty | "\(.number) \(.user.login)"' 2>/dev/null || true)
+          [ -n "$pr" ] || { echo "no merged pull request has $SHA"; exit 0; }
+          read -r number author <<< "$pr"
+          gh pr comment "$number" -R "$GITHUB_REPOSITORY" --body "@$author the test workflow failed on main after this pull request merged ($SHA): $RUN. Main runs the integration tests a pull request leaves out; please fix or revert."

@@ -13,6 +13,8 @@ import type { VoiceCallRoom } from "./server/voice/call-room.js";
 import { startVoiceAgent } from "./server/voice/livekit-host/host.js";
 import { KugelSTT } from "./server/voice/livekit-host/kugel-stt-plugin.js";
 import { KugelTTS } from "./server/voice/livekit-host/kugel-tts-plugin.js";
+import { warmTransferHostOf } from "./blocks/transfer-call/warm.js";
+import { LEFT_CALL_CLOSE_AFTER_MS } from "./server/voice/livekit-host/host.js";
 import { createTransferAudio, publishTransferTrack, TRANSFER_AUDIO_SAMPLE_RATE } from "./server/voice/livekit-host/transfer-audio.js";
 import { startS2sCall } from "./server/voice/s2s/call.js";
 
@@ -358,6 +360,77 @@ it("startVoiceAgent.close() cancels an armed caller watchdog timer", async () =>
   expect(vi.getTimerCount()).toBe(1);
   await handle.close();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+/** A call whose room records its disconnects and lets the test report one. */
+async function callOnRoom() {
+  let reportDisconnected: (reason: string) => void = () => {};
+  const disconnect = vi.fn(async () => {});
+  const room: VoiceCallRoom = { ...emptyRoom(), disconnect, onDisconnected: (listener) => void (reportDisconnected = listener) };
+  const options = callOptions(room);
+  const { providers } = suppliedProviders(options.bundle);
+  const onClosed = vi.fn();
+  const event = vi.fn();
+  const reporter = { turn: vi.fn(), event, finish: vi.fn(async () => {}), count: vi.fn(), host: vi.fn(() => true), undelivered: 0 };
+  const handle = await startVoiceAgent({ ...options, providers, vad: fakeVad, onClosed, reporter: reporter as never });
+  const host = warmTransferHostOf(options.bundle.runtime.info)!;
+  return { handle, host, runtime: options.bundle.runtime, disconnect, onClosed, event, reportDisconnected: (reason: string) => reportDisconnected(reason) };
+}
+
+describe("leaving a call a warm transfer put through", () => {
+  it("leaves the caller's room at once and for good, without ending the session", async () => {
+    const call = await callOnRoom();
+    call.runtime.setEndCallRequest(() => {});
+
+    await call.host.leave();
+
+    // Out of the room, and the conversation is over for the agent: no model step, no hang-up.
+    expect(call.disconnect).toHaveBeenCalledTimes(1);
+    expect(call.runtime.leftCall).toBe(true);
+    expect(call.event).toHaveBeenCalledWith("transfer_agent_left", {});
+    // Leaving is not the end of the call: the caller and the person are still talking, and a
+    // host that heard the session ended could cut them off.
+    expect(call.onClosed).not.toHaveBeenCalled();
+
+    // The room reports the disconnect the agent asked for. That is no lost call either.
+    call.reportDisconnected("CLIENT_INITIATED");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(call.onClosed).not.toHaveBeenCalled();
+
+    // Leaving twice is leaving once.
+    await call.host.leave();
+    expect(call.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the session when the host of the call ends it", async () => {
+    const call = await callOnRoom();
+    await call.host.leave();
+
+    await call.handle.close();
+
+    expect(call.onClosed).toHaveBeenCalledTimes(1);
+    // The room was left once, when the agent left.
+    expect(call.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a session nobody ended, long after the agent left", async () => {
+    vi.useFakeTimers();
+    const call = await callOnRoom();
+    await call.host.leave();
+
+    await vi.advanceTimersByTimeAsync(LEFT_CALL_CLOSE_AFTER_MS - 1_000);
+    expect(call.onClosed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(call.onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers nothing typed into a call the agent left", async () => {
+    const call = await callOnRoom();
+    await call.host.leave();
+
+    await expect(call.handle.sendText("Hello? Anyone there?")).resolves.toBeUndefined();
+    expect(call.onClosed).not.toHaveBeenCalled();
+  });
 });
 
 it("startS2sCall.close() cancels an armed caller watchdog timer", async () => {

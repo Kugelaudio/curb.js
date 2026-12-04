@@ -162,6 +162,55 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "call": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "fromWithheld": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "fromE164": {
+                  "not": {}
+                },
+                "toE164": {
+                  "type": "string",
+                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                },
+                "carrierVerified": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fromWithheld"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "fromWithheld": {
+                  "type": "boolean",
+                  "const": false
+                },
+                "fromE164": {
+                  "type": "string",
+                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                },
+                "toE164": {
+                  "type": "string",
+                  "pattern": "^\\+[1-9]\\d{1,14}$"
+                },
+                "carrierVerified": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "fromWithheld"
+              ]
+            }
+          ]
         }
       },
       "required": [

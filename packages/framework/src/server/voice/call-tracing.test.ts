@@ -80,6 +80,46 @@ describe("a traced call", () => {
     expect(JSON.stringify(root!.events)).not.toContain("Anna");
   });
 
+  it("writes a warm transfer's decision with its timings in the record and on the span, never what was said", async () => {
+    const call = bundle();
+    const event = vi.fn();
+    const reporter = { turn: vi.fn(), event, finish: vi.fn(async () => {}), undelivered: 0 };
+    let closed = () => {};
+    await traceCall({ bundle: call, reporter, onClosed: () => {} }, async (options) => {
+      closed = options.onClosed!;
+      return handle();
+    });
+
+    const callTrace = callTraceOf(call.runtime.info)!;
+    callTrace.consult({ kind: "turn", transferId: "t-1", speaker: "target", text: "Yes, put Anna through." });
+    callTrace.consult({ kind: "decision", transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400, reply: "answer", greets: false });
+    closed();
+
+    expect(event.mock.calls).toEqual([
+      ["transfer_consult_turn", { transferId: "t-1", speaker: "target", text: "Yes, put Anna through." }, undefined],
+      [
+        "transfer_consult_decision",
+        { transferId: "t-1", decision: "yes", attempt: 1, readMs: 1800, waitedMs: 400, reply: "answer", greets: false },
+        undefined,
+      ],
+    ]);
+    const [root] = exporter.getFinishedSpans();
+    expect(root!.events.map((span) => [span.name, span.attributes])).toEqual([
+      [
+        "consult_decision",
+        {
+          "curb.transfer.decision": "yes",
+          "curb.transfer.attempt": 1,
+          "curb.transfer.read_ms": 1800,
+          "curb.transfer.waited_ms": 400,
+          "curb.transfer.reply": "answer",
+          "curb.transfer.greets": false,
+        },
+      ],
+    ]);
+    expect(JSON.stringify(root!.events)).not.toContain("Anna");
+  });
+
   it("spans the session from before it starts until it has closed", async () => {
     const call = bundle();
     call.runtime.updateInfo({ "call.direction": "inbound" });
@@ -135,6 +175,15 @@ describe("a traced call", () => {
     const [web, empty] = exporter.getFinishedSpans();
     expect(web!.attributes["curb.call.channel"]).toBe("web");
     expect(empty!.attributes["curb.call.channel"]).toBeUndefined();
+  });
+
+  it("says a caller who withheld their number is on the phone", async () => {
+    const withheld = bundle();
+    let closed = () => {};
+    await traceCall({ bundle: withheld, onClosed: () => {} }, async (options) => ((closed = options.onClosed), handle()));
+    withheld.runtime.updateInfo({ "caller.identity": "caller-1", "call.channel": "phone", "caller.phoneNumberWithheld": true });
+    closed();
+    expect(exporter.getFinishedSpans()[0]!.attributes["curb.call.channel"]).toBe("phone");
   });
 
   it("leaves the skill the rewound runtime is no longer in", async () => {

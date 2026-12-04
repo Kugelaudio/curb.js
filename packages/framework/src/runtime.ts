@@ -160,6 +160,8 @@ export class AgentSiteRuntime {
    * (see `setEndCallRequest`, and `installEndCallTool` for why the tool only
    * exists while it is set). */
   private endCallRequest: EndCallRequest | null = null;
+  /** True once the agent left the live call for good (see `leaveCall`). */
+  private left = false;
   /** The hosted call this runtime serves (`useSession().call`); null until one is bound. */
   private call: CallView | null = null;
   /** Told when a skill opens without its declared info (see `onSkillInfoMissing`). */
@@ -532,6 +534,24 @@ export class AgentSiteRuntime {
     this.endCallRequest = request;
     if (!request) this.toolErrors.delete(END_CALL_TOOL_NAME);
     this.refresh("update");
+  }
+
+  /**
+   * The agent left the live call for good while the call goes on without it: a warm transfer
+   * put the caller through, and the voice host left the room. The conversation is over for the
+   * agent from here: the session runs no further model step and no further turn
+   * ({@link leftCall}), and `end_call` goes, since there is nothing left for the agent to hang
+   * up. The voice host calls this; nothing takes it back.
+   */
+  leaveCall(): void {
+    if (this.left) return;
+    this.left = true;
+    this.setEndCallRequest(null);
+  }
+
+  /** Whether the agent left the live call ({@link leaveCall}). */
+  get leftCall(): boolean {
+    return this.left;
   }
 
   /**

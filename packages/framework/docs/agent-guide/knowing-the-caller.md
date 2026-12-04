@@ -5,8 +5,34 @@ came from, the email of a logged-in visitor. Use it so the agent does not have t
 
 | Hook | What it reads | Can you trust it |
 |---|---|---|
-| `useAgentInfo()` | What the call knows: `caller.phoneNumber`, `call.direction` and more ([the full list](./voice-sessions.md#how-a-call-opens)) | Yes, the framework or your host set it |
+| `useCaller()` | Who is on the phone: their number, or that they withheld it | Yes, your host or the phone line set it; a number is still not proof of identity |
+| `useCall()` | The call: on the phone or not, its direction, the agent's own number | Yes, the framework or your host set it |
+| `useAgentInfo()` | Everything the call knows, your host's own keys too ([the full list](./voice-sessions.md#how-a-call-opens)) | Yes, the framework or your host set it |
 | `useClient()` | What the caller's page said, the `client.*` keys | No, anyone can edit a link |
+
+## The caller's number
+
+`useCaller()` gives the number of the person on the phone, `phoneNumber`, only when it is a real
+one, and `phoneNumberWithheld: true` when they withheld it. A withheld or unknown number leaves
+`phoneNumber` undefined, and the call is still a phone call: `useCall().onPhone` is true and a
+transfer still works. `useCall().agentNumber` is the number of yours that rang. The hooks read the
+info keys `caller.phoneNumber`, `caller.phoneNumberWithheld`, `call.channel` and `call.agentNumber`. Each route
+has one source for these keys: your host's `call` block, or on the LiveKit worker the phone line
+([which route reads what](./voice-sessions.md#how-a-call-opens)).
+
+```tsx
+import { Text, useCaller } from "curb";
+
+function CallerNumber() {
+  const { phoneNumber: number, phoneNumberWithheld: withheld } = useCaller();
+  if (number) return <Text>The caller is calling from {number}. To call back, ask whether that number is the right one.</Text>;
+  if (withheld) return <Text>The caller withheld their number. To call back, ask for a number.</Text>;
+  return null;
+}
+```
+
+Look the number up in your own contacts from a tool rather than rendering a record by it. Do not
+log it.
 
 ## `client.*` is written by the page
 

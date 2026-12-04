@@ -69,8 +69,9 @@ export type {
   SettingsOrigin,
   SettingsRefusalCode,
 } from "./settings-update.js";
-export { useAgentInfo, useClient, useVariant } from "./info-context.js";
+export { useAgentInfo, useCall, useCaller, useClient, useVariant } from "./info-context.js";
 export type { ClientInfo } from "./info-context.js";
+export type { CallerInfo, CallInfo } from "./call-info.js";
 export { createAgentStore } from "./agent-state.js";
 export {
   HostTimeoutError,

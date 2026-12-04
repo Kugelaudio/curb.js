@@ -3,7 +3,8 @@ import type { AudioFrame } from "@livekit/rtc-node";
 import { trace } from "@opentelemetry/api";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { useState } from "react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi, type TestContext } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -56,7 +57,43 @@ function fakePage() {
   return box;
 }
 
-const ran: string[] = [];
+/** What one test opened and the tools its call ran. Each test has its own, so the tests can run side
+ * by side: most of their time is the call's own waits (quiet spells, check-ins, retries). */
+type TestScope = { open: Array<() => Promise<void>>; ran: string[] };
+const scopes = new AsyncLocalStorage<TestScope>();
+// Vitest clears every mock's history before each test (clearMocks), which in concurrent tests empties
+// the mocks of the tests still running. Every mock here is made for one call, so nothing needs it.
+vi.setConfig({ clearMocks: false });
+function scope(): TestScope {
+  const current = scopes.getStore();
+  if (!current) throw new Error("a call outside a test's scope");
+  return current;
+}
+/** A test in a scope of its own. What it opened closes when it ends, newest first (the call hangs
+ * up before its model goes away), in the test's own onTestFinished: that runs with its own timeout,
+ * and also after a test that timed out, before the next test of the file starts. */
+function scoped(fn: () => Promise<void>) {
+  return async ({ onTestFinished }: TestContext) => {
+    const own: TestScope = { open: [], ran: [] };
+    let finished = false;
+    // A test that timed out keeps running; what it opens after that closes at once.
+    own.open.push = (...cleanups) => {
+      if (finished) for (const cleanup of cleanups) void cleanup();
+      else Array.prototype.push.apply(own.open, cleanups);
+      return own.open.length;
+    };
+    onTestFinished(async () => {
+      finished = true;
+      for (const cleanup of own.open.splice(0).reverse()) await cleanup();
+    });
+    await scopes.run(own, fn);
+  };
+}
+/** Side by side with the others in its block (at most vitest's maxConcurrency at once). */
+const callIt = (name: string, fn: () => Promise<void>) => it.concurrent(name, scoped(fn));
+/** On its own: it changes something every call shares, the process's environment or the global
+ * tracer provider. */
+const aloneIt = (name: string, fn: () => Promise<void>) => it(name, scoped(fn));
 
 function ReportClaim() {
   const [verified, setVerified] = useState(false);
@@ -68,7 +105,7 @@ function ReportClaim() {
         description="Check the policy."
         schema={z.object({ policy: z.string() })}
         onSubmit={({ policy }) => {
-          ran.push(`verify_policy ${policy}`);
+          scope().ran.push(`verify_policy ${policy}`);
           setVerified(true);
           return { ok: true, message: "Verified." };
         }}
@@ -80,7 +117,7 @@ function ReportClaim() {
           schema={z.object({ slot: z.string() })}
           confirm={({ slot }) => `Book ${slot}: is that right?`}
           onSubmit={({ slot }) => {
-            ran.push(`book_meeting ${slot}`);
+            scope().ran.push(`book_meeting ${slot}`);
             return { ok: true, message: `Booked ${slot}.` };
           }}
         />
@@ -175,7 +212,7 @@ function agentTrack({ voice = true } = {}) {
 async function call(options: CallOptions & { greeting?: string; drops?: boolean; language?: string } = {}) {
   const model = await startFakeLiveModel({ greeting: options.greeting, drops: options.drops });
   const s2s = openai.live({ baseURL: model.baseURL, voice: "marin", ...(options.language ? { language: options.language } : {}) });
-  open.push(async () => void (await model.close()));
+  scope().open.push(async () => void (await model.close()));
   const parts = await callOn(s2s, options, () => model.start() !== undefined);
   return { model, ...parts };
 }
@@ -264,25 +301,19 @@ async function callOn(s2s: S2sDescriptor, options: CallOptions, started: () => b
   const mic = { speaking: false };
   const microphone = setInterval(() => page.input?.push(mic.speaking ? SPEECH : Buffer.alloc(3200)), 100);
   const said = (role: "user" | "assistant") => session.messages.filter((m) => m.role === role && m.content && !("kind" in m && m.kind)).map((m) => m.content);
-  open.push(async () => {
+  scope().open.push(async () => {
     clearInterval(microphone);
     await handle.close();
   });
   return { session, runtime, handle, llm, said, closed, record, mic, spoken };
 }
-const open: Array<() => Promise<void>> = [];
 /** session.start holds these and nothing else. */
 const LIVE_SESSION_FIELDS = ["audio", "delegation", "instructions", "model"];
 
 beforeAll(() => initializeLogger({ pretty: false, level: "silent" }));
-afterEach(async () => {
-  ran.length = 0;
-  // Newest first: the call hangs up before its model goes away.
-  for (const cleanup of open.splice(0).reverse()) await cleanup();
-});
 
 describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
-  it("starts the model with the agent's prompt and what it can hand over, and no speech providers", async () => {
+  callIt("starts the model with the agent's prompt and what it can hand over, and no speech providers", async () => {
     const { model } = await call();
     const start = model.start();
     expect(model.authorization).toEqual(["Bearer test-key"]);
@@ -296,7 +327,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(start.instructions).not.toMatch(/read_skill|end_call/);
   });
 
-  it("tells a stock client's model the call's language, in that language, in the field the model reads", async () => {
+  callIt("tells a stock client's model the call's language, in that language, in the field the model reads", async () => {
     const { model } = await call({ language: "de" });
     const start = model.start();
     expect(Object.keys(start).sort()).toEqual(LIVE_SESSION_FIELDS);
@@ -305,7 +336,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(start.instructions).not.toContain("A back office works behind you");
   });
 
-  it("keeps the agent's <Instruction> procedure for llm, out of what the model reads", async () => {
+  callIt("keeps the agent's <Instruction> procedure for llm, out of what the model reads", async () => {
     const { model, llm } = await call({ steps: [{ text: "Policy noted." }] });
     expect(model.start().instructions).not.toContain(PROCEDURE);
     model.callerSays("My policy is P-1.", { delegate: true });
@@ -313,7 +344,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(JSON.stringify(llm.mock.calls[0])).toContain(PROCEDURE);
   });
 
-  it("reports the back office's tool calls to the call's record, in the shape a cascaded call does", async () => {
+  callIt("reports the back office's tool calls to the call's record, in the shape a cascaded call does", async () => {
     const { model, record, session } = await call({
       steps: [
         { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
@@ -332,7 +363,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(session.messages.flatMap((message) => ("toolCalls" in message ? (message.toolCalls ?? []) : [])).map((tool) => tool.name)).toEqual(["read_skill", "verify_policy"]);
   });
 
-  it("reports a call held for the caller's yes as held, with its read-back", async () => {
+  callIt("reports a call held for the caller's yes as held, with its read-back", async () => {
     const { model, session, record } = await call({
       steps: [
         { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
@@ -353,7 +384,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     });
   });
 
-  it("keeps one caller line, and one in the record, when the model sends the line again as it grows", async () => {
+  callIt("keeps one caller line, and one in the record, when the model sends the line again as it grows", async () => {
     const { model, said, record } = await call();
     model.callerSays("A table for four");
     await sleep(2100);
@@ -370,7 +401,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     ]);
   });
 
-  it("reports a caller's turn the model heard in parts as one line, once the turn is over", async () => {
+  callIt("reports a caller's turn the model heard in parts as one line, once the turn is over", async () => {
     const { model, said, record } = await call();
     model.callerSays("A table for four");
     await sleep(2100);
@@ -382,7 +413,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(record.turns.map((turn) => turn.text)).toEqual(["A table for four at eight thirty.", "Thanks."]);
   });
 
-  it("sends the caller's audio to the model and keeps a turn it answered alone, with no LLM call", async () => {
+  callIt("sends the caller's audio to the model and keeps a turn it answered alone, with no LLM call", async () => {
     const { model, said, llm } = await call();
     await until(() => model.appendedBytes() > 0, "audio reached the model");
     model.callerSays("Hello there.");
@@ -395,7 +426,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(llm).not.toHaveBeenCalled();
   });
 
-  it("runs a delegated turn on llm through skills and tools, and answers that delegation", async () => {
+  callIt("runs a delegated turn on llm through skills and tools, and answers that delegation", async () => {
     const { model, said, llm } = await call({
       steps: [
         { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
@@ -406,13 +437,13 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     model.callerSays("My policy is P-1.", { delegate: true });
     await until(() => model.commentary().length === 1, "the result went back");
     expect(model.commentary()[0]).toMatchObject({ content: "Policy P-1 is verified.", delegation_id: expect.stringMatching(/^del_/) });
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
     expect(llm).toHaveBeenCalledTimes(3);
     await until(() => said("assistant").some((line) => line.includes("Policy P-1 is verified.")), "the model said it");
     expect(said("user").filter((line) => line === "My policy is P-1.")).toHaveLength(1);
   });
 
-  it("holds a confirm tool, sends its read-back, and runs it on the caller's yes without a delegation", async () => {
+  callIt("holds a confirm tool, sends its read-back, and runs it on the caller's yes without a delegation", async () => {
     const { model, session, said } = await call({
       steps: [
         { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
@@ -425,17 +456,17 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     model.callerSays("Book Tuesday.", { delegate: true });
     await until(() => session.pendingConfirmation !== null && model.commentary().length === 1, "the action was held");
     expect(model.commentary()[0]?.content).toContain("Book Tuesday: is that right?");
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
     await until(() => said("assistant").some((line) => line.includes("is that right?")), "the model asked");
 
     model.callerSays("Yes, that's right.");
     await model.say("One moment.");
-    await until(() => ran.length === 2, "the action ran");
-    expect(ran).toEqual(["verify_policy P-1", "book_meeting Tuesday"]);
+    await until(() => scope().ran.length === 2, "the action ran");
+    expect(scope().ran).toEqual(["verify_policy P-1", "book_meeting Tuesday"]);
     await until(() => model.commentary().length === 2, "the result went back");
   });
 
-  it("offers llm no tool that ends a handed-over job with nothing", async () => {
+  callIt("offers llm no tool that ends a handed-over job with nothing", async () => {
     const { model, llm } = await call({ steps: [{ text: "What is your account number?" }] });
     model.callerSays("Uh.", { delegate: true });
     await until(() => model.commentary().length === 1, "the delegation was answered");
@@ -447,14 +478,14 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.start().instructions).not.toContain("never with nothing");
   });
 
-  it("gives every delegation an answer, even from an empty turn", async () => {
+  callIt("gives every delegation an answer, even from an empty turn", async () => {
     const { model } = await call({ steps: [{ text: "[pauses]" }, { text: "[pauses]" }] });
     model.callerSays("Mhm.", { delegate: true });
     await until(() => model.commentary().length === 1, "the delegation was answered");
     expect(model.commentary()[0]?.content).toContain("Nothing to add");
   });
 
-  it("records the model's words, not the back office's, when it answers a delegation", async () => {
+  callIt("records the model's words, not the back office's, when it answers a delegation", async () => {
     const { model, said } = await call({ steps: [{ text: "Back office wording." }] });
     model.callerSays("A question.", { delegate: true });
     await until(() => model.commentary().length === 1, "the result went back");
@@ -462,7 +493,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(said("assistant")).toEqual(["Back office wording."]);
   });
 
-  it("joins a line a pause cut in two", async () => {
+  callIt("joins a line a pause cut in two", async () => {
     const { model, said } = await call();
     model.callerSays("My number is P");
     await sleep(1000);
@@ -471,7 +502,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(said("user")).toEqual(["My number is P 1234."]);
   });
 
-  it("asks llm after a quiet spell, so a goodbye the model answered alone still ends the call", async () => {
+  callIt("asks llm after a quiet spell, so a goodbye the model answered alone still ends the call", async () => {
     const { model, closed, llm, said } = await call({ steps: [{ calls: [{ name: "end_call", input: { goodbye: "Thanks, bye." } }] }] });
     model.callerSays("That's all, bye.");
     await sleep(50);
@@ -482,7 +513,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(llm).toHaveBeenCalledTimes(1);
   });
 
-  it("stays on the call and says nothing when llm finds it is not over", async () => {
+  callIt("stays on the call and says nothing when llm finds it is not over", async () => {
     const { model, closed, llm, said } = await call({ steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
     await sleep(50);
@@ -494,7 +525,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.commentary()).toEqual([]);
   });
 
-  it("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
+  aloneIt("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
     const { model, llm, said, mic } = await call({ quietMs: 400, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me find it.");
     await sleep(50);
@@ -512,7 +543,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     await until(() => llm.mock.calls.length === 1, "llm was asked after a real quiet");
   });
 
-  it("checks in once per line of the model's, however long the quiet lasts", async () => {
+  callIt("checks in once per line of the model's, however long the quiet lasts", async () => {
     const { model, llm, said } = await call({ quietMs: 300, steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
     await sleep(50);
@@ -523,7 +554,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(llm).toHaveBeenCalledTimes(1);
   });
 
-  it("gives the model nothing to say from a check-in that did not end the call", async () => {
+  callIt("gives the model nothing to say from a check-in that did not end the call", async () => {
     const { model, llm, said, closed, record } = await call({ quietMs: 300, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me think.");
     await sleep(50);
@@ -537,12 +568,12 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(record.turns.map((turn) => turn.text)).toEqual(["Let me think.", "Take your time."]);
   });
 
-  it("tells the model to hand over the end of the call, since only the back office can hang up", async () => {
+  callIt("tells the model to hand over the end of the call, since only the back office can hang up", async () => {
     const { model } = await call();
     expect(model.start().instructions).toContain("You cannot hang up.");
   });
 
-  it("hangs up after the model said the goodbye", async () => {
+  callIt("hangs up after the model said the goodbye", async () => {
     const { model, closed } = await call({
       steps: [{ calls: [{ name: "end_call", input: { goodbye: "Thanks for calling." } }] }],
     });
@@ -554,7 +585,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.received.some((event) => event.type === "session.close")).toBe(true);
   });
 
-  it("ends the call when the model keeps dropping it, instead of reconnecting for ever", async () => {
+  callIt("ends the call when the model keeps dropping it, instead of reconnecting for ever", async () => {
     const { model, closed } = await call({ drops: true });
     await until(() => closed.mock.calls.length === 1, "the call ended");
     const starts = model.received.filter((event) => event.type === "session.start").length;
@@ -563,7 +594,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.received.filter((event) => event.type === "session.start").length).toBe(starts);
   });
 
-  it("has the model say a fixed first line once, and records it once, as a cascaded call does", async () => {
+  callIt("has the model say a fixed first line once, and records it once, as a cascaded call does", async () => {
     const { model, said, record, spoken } = await call({ firstLine: "Hello, this is the claims line." });
     await until(() => model.commentary().length === 1, "the model was asked to open");
     expect(model.commentary()[0]?.content).toContain('"Hello, this is the claims line."');
@@ -578,7 +609,7 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(model.commentary()).toHaveLength(1);
   });
 
-  it("answers typed words through the back office, which the model cannot hear", async () => {
+  callIt("answers typed words through the back office, which the model cannot hear", async () => {
     const { model, handle } = await call({ steps: [{ text: "Typed answer." }] });
     await handle.sendText("Typed question.");
     await until(() => model.commentary().length === 1, "the answer went back");
@@ -587,12 +618,12 @@ describe("a call on <Agent s2s>", { timeout: 12_000 }, () => {
 });
 
 describe("a call on <Agent s2s> whose session cannot start", { timeout: 12_000 }, () => {
-  it("is closed, and its span says it failed with the error's class and nothing of its message", async () => {
+  aloneIt("is closed, and its span says it failed with the error's class and nothing of its message", async () => {
     const exporter = new InMemorySpanExporter();
     trace.setGlobalTracerProvider(new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] }));
     try {
       const model = await startFakeLiveModel({});
-      open.push(async () => void (await model.close()));
+      scope().open.push(async () => void (await model.close()));
       const s2s = openai.live({ baseURL: model.baseURL, voice: "marin" });
       const { closed } = await callOn(s2s, { startFails: true }, () => true);
       await until(() => closed.mock.calls.length > 0, "the call closed");
@@ -611,12 +642,12 @@ describe("a call on <Agent s2s> whose session cannot start", { timeout: 12_000 }
 describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }, () => {
   async function failedStart(options: Partial<CallOptions> = {}) {
     const model = await startFakeLiveModel({});
-    open.push(async () => void (await model.close()));
+    scope().open.push(async () => void (await model.close()));
     const s2s = openai.live({ baseURL: model.baseURL, voice: "marin", language: "de" });
     return callOn(s2s, { startFails: true, ...options }, () => true);
   }
 
-  it("tells the caller in the agent's language, in its own voice, before it hangs up", async () => {
+  aloneIt("tells the caller in the agent's language, in its own voice, before it hangs up", async () => {
     const track = agentTrack();
     const { closed, record } = await failedStart({ agentTrack: track });
     await until(() => closed.mock.calls.length > 0, "the call closed");
@@ -630,7 +661,7 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     expect(record.turns).toContainEqual({ speaker: "agent", text: line, final: true });
   });
 
-  it("keeps no line in the record that the caller's side did not play to its end", async () => {
+  aloneIt("keeps no line in the record that the caller's side did not play to its end", async () => {
     const track = agentTrack();
     track.sink.waitForPlayout.mockResolvedValue(false);
     const { closed, record } = await failedStart({ agentTrack: track });
@@ -639,14 +670,14 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     expect(record.turns.filter((turn) => turn.speaker === "agent")).toEqual([]);
   });
 
-  it("tells the caller when the model keeps dropping the call", async () => {
+  aloneIt("tells the caller when the model keeps dropping the call", async () => {
     const track = agentTrack();
     const { closed } = await call({ drops: true, agentTrack: track });
     await until(() => closed.mock.calls.length === 1, "the call ended");
     expect(track.said).toEqual([fallbackReplies("en").refused]);
   });
 
-  it("a model that refuses the handshake on a key the agent's TTS shares: KugelAudio's voice says it", async () => {
+  aloneIt("a model that refuses the handshake on a key the agent's TTS shares: KugelAudio's voice says it", async () => {
     const model = await startFakeLiveModel({ refuses: 401 });
     const kugel = await startFakeKugelTts();
     // OpenAI's TTS, refusing the shared key as the model did: it must not be the voice asked first.
@@ -657,7 +688,7 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     });
     await new Promise<void>((resolve) => openaiServer.listen(0, "127.0.0.1", resolve));
     vi.stubEnv("OPENAI_BASE_URL", `http://127.0.0.1:${(openaiServer.address() as { port: number }).port}/v1`);
-    open.push(
+    scope().open.push(
       async () => void (await model.close()),
       async () => void (await kugel.close()),
       async () => {
@@ -689,7 +720,7 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     expect(record.turns).toContainEqual({ speaker: "agent", text: line, final: true });
   });
 
-  it("a model that refuses the handshake on the only key there is: the recorded line says it, with no TTS asked", async () => {
+  aloneIt("a model that refuses the handshake on the only key there is: the recorded line says it, with no TTS asked", async () => {
     const model = await startFakeLiveModel({ refuses: 403 });
     let openaiTts = 0;
     const openaiServer = createServer((_, res) => {
@@ -698,7 +729,7 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     });
     await new Promise<void>((resolve) => openaiServer.listen(0, "127.0.0.1", resolve));
     vi.stubEnv("OPENAI_BASE_URL", `http://127.0.0.1:${(openaiServer.address() as { port: number }).port}/v1`);
-    open.push(
+    scope().open.push(
       async () => void (await model.close()),
       async () => {
         vi.unstubAllEnvs();
@@ -724,7 +755,7 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
     expect(record.turns).toContainEqual({ speaker: "agent", text: line, final: true });
   });
 
-  it("a call that ends well says nothing more", async () => {
+  aloneIt("a call that ends well says nothing more", async () => {
     const track = agentTrack();
     const { handle, closed } = await call({ agentTrack: track });
     await handle.close();
@@ -735,9 +766,9 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
 });
 
 describe("a call on openai.live()", { timeout: 12_000 }, () => {
-  it("is the same call, and the model is asked to open it", async () => {
+  callIt("is the same call, and the model is asked to open it", async () => {
     const model = await startFakeLiveModel();
-    open.push(async () => void (await model.close()));
+    scope().open.push(async () => void (await model.close()));
     const { said } = await callOn(openai.live({ baseURL: model.baseURL, voice: "marin" }), { firstTurn: "agent", steps: [{ text: "Done for you." }] }, () => model.start() !== undefined);
     expect(model.start().model).toBe("gpt-live-1");
     expect(Object.keys(model.start()).sort()).toEqual(LIVE_SESSION_FIELDS);
@@ -749,9 +780,9 @@ describe("a call on openai.live()", { timeout: 12_000 }, () => {
     await until(() => said("user").includes("Do it."), "the line was recorded");
   });
 
-  it("connects with the key apiKeyEnv names, read from the call's environment", async () => {
+  callIt("connects with the key apiKeyEnv names, read from the call's environment", async () => {
     const model = await startFakeLiveModel();
-    open.push(async () => void (await model.close()));
+    scope().open.push(async () => void (await model.close()));
     const s2s = openai.live({ baseURL: model.baseURL, voice: "marin", apiKeyEnv: "ENDPOINT_KEY" });
     await callOn(s2s, { env: { ENDPOINT_KEY: "endpoint-key" } }, () => model.start() !== undefined);
     expect(model.authorization).toEqual(["Bearer endpoint-key"]);
@@ -761,14 +792,14 @@ describe("a call on openai.live()", { timeout: 12_000 }, () => {
 describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () => {
   async function verbatimCall(steps: NonNullable<CallOptions["steps"]>) {
     const model = await startFakeLiveModel();
-    open.push(async () => void (await model.close()));
+    scope().open.push(async () => void (await model.close()));
     const call = await callOn(openai.live({ baseURL: model.baseURL, verbatim: true }), { firstTurn: "agent", steps }, () => model.start() !== undefined);
     await until(() => model.commentary().length === 1, "the model was asked to open");
     await until(() => call.spoken.length === 1, "the model opened");
     return { model, ...call };
   }
 
-  it("asks for each reply word for word, and the back office remembers saying it", async () => {
+  callIt("asks for each reply word for word, and the back office remembers saying it", async () => {
     const { model, said } = await verbatimCall([{ text: "Would Monday suit you?" }]);
     expect(model.commentary()[0]).not.toHaveProperty("expects_reply");
     model.callerSays("My internet is down.", { delegate: true });
@@ -777,7 +808,7 @@ describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () =>
     await until(() => said("assistant").includes("Would Monday suit you?"), "the reply was kept");
   });
 
-  it("keeps a reply once, and what the model says beside it", async () => {
+  callIt("keeps a reply once, and what the model says beside it", async () => {
     const { model, said, spoken } = await verbatimCall([{ text: "Would Monday suit you?" }]);
     model.callerSays("My internet is down.", { delegate: true });
     await until(() => spoken.some((line) => line.includes("Would Monday suit you?")), "the reply was said");
@@ -788,7 +819,7 @@ describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () =>
     expect(said("assistant").filter((line) => line === "Would Monday suit you?")).toHaveLength(1);
   });
 
-  it("leaves an empty turn a note to the model", async () => {
+  callIt("leaves an empty turn a note to the model", async () => {
     const { model } = await verbatimCall([{ text: "[pauses]" }, { text: "[pauses]" }]);
     model.callerSays("Mhm.", { delegate: true });
     await until(() => model.commentary().length === 2, "the delegation was answered");
@@ -796,7 +827,7 @@ describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () =>
     expect(model.commentary()[1]).not.toHaveProperty("expects_reply");
   });
 
-  it("keeps what the model says after a turn with nothing to add", async () => {
+  callIt("keeps what the model says after a turn with nothing to add", async () => {
     const { model, said, spoken } = await verbatimCall([{ text: "Would Monday suit you?" }, { text: "[pauses]" }, { text: "[pauses]" }]);
     model.callerSays("My internet is down.", { delegate: true });
     await until(() => model.commentary().length === 2, "the reply went back");
@@ -808,7 +839,7 @@ describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () =>
     await until(() => said("assistant").some((line) => line.includes("Should I book Monday at ten for you?")), "the model's question was kept");
   });
 
-  it("keeps a typed answer once, since it is not said as written", async () => {
+  callIt("keeps a typed answer once, since it is not said as written", async () => {
     const { model, handle, said, spoken } = await verbatimCall([{ text: "Typed answer." }]);
     await handle.sendText("Typed question.");
     await until(() => model.commentary().length === 2, "the answer went back");
@@ -819,9 +850,9 @@ describe("a call on openai.live({ verbatim: true })", { timeout: 12_000 }, () =>
 });
 
 describe("a call on openai.live() without verbatim", { timeout: 12_000 }, () => {
-  it("sends no expects_reply", async () => {
+  callIt("sends no expects_reply", async () => {
     const model = await startFakeLiveModel();
-    open.push(async () => void (await model.close()));
+    scope().open.push(async () => void (await model.close()));
     await callOn(openai.live({ baseURL: model.baseURL }), { firstTurn: "agent", steps: [{ text: "Done for you." }] }, () => model.start() !== undefined);
     await until(() => model.commentary().length === 1, "the model was asked to open");
     model.callerSays("Do it.", { delegate: true });
@@ -835,7 +866,7 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
 
   async function realtimeCall(steps: Step[], options: { verbatim?: boolean } = {}) {
     const model = await startFakeRealtimeModel();
-    open.push(async () => model.close());
+    scope().open.push(async () => model.close());
     const sent = () => (model.state.wire as Wire[]).find((event) => event.type === "session.update" && event.session?.instructions);
     const parts = await callOn(openai.realtime({ baseURL: model.baseURL, model: "fake", ...options }), { steps }, () => sent() !== undefined);
     return { model, sent, ...parts };
@@ -844,7 +875,7 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
   const toolOutputs = (model: { state: { wire: Wire[] } }) =>
     model.state.wire.filter((event) => event.type === "conversation.item.create" && event.item?.type === "function_call_output").map((event) => event.item!.output);
 
-  it("ignores verbatim, which only openai.live() has", async () => {
+  callIt("ignores verbatim, which only openai.live() has", async () => {
     const { model, handle, said, spoken } = await realtimeCall([{ text: "Typed answer." }], { verbatim: true });
     model.state.script.push({ text: "Typed answer." });
     await handle.sendText("Typed question.");
@@ -852,7 +883,7 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     expect(said("assistant").filter((line) => line.includes("Typed answer."))).toHaveLength(1);
   });
 
-  it("gives the model one tool and the agent's prompt, and none of the agent's tools", async () => {
+  callIt("gives the model one tool and the agent's prompt, and none of the agent's tools", async () => {
     const { sent, model } = await realtimeCall([]);
     const wire = model.state.wire as Wire[];
     await until(() => wire.some((event) => event.type === "session.update" && event.session?.tools), "the tool was sent");
@@ -862,7 +893,7 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     expect(model.state.authorization).toBe("Bearer test-key");
   });
 
-  it("runs the turn on llm when the model calls it, and returns the outcome as the tool's result", async () => {
+  callIt("runs the turn on llm when the model calls it, and returns the outcome as the tool's result", async () => {
     const { model, said } = await realtimeCall([
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
@@ -872,12 +903,12 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     await model.callerSays("My policy is P-1.", { reply: askBackOffice("Verify policy P-1") });
     await until(() => toolOutputs(model).length === 1, "the result went back");
     expect(toolOutputs(model)[0]).toContain("Policy P-1 is verified.");
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
     await until(() => said("assistant").some((line) => line.includes("Your policy checks out.")), "the model said it");
     await until(() => said("user").includes("My policy is P-1."), "the caller's line was recorded");
   });
 
-  it("releases a held action only on the caller's own words, whatever the model calls", async () => {
+  callIt("releases a held action only on the caller's own words, whatever the model calls", async () => {
     const { model, session, llm } = await realtimeCall([
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
@@ -888,18 +919,18 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     model.state.script.push({ text: "Book Tuesday, is that right?" });
     await model.callerSays("Book Tuesday.", { reply: askBackOffice("Book Tuesday") });
     await until(() => session.pendingConfirmation !== null, "the action was held");
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
 
     await model.callerSays("Yes.", { reply: askBackOffice("The caller confirmed") });
-    await until(() => ran.length === 2 && toolOutputs(model).length === 2, "the action ran and the call got its result");
-    expect(ran).toEqual(["verify_policy P-1", "book_meeting Tuesday"]);
+    await until(() => scope().ran.length === 2 && toolOutputs(model).length === 2, "the action ran and the call got its result");
+    expect(scope().ran).toEqual(["verify_policy P-1", "book_meeting Tuesday"]);
     expect(llm).toHaveBeenCalledTimes(5);
     // The tool call lands during the turn or after it: the outcome reaches the model either way.
     const told = () => JSON.stringify([toolOutputs(model), model.responses()]);
     await until(() => told().includes("You are booked."), "the model was told");
   });
 
-  it("waits for the caller's own words when the model's tool call comes first", async () => {
+  callIt("waits for the caller's own words when the model's tool call comes first", async () => {
     const { model, session, said } = await realtimeCall([
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
@@ -916,16 +947,16 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     void model.toolCall(askBackOffice("The caller confirmed"));
     await sleep(300);
     expect(toolOutputs(model)).toHaveLength(1);
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
 
     await model.callerSays("Yes.");
-    await until(() => ran.length === 2, "the caller's words released it");
+    await until(() => scope().ran.length === 2, "the caller's words released it");
     await until(() => toolOutputs(model).length === 2, "the waiting tool call got the outcome");
     expect(toolOutputs(model).at(-1)).toContain("You are booked.");
     expect(said("user").filter((line) => line === "Yes.")).toHaveLength(1);
   });
 
-  it("does not take a late transcript of what the caller said before the question as the answer", async () => {
+  callIt("does not take a late transcript of what the caller said before the question as the answer", async () => {
     const { model, session, llm, said } = await realtimeCall([
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
@@ -948,10 +979,10 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
 
     answer("No, don't.");
     await until(() => session.pendingConfirmation === null, "the caller's real answer was taken");
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
   });
 
-  it("tells the model no answer came when the caller stays silent, and runs nothing", async () => {
+  callIt("tells the model no answer came when the caller stays silent, and runs nothing", async () => {
     const { model, session, said } = await realtimeCall([
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
@@ -965,10 +996,10 @@ describe("a call on openai.realtime()", { timeout: 12_000 }, () => {
     await model.toolCall(askBackOffice("The caller confirmed"));
     await until(() => toolOutputs(model).length === 2, "the tool call was answered", 6000);
     expect(toolOutputs(model).at(-1)).toContain("has not answered yet");
-    expect(ran).toEqual(["verify_policy P-1"]);
+    expect(scope().ran).toEqual(["verify_policy P-1"]);
   });
 
-  it("keeps the model's request and the back office's words out of what the call said", async () => {
+  callIt("keeps the model's request and the back office's words out of what the call said", async () => {
     const { model, said, session } = await realtimeCall([{ text: "Back office wording." }]);
     model.state.script.push({ text: "Spoken wording." });
     await model.callerSays("Caller wording.", { reply: askBackOffice("Model wording") });

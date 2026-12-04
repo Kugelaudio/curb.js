@@ -23,7 +23,7 @@ around a call.
 | Goals (`defineAgent({ goals })`) | **Not judged.** Your goals are written to `curb.bundle.json`, and nothing evaluates them | Judged after each call by a hosted LLM, shown on the Goals tab |
 | After-call code (`afterCall`, `afterEvaluation`) | **Your host runs it.** The manifest names the hooks, and your host starts a [hook runner](#hook-runner) and posts each event to it | Run after each call in a sandbox of its own, with retries, on plans that include it |
 | Experiments (`defineAgent({ experiments })`) | **Not assigned.** Your host picks each call's variants and passes them when it starts the call. Under `curb start` no call gets a variant | Assigned per call, with results |
-| Call transfer | **Your host dials.** The agent asks for a transfer in a host message. With no host, or a host that does not answer, the transfer ends as `failed` ([transfer on your own host](./host-protocol.md#transfer-on-your-own-host)) | Included on phone calls |
+| Call transfer | **Your host dials.** The agent asks for a transfer in a host message. With no host, or a host that does not answer, the transfer ends as `failed` ([transfer on your own host](./host-protocol.md#transfer-on-your-own-host)). A warm transfer also needs a consultation room from your host ([warm transfer on your own host](./host-protocol.md#warm-transfer-on-your-own-host)) | Included on phone calls |
 | Changing a live call's settings from your server | `PATCH /v1/sessions/{id}` on the management port | No published route yet: from the caller's app or the agent |
 | Phone numbers, web widget, Playground, dashboard | Not included. LiveKit SIP and your own page take their place | Included |
 | Egress and isolation | Whatever your network and your runtime give you | Sandboxed runner, restricted egress |
@@ -53,6 +53,19 @@ needs your own hosting, or an HTTPS API in front of that system.
 Every mode runs the same voice session, the framework's: the same providers, greeting,
 caller info and call identity ([Voice sessions](./voice-sessions.md)). A
 project's `src/orchestration/` is not loaded by any of them.
+
+The caller's phone number has one source per mode ([details](./voice-sessions.md#how-a-call-opens)):
+
+| Mode | Where `caller.phoneNumber` comes from |
+|---|---|
+| Managed runner | the `call` block of your host's start request; no `call`, no number |
+| Direct join (built artifact with `CURB_REALTIME_URL` + `CURB_REALTIME_TOKEN`) | nowhere: the call has no number |
+| Dev | nowhere: a preview call comes from the browser |
+| LiveKit worker (`npm start`, built artifact in worker mode) | the room's SIP participant (`sip.phoneNumber`, when it is a phone number) |
+
+A SIP caller is a phone call in every mode, so transfers work with or without a number. To give
+an agent the caller's number on your own host, send `call` in the start request, or run the
+LiveKit worker.
 
 Dev and the LiveKit worker also serve host protocol v1 for the calls they run when
 `CURB_MANAGEMENT_ADDR` and `CURB_MANAGEMENT_TOKEN` are set: see

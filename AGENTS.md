@@ -243,18 +243,26 @@ edit a frozen project to make it pass.
   `shadcn`'s CLI (`fast-glob` -> `micromatch`); Curb imports nothing from
   `shadcn` but `shadcn/tailwind.css`, so no glob is ever expanded. Drop the
   override once silero's pin reaches a fixed `onnxruntime-node`.
-  The overrides also lift `glob` to `^14.0.2` (GHSA-3g3m-2fjr-6pw4) and `minimatch`
-  to `^11.0.2` (GHSA-g3hv-75wg-m249), which no parent allows yet: `@vercel/nft` and
-  `@livekit/throws-transformer` want `glob` 13, and `shadcn`'s `@ts-morph/common`
-  wants `minimatch` 10. A scaffolded project keeps those older copies, since root
-  overrides stop at this repository, and neither advisory is reachable there
-  either. Only `curb build` runs `glob`, through `@vercel/nft`, which passes no
-  `AbortSignal` and takes its patterns from the code it traces; neither package is
-  in the artifact, and `throws-transformer` uses `glob` only in its `throws-check`
-  CLI. After changing an override, run `npm update <name>`, because
+  The overrides also lift `glob` to `^14.0.6` (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c),
+  `minimatch` to `^11.0.8` (GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75,
+  GHSA-c859-jr93-m5j4) and `tar` to `^8.0.2` (every tar 7 advisory; 7.5.24 fixes only one
+  of them), which no parent allows yet: the `@vercel/nft` the
+  framework pins and `@livekit/throws-transformer` want `glob` 13, `shadcn`'s `@ts-morph/common`
+  wants `minimatch` 10, and `@vercel/nft`'s `@mapbox/node-pre-gyp` (2.0.3, its latest) wants
+  `tar` 7. A scaffolded project keeps those older copies, since root overrides stop at this
+  repository, and no advisory is reachable there either. Only `curb build` runs `glob`, through
+  `@vercel/nft`, which passes no `AbortSignal` and takes its patterns from the code it traces;
+  neither package is in the artifact, and `throws-transformer` uses `glob` only in its
+  `throws-check` CLI. `tar` is never loaded: `@vercel/nft` calls node-pre-gyp only to find a
+  binary, and node-pre-gyp loads `tar` only in its `install`, `package` and `testpackage`
+  commands. `dist/` still carries those commands, because esbuild bundles every file
+  node-pre-gyp's `require('./' + command)` can reach, and with tar 8 they would fail (tar 8
+  returns promises where they expect streams), which is fine because nothing runs them.
+  After changing an override, run `npm update <name>`, because
   `npm install --package-lock-only` keeps the locked version. Drop the `glob`
-  override once `@vercel/nft` and `throws-transformer` allow `^14.0.2`, and the
-  `minimatch` one once `@ts-morph/common` allows `^11.0.2`. `deepmerge`
+  override once `@vercel/nft` and `throws-transformer` allow `^14.0.6`, the
+  `minimatch` one once `@ts-morph/common` allows `^11.0.8`, and the `tar` one once
+  `@mapbox/node-pre-gyp` allows tar 8. `deepmerge`
   (GHSA-gcqx-w48m-w2h4, no patched release) arrives only through `shadcn` and
   `@shadcn/registry`; Curb imports nothing from `shadcn` but
   `shadcn/tailwind.css`, so no merge ever runs.

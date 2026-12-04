@@ -120,6 +120,8 @@ export async function runVoiceWorkerJob(
         client,
         firstTurn: bundle.definition.firstTurn,
         pipeline: bundle.definition.pipeline,
+        // No host sends this route a `call` block: the phone line is its caller number's source.
+        numberFromPhoneLine: true,
         ...call,
       }),
     );

@@ -20,6 +20,7 @@ const IMPLEMENTED = new Set([
   "items",
   "oneOf",
   "anyOf",
+  "not",
   "pattern",
   "minLength",
   "maxLength",
@@ -150,6 +151,12 @@ export function schemaValidator(document) {
         return optionErrors.length === 0;
       });
       if (!any) errors.push(`${path}: matches none of the anyOf options`);
+    }
+    if (schema.not !== undefined) {
+      // `not: {}` is how a field that must be absent is written: a present value fails.
+      const notErrors = [];
+      check(schema.not, value, path, notErrors);
+      if (notErrors.length === 0) errors.push(`${path}: matches the schema under not`);
     }
   }
 

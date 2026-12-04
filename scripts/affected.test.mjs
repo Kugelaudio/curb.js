@@ -19,13 +19,11 @@ test("repository settings no test reads run nothing", () => {
 });
 
 test("what the site reads runs the website suite", () => {
-  for (const file of [
-    "website/src/pages/index.astro",
-    "packages/framework/docs/agent-guide/tools.md",
-    "README.md",
-  ]) {
+  for (const file of ["website/src/pages/index.astro", "README.md"]) {
     assert.deepEqual(affectedSuites([file]), ["website"]);
   }
+  // The framework's tests read the agent guide as well.
+  assert.deepEqual(affectedSuites(["packages/framework/docs/agent-guide/tools.md"]), ["framework", "website"]);
 });
 
 test("the manifests the site checks run the website suite with their own suites", () => {
@@ -125,23 +123,23 @@ function gate(results) {
 }
 
 test("gate reports on every run, and waits for every job", () => {
-  assert.match(gateJob, /needs: \[affected, test, test-macos, package, website\]/);
+  assert.match(gateJob, /needs: \[test, test-macos, website\]/);
   assert.match(gateJob, /if: always\(\)/);
-  assert.match(gateJob, /PACKAGE: \$\{\{ needs\.package\.result \}\}/);
+  assert.match(gateJob, /TEST: \$\{\{ needs\.test\.result \}\}/);
   assert.match(gateJob, /WEBSITE: \$\{\{ needs\.website\.result \}\}/);
 });
 
 test("gate fails when the website suite fails, and when it is cancelled", () => {
   for (const WEBSITE of ["failure", "cancelled"]) {
     for (const TEST of ["success", "skipped"]) {
-      assert.equal(gate({ AFFECTED: "success", TEST, PACKAGE: "success", WEBSITE }), 1, `test ${TEST}, website ${WEBSITE}`);
+      assert.equal(gate({ TEST, WEBSITE }), 1, `test ${TEST}, website ${WEBSITE}`);
     }
   }
 });
 
-test("gate fails when the package job fails, and when it is cancelled", () => {
-  for (const PACKAGE of ["failure", "cancelled"]) {
-    assert.equal(gate({ AFFECTED: "success", TEST: "success", PACKAGE, WEBSITE: "success" }), 1, `package ${PACKAGE}`);
+test("gate fails when the Linux job fails, and when it is cancelled", () => {
+  for (const TEST of ["failure", "cancelled"]) {
+    assert.equal(gate({ TEST, WEBSITE: "success" }), 1, `test ${TEST}`);
   }
 });
 
@@ -149,27 +147,34 @@ test("gate fails when the macOS suite fails, and when it is cancelled", () => {
   assert.match(gateJob, /MACOS: \$\{\{ needs\.test-macos\.result \}\}/);
   for (const result of ["failure", "cancelled"]) {
     for (const key of ["MACOS"]) {
-      assert.equal(gate({ AFFECTED: "success", TEST: "success", PACKAGE: "success", WEBSITE: "success", [key]: result }), 1, `${key} ${result}`);
+      assert.equal(gate({ TEST: "success", WEBSITE: "success", [key]: result }), 1, `${key} ${result}`);
     }
   }
 });
 
-test("gate fails when test or affected fails, whatever the website suite did", () => {
-  assert.equal(gate({ AFFECTED: "success", TEST: "failure", PACKAGE: "success", WEBSITE: "success" }), 1);
-  assert.equal(gate({ AFFECTED: "failure", TEST: "skipped", PACKAGE: "skipped", WEBSITE: "skipped" }), 1);
+test("gate fails when the Linux job fails, whatever the website suite did", () => {
+  assert.equal(gate({ TEST: "failure", WEBSITE: "success" }), 1);
+  assert.equal(gate({ TEST: "failure", MACOS: "skipped", WEBSITE: "skipped" }), 1);
 });
 
-test("gate passes a suite that succeeded or was not needed", () => {
-  for (const TEST of ["success", "skipped"]) {
-    for (const PACKAGE of ["success", "skipped"]) {
-      for (const WEBSITE of ["success", "skipped"]) {
-        assert.equal(gate({ AFFECTED: "success", TEST, PACKAGE, WEBSITE }), 0, `test ${TEST}, package ${PACKAGE}, website ${WEBSITE}`);
-      }
-    }
+test("gate passes a macOS suite that was not needed, and needs the Linux and website jobs, which decide", () => {
+  for (const MACOS of ["success", "skipped"]) {
+    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "success" }), 0, `macOS ${MACOS}`);
+    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "skipped" }), 1, "the website job decides; skipped is no answer");
+    assert.equal(gate({ TEST: "skipped", MACOS, WEBSITE: "success" }), 1, "the Linux job decides; skipped is no answer");
   }
 });
 
-test("a change only the website suite covers does not start the test job", () => {
-  assert.match(testYml, /needs\.affected\.outputs\.suites != 'website'/);
+test("a change only the website suite covers installs nothing in the Linux job", () => {
+  // Neither the node_modules restore nor the install runs for a leg with no check.
+  assert.match(testYml, /- id: modules\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' \}\}/);
+  assert.match(testYml, /- id: install\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: npm ci/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
+});
+
+test("the scripts that decide which checks run ask for every suite, as the workflow does", () => {
+  for (const file of ["scripts/ci-key.mjs", "scripts/ci-graph.mjs", "scripts/affected.mjs"]) {
+    assert.deepEqual(affectedSuites([file]), SUITES, file);
+  }
+  assert.deepEqual(affectedSuites(["scripts/ci-key.test.mjs"]), ["scripts"]);
 });

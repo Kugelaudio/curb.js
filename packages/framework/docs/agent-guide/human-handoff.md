@@ -50,7 +50,8 @@ What happens next:
 - **Outside `hours`**, when nobody answers, the line is busy, or the call cannot be put through
   (a browser call, the preview), nobody is dialed or the dial ends, and the model is told to offer a
   callback. A `request_callback` tool appears: the model asks for the caller's name and the
-  number to call back on (on a phone call, the number they call from is the default) and
+  number to call back on (on a phone call, the number they call from is the default, when it is
+  known; a caller who withheld their number is asked for one) and
   records it. `onCallbackRequest` gets `{ name, phone, reason, summary }`.
 - `hours` may be a function instead, sync or async, for holidays or a shared calendar:
   `hours={async (now) => !(await isHoliday(now)) && isWeekday(now)}`. One that throws counts as
@@ -127,9 +128,9 @@ export function Handover() {
 }
 ```
 
-- `transfer({ to, ringTimeoutSeconds?, announce?, onEnded? })` resolves
-  `{ outcome, code?, message?, transferId? }` with `outcome` one of `answered`, `no_answer`,
-  `busy`, `failed`, `refused`. It never rejects for an outcome; a bad `to`, a
+- `transfer({ to, ringTimeoutSeconds?, announce?, onEnded?, warm? })` resolves
+  `{ outcome, code?, message?, transferId?, targetReply? }` with `outcome` one of `answered`,
+  `no_answer`, `busy`, `failed`, `refused`, and `declined` for a [warm transfer](#warm-transfer). It never rejects for an outcome; a bad `to`, a
   `ringTimeoutSeconds` outside 10 to 60, a blank `announce` or an `onEnded` that is not one
   ([below](#when-the-person-hangs-up)) throws `TypeError` (on `<TransferCallTool>`, an
   authoring error when it renders).
@@ -164,11 +165,82 @@ A refused transfer comes back as `outcome: "refused"` with a `code`:
 | `transfer_unsupported_number` | The call's number is from your own Twilio or Telnyx account |
 | `transfer_in_progress` | Another transfer of this call is still ringing |
 | `callback_destination_blocked` | The number is outside Germany, Austria and Switzerland, or premium-rate |
+| `warm_transfer_unsupported` | A [warm transfer](#warm-transfer) on a call that cannot run one (a speech-to-speech model, a typed session) |
+| `consult_unavailable` | A warm transfer, and the host cannot open a consultation room for it |
+
+## Warm transfer
+
+A warm transfer asks the person at the number first, and puts the caller through only when they
+say yes. Turn it on with `warm`:
+
+```tsx
+<TransferCallTool to="+493012345678" warm />
+```
+
+The model then writes two things when it calls the tool: `announce` for the caller, and `brief`
+for the person at the number ("Hello, this is the booking assistant. I have a caller about a
+damaged parcel; the order number is checked. Can you take the call now?"). From your own code,
+pass the brief yourself:
+
+```tsx
+const { outcome, targetReply } = await transfer({
+  to: "+493012345678",
+  announce: "One moment, I am asking a colleague whether they can take your call.",
+  warm: { brief: "I have a caller about a damaged parcel. Can you take the call now?" },
+});
+```
+
+What happens:
+
+1. The caller hears `announce`, then a soft hold tone. The agent neither listens to them nor
+   speaks to them until the transfer is over.
+2. The number is dialed into a consultation room the caller is not in. When the person answers,
+   the agent waits for their greeting, says the brief, and listens.
+3. Each reply gets one decision from the model: yes, no, unclear, or a mailbox. The model first
+   says what kind of reply it is, and only an answer to the question can be a yes: a greeting or
+   an "are you there?" is unclear, whatever word it begins with. A yes beside a greeting ("Yes,
+   hello?") is unclear too, so someone who greets and agrees in one breath is asked the short
+   question once more. Words the
+   person began before the agent's question had played to its end are never taken as a yes, since
+   they had not heard it: the agent asks again with a short question, without counting that as
+   an unclear reply. A second such yes ends the transfer `failed`, never `declined`. Their yes, in any
+   words ("Sure, put them through", "Ja, gerne"), puts the caller through; the agent tells the
+   person it is putting the caller through, and once they are with the caller it leaves the
+   call. It says nothing to either of them after that and takes no further turn, so it cannot
+   say goodbye into their conversation. The call is theirs, and it ends when one of them hangs
+   up.
+4. Otherwise the person's leg ends and the agent is back with the caller. A no, or a reply that
+   is still unclear after the agent asked once more, is `declined`, and the agent says goodbye
+   to the person first; a mailbox, nobody answering,
+   or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
+   room that fails is `failed`. That time is the person's alone: it starts once the agent's brief
+   has played, and it stands still whenever the agent speaks to them or the model reads what
+   they said, so only their own silence and words use it up, and a reply given in time always
+   counts. The consultation as a whole has a limit too: counted from the person's pickup, it
+   ends `no_answer` after `consultTimeoutSeconds` and 40 s more, whatever the agent or the
+   model is doing then. A reading the model has not given
+   after 4 s is requested a second time, and the first answer of the two that carries a decision
+   is taken: a provider can hold one request for seconds while it answers the next at once. That
+   costs one more small request, only when the first was slow. When the model still takes longer than
+   10 s to read a reply, the agent asks once more; that delay is the model's, never the
+   person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
+   the model what the person said, so it can tell the caller and offer a callback. After a no it
+   also tells the model not to transfer to them again in this call, unless the caller asks for it.
+
+If the caller hangs up during the consultation, the person's leg ends too. The result carries
+`targetReply`, what the person said, as heard. A warm transfer needs a voice call on a host that
+opens consultation rooms ([Host protocol](./host-protocol.md#warm-transfer-on-your-own-host));
+elsewhere it is refused with `warm_transfer_unsupported` and nobody is dialed.
+
+On a hosted call the record shows both legs: `curb.transfer_consult_started`, `_answered`,
+each `_turn` and `_decision`, and `_ended` with the reason, then `curb.transfer` with `warm: true`.
 
 ## When the person hangs up
 
 By default, when the person the call was put through to hangs up and the caller is still
-there, the agent takes the call back. A transfer's `onEnded` decides instead:
+there, the agent takes the call back. That holds for a transfer without `warm`: after a warm
+transfer the agent has left the call, so nobody takes it back, and `onEnded` is not used. A
+transfer's `onEnded` decides instead:
 
 ```tsx
 import { TransferCallTool } from "curb";

@@ -35,9 +35,11 @@
 . AuthoringLocation
 . CallEvent
 . CallHook
+. CallInfo
 . CallRecord
 . CallView
 . CallbackRequest
+. CallerInfo
 . ClientInfo
 . CompiledContext
 . ContextDocProps
@@ -153,6 +155,8 @@
 . skillPathFromModuleId
 . titleFromSkillPath
 . useAgentInfo
+. useCall
+. useCaller
 . useClient
 . useMessage
 . useRoutePath
