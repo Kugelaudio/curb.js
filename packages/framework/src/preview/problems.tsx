@@ -203,13 +203,24 @@ export function ProblemsDialog({
             </div>
           </>
         ) : (
-          <p className="m-0 flex items-center gap-2 pr-10 text-sm">
-            <CircleCheckIcon className="size-4 text-success" aria-hidden="true" />
-            No problems: your agent can answer, and <InlineText text="`curb check`" /> finds nothing in its code.
-          </p>
+          <NoProblems />
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** What the window says when nothing is wrong. The sentence is a paragraph of its own beside
+ * the icon: inside the flex row itself, its prose and its command would each become a column. */
+export function NoProblems() {
+  return (
+    <div className="flex items-start gap-2.5 pr-10 text-sm">
+      {/* A 16px icon 2px down sits centred on the sentence's first 20px line, level with the close button. */}
+      <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
+      <p className="m-0 min-w-0 flex-1 leading-5 [text-wrap:pretty]">
+        No problems: your agent can answer, and <InlineText text="`curb check`" /> finds nothing in its code.
+      </p>
+    </div>
   );
 }
 
