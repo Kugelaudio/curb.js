@@ -271,7 +271,9 @@ export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)
  * spies on a module, fakes timers, or changes the environment or a global. It runs isolated. */
 const CHANGES_SHARED_STATE = new RegExp(
   [
-    String.raw`vi\.(mock|doMock|unmock|stubGlobal|stubEnv|spyOn|useFakeTimers|setSystemTime|resetModules)\(`,
+    // Spies, stubbed variables and globals, and fake timers are put back after every test
+    // (packages/framework/vitest.config.ts and its setup file), so they need no isolation.
+    String.raw`vi\.(mock|doMock|unmock|resetModules)\(`,
     String.raw`process\.env(\.\w+|\[[^\]]+\])\s*(=[^=]|\?\?=|\+=|\|\|=)`,
     String.raw`delete process\.env|delete globalThis`,
     // A global written directly, through a cast or through an alias of globalThis.
@@ -282,9 +284,16 @@ const CHANGES_SHARED_STATE = new RegExp(
     String.raw`Object\.assign\(\s*(process\.env|globalThis)|process\.env\s*=[^=]|globalThis(\.\w+){2,}\s*=[^=]`,
   ].join("|"),
 );
-/** Tests whose code under test changes process-wide state the text cannot show: providers.test
- * builds a real Azure STT, whose constructor deletes globalThis.WebSocket. */
-const ISOLATED_BY_NAME = new Set([`${PACKAGE}src/server/voice/providers.test.ts`]);
+/** Tests that run isolated by name: providers.test builds a real Azure STT, whose constructor
+ * deletes globalThis.WebSocket; the others failed when sharing modules. */
+const ISOLATED_BY_NAME = new Set([
+  `${PACKAGE}src/server/voice/providers.test.ts`,
+  // Failed when sharing modules (probe #225): they count timers or tools that other files' code
+  // leaves in module state.
+  `${PACKAGE}src/voice-lifecycle.test.tsx`,
+  `${PACKAGE}src/voice-host-rate-limit.test.ts`,
+  `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
+]);
 
 export function needsIsolation(testFile, read) {
   read ??= readCached;
