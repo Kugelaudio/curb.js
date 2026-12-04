@@ -214,6 +214,7 @@ export async function runManaged(config: ManagedConfig, deps: ManagedRunnerDeps 
         ...(spec.clientContext === undefined ? {} : { clientContext: spec.clientContext }),
         ...(spec.direction === undefined ? {} : { direction: spec.direction }),
         ...(spec.experiments === undefined ? {} : { experiments: spec.experiments }),
+        ...(spec.call === undefined ? {} : { call: spec.call }),
         reporter,
         warm,
         onFirstAudio: (monotonicMs) => {

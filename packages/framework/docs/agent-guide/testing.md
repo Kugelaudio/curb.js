@@ -397,6 +397,12 @@ skill tests where the voice rules only add words.
 
 Without `start`, a scenario starts at the agent level as before.
 
+`start.info` takes the phone keys of [How a call opens](./voice-sessions.md#how-a-call-opens) like
+any other call info. A caller who withheld their number is
+`info: { "call.channel": "phone", "caller.phoneNumberWithheld": true }`, with no
+`caller.phoneNumber`; a known caller adds `"caller.phoneNumber": "+4915112345678"` and sets
+`"caller.phoneNumberWithheld": false`.
+
 #### A skill test with typed tools
 
 A skill whose tools live in a `tools.ts` of its folder, as values of

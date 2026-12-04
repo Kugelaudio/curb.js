@@ -3,6 +3,7 @@ import { AUTHORING_DIAGNOSTIC_CODES, AgentAuthoringError } from "../../authoring
 import { callTraceOf, type HandoffRecord } from "../../call-trace.js";
 import { checkHandoffHours, isWithinHours, type HandoffHours } from "./hours.js";
 import { useAgentInfoStore } from "../../info-context.js";
+import { callingNumber } from "../../phone-call.js";
 import {
   DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS,
   isPhoneNumber,
@@ -158,12 +159,20 @@ export function Handoff({
   };
 
   const offerCallback = (why: string): ToolResult => {
-    const onPhone = typeof info.snapshot()["caller.phoneNumber"] === "string";
+    const snapshot = info.snapshot();
+    // The number they call from is offered only when it is a real one: a withheld or unknown
+    // number cannot be called back, so the caller is asked for one.
+    const callingFrom = callingNumber(snapshot) !== null;
+    const withheld = snapshot["caller.phoneNumberWithheld"] === true;
     return {
       ok: true,
       message:
         `${why} The caller is still on the line with you. Offer them a callback: ask for their name and ` +
-        (onPhone ? "whether they want to be called back on the number they are calling from or another one, " : "the number to call them back on, ") +
+        (callingFrom
+          ? "whether they want to be called back on the number they are calling from or another one, "
+          : withheld
+            ? "the number to call them back on (their number is withheld, so do not suggest the number they are calling from), "
+            : "the number to call them back on, ") +
         `then call ${callbackName}.`,
     };
   };
@@ -172,8 +181,7 @@ export function Handoff({
     if (open === null) throw new ToolInputError(`No callback is offered now; call ${name} first.`);
     const caller = typeof input.name === "string" ? input.name.trim() : "";
     const given = typeof input.phone === "string" ? input.phone.trim() : "";
-    const callingFrom = info.snapshot()["caller.phoneNumber"];
-    const phone = given || (typeof callingFrom === "string" ? callingFrom.trim() : "");
+    const phone = given || (callingNumber(info.snapshot()) ?? "");
     if (!caller || !phone || !isPhoneNumber(phone)) {
       throw new ToolInputError(
         `${callbackName} needs name and phone (the number to call back on, digits with an optional leading +). ` +

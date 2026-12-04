@@ -4,6 +4,7 @@ import { callTraceOf, type CallTrace } from "../../call-trace.js";
 import type { AgentInfo, AgentInfoStore } from "../../info-store.js";
 import { useAgentInfoStore } from "../../info-context.js";
 import { useAppMessages, type AppMessages } from "../../messages.js";
+import { isPhoneCall } from "../../phone-call.js";
 import {
   checkTransferEndedOption,
   trackTransfer,
@@ -184,8 +185,8 @@ async function askFirst(deps: TransferDeps, request: TransferCallRequest): Promi
     logError(`[curb] call transfer refused (${code}): ${message}`);
     return { outcome: "refused", code, message };
   };
-  const phoneNumber = deps.info()["caller.phoneNumber"];
-  if (!deps.messages.hostConnected || typeof phoneNumber !== "string" || phoneNumber.trim() === "") {
+  // A phone call, whether or not the caller's number is known: a withheld caller can be put through.
+  if (!deps.messages.hostConnected || !isPhoneCall(deps.info())) {
     return refused("transfer_unsupported_session", PHONE_CALLS_ONLY);
   }
   const host = deps.warm?.();
@@ -222,8 +223,8 @@ async function dialTransfer(deps: TransferDeps, request: TransferCallRequest): P
     return { outcome: "failed", code: "transfer_no_reply", message, ...(transferId ? { transferId } : {}) };
   };
 
-  const phoneNumber = deps.info()["caller.phoneNumber"];
-  if (!deps.messages.hostConnected || typeof phoneNumber !== "string" || phoneNumber.trim() === "") {
+  // A phone call, whether or not the caller's number is known: a withheld caller can be put through.
+  if (!deps.messages.hostConnected || !isPhoneCall(deps.info())) {
     return refused("transfer_unsupported_session", PHONE_CALLS_ONLY);
   }
 
@@ -418,7 +419,13 @@ export function transferToolResult(outcome: TransferOutcome): ToolResult {
           "You are handed off: say nothing more and call skip_turn. If they leave while the caller stays, you will be told.",
       };
     case "declined":
-      return { ok: true, message: `The person at the transfer number cannot take the call now.${said}${stayWithCaller}` };
+      // They said no: a caller's "yes" or "hello" to the callback offer is no request to ask them again.
+      return {
+        ok: true,
+        message:
+          `The person at the transfer number cannot take the call now.${said}${stayWithCaller}` +
+          " Do not transfer to them again in this call unless the caller asks you to try once more.",
+      };
     case "no_answer":
       return {
         ok: true,

@@ -162,8 +162,8 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
   return { shared: files.filter((file) => !isolated.has(file)), isolated: files.filter((file) => isolated.has(file)) };
 }
 
-/** The checks one kind of run asks for. Every Linux check runs in one job per Node version: a pull
- * request runs the engines floor, main also 24. macOS runs on main only. */
+/** The checks one kind of run asks for. A Linux job runs one group of them on one Node version
+ * (test.yml's matrix): a pull request runs the engines floor, main also 24. macOS runs on main only. */
 export function checksFor({ event }) {
   const pullRequest = event === "pull_request";
   const nodes = pullRequest ? ["22.12"] : ["22.12", "24"];
@@ -235,10 +235,10 @@ export function githubProofs({ token, repository, repositoryId, fetchImpl = fetc
   };
 }
 
-/** One Linux leg's checks as step outputs: `checks` (" a b ", " " for none), `key_<suite>` and
+/** One job's checks on one Node version as step outputs: `checks` (" a b ", " " for none), `key_<suite>` and
  * `files_<suite>`. */
-export function linuxLegOutputs(decided, node) {
-  const entry = JSON.parse(matrices(decided).linux).include.find((e) => e.node === node) ?? { checks: " " };
+export function legOutputs(decided, job, node) {
+  const entry = JSON.parse(matrices(decided)[job]).include.find((e) => e.node === node) ?? { checks: " " };
   return Object.entries(entry)
     .filter(([name]) => name !== "node")
     .map(([name, value]) => `${name}=${value}`);
@@ -274,13 +274,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
   const affected = changed ? pullRequestSuites(changed) : SUITES;
+  // A job decides only its own group of Linux suites (test.yml).
+  const suites = process.env.CI_SUITES?.split(" ");
+  const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
   // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
   // release, which run every test file.
   let frameworkFiles = null;
   let frameworkSplit = null;
-  if (changed && affected.includes("framework")) {
+  // The import graph takes seconds, so only the job that runs the framework's tests builds it.
+  if (changed && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
     frameworkFiles = files;
     frameworkSplit = { shared, isolated };
@@ -298,7 +302,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       })
     : async () => null;
   const decided = await decide({
-    checks: checksFor({ event }),
+    checks,
     affected,
     entries: gitEntries(),
     env: process.env,
@@ -311,8 +315,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (process.env.GITHUB_OUTPUT) {
     const lines = Object.entries(matrices(decided)).map(([name, value]) => `${name}=${value}`);
-    // The Linux leg that decides runs its own checks: its Node version's entry, flat.
-    if (process.env.CI_NODE) lines.push(...linuxLegOutputs(decided, process.env.CI_NODE));
+    // A job that decides runs its own checks: its Node version's entry, flat.
+    if (process.env.CI_NODE) lines.push(...legOutputs(decided, process.env.CI_JOB ?? "linux", process.env.CI_NODE));
     appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   }
   if (process.env.GITHUB_STEP_SUMMARY) {

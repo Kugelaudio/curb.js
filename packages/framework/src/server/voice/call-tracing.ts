@@ -2,6 +2,7 @@ import type { Attributes } from "@opentelemetry/api";
 
 import { startCallTrace } from "../../call-spans.js";
 import { attachCallTrace, type CallTrace, type ConsultTraceEvent } from "../../call-trace.js";
+import { isPhoneCall } from "../../phone-call.js";
 import type { AgentSessionBundle } from "../connection.js";
 import type { VoiceSessionHandle, VoiceSessionStartOptions } from "./orchestration.js";
 
@@ -79,13 +80,13 @@ export async function traceCall<Options extends Pick<VoiceSessionStartOptions, "
 
 /**
  * What the call's own span says about the call. The channel is known once the caller is: a
- * caller with a phone number is on a phone line. Never the number: that is the caller's data.
+ * phone call (`isPhoneCall`), also one whose number is withheld, or a web call. Never the
+ * number: that is the caller's data.
  */
 function callAttributes(bundle: AgentSessionBundle): Attributes {
   const info = bundle.runtime.info.snapshot();
   const direction = info["call.direction"];
-  const phoneNumber = info["caller.phoneNumber"];
-  const onPhone = typeof phoneNumber === "string" && phoneNumber.trim() !== "";
+  const onPhone = isPhoneCall(info);
   return {
     ...(typeof info["caller.identity"] === "string" ? { "curb.call.channel": onPhone ? "phone" : "web" } : {}),
     ...(typeof direction === "string" ? { "curb.call.direction": direction } : {}),

@@ -157,13 +157,12 @@ test("gate fails when the Linux job fails, whatever the website suite did", () =
   assert.equal(gate({ TEST: "failure", MACOS: "skipped", WEBSITE: "skipped" }), 1);
 });
 
-test("gate passes a suite that succeeded or was not needed, and needs the Linux job, which decides", () => {
+test("gate passes a macOS suite that was not needed, and needs the Linux and website jobs, which decide", () => {
   for (const MACOS of ["success", "skipped"]) {
-    for (const WEBSITE of ["success", "skipped"]) {
-      assert.equal(gate({ TEST: "success", MACOS, WEBSITE }), 0, `macOS ${MACOS}, website ${WEBSITE}`);
-    }
+    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "success" }), 0, `macOS ${MACOS}`);
+    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "skipped" }), 1, "the website job decides; skipped is no answer");
+    assert.equal(gate({ TEST: "skipped", MACOS, WEBSITE: "success" }), 1, "the Linux job decides; skipped is no answer");
   }
-  assert.equal(gate({ TEST: "skipped", MACOS: "skipped", WEBSITE: "skipped" }), 1, "the Linux job decides; skipped is no answer");
 });
 
 test("a change only the website suite covers installs nothing in the Linux job", () => {
