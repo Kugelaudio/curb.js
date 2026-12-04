@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { existsSync } from "node:fs";
+import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
 import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
@@ -314,6 +316,7 @@ test("global writes through a cast or an alias, process-wide setters and the clo
     "process.env = { ...saved }",
     "trace.setGlobalTracerProvider(provider)",
     "globalThis.a.b = 1",
+    "vi.doUnmock('./a')",
   ]) {
     assert.ok(isolated(text), text);
   }
@@ -329,5 +332,11 @@ test("spies, stubs and fake timers share modules: vitest.config.ts puts them bac
   const config = readFileSync(new URL("../packages/framework/vitest.config.ts", import.meta.url), "utf8");
   for (const option of ["restoreMocks: true", "unstubEnvs: true", "unstubGlobals: true", "./src/test-fixtures/restore-timers.ts"]) {
     assert.ok(config.includes(option), option);
+  }
+});
+
+test("every test isolated by name still exists, so a rename cannot silently share its modules", () => {
+  for (const file of ISOLATED_BY_NAME) {
+    assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), file);
   }
 });

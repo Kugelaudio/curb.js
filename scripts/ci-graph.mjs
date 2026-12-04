@@ -267,13 +267,14 @@ function importsOnly(testFile, read) {
 export const SMOKE_TEST = `${PACKAGE}src/cli/args.test.ts`;
 export const SMOKE_TRIGGER = /^packages\/framework\/(src\/(cli|bundler)\/|bin\/)/;
 
-/** A test that changes what other test files would see if they shared its modules: it mocks or
- * spies on a module, fakes timers, or changes the environment or a global. It runs isolated. */
+/** A test that changes what other test files would see if they shared its modules: it mocks a
+ * module, writes the environment or a global directly, or calls a process-wide setter. It runs
+ * isolated. */
 const CHANGES_SHARED_STATE = new RegExp(
   [
     // Spies, stubbed variables and globals, and fake timers are put back after every test
     // (packages/framework/vitest.config.ts and its setup file), so they need no isolation.
-    String.raw`vi\.(mock|doMock|unmock|resetModules)\(`,
+    String.raw`vi\.(mock|doMock|unmock|doUnmock|resetModules)\(`,
     String.raw`process\.env(\.\w+|\[[^\]]+\])\s*(=[^=]|\?\?=|\+=|\|\|=)`,
     String.raw`delete process\.env|delete globalThis`,
     // A global written directly, through a cast or through an alias of globalThis.
@@ -286,13 +287,19 @@ const CHANGES_SHARED_STATE = new RegExp(
 );
 /** Tests that run isolated by name: providers.test builds a real Azure STT, whose constructor
  * deletes globalThis.WebSocket; the others failed when sharing modules. */
-const ISOLATED_BY_NAME = new Set([
+export const ISOLATED_BY_NAME = new Set([
   `${PACKAGE}src/server/voice/providers.test.ts`,
   // Failed when sharing modules (probe #225): they count timers or tools that other files' code
   // leaves in module state.
   `${PACKAGE}src/voice-lifecycle.test.tsx`,
   `${PACKAGE}src/voice-host-rate-limit.test.ts`,
   `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
+  // They change process-wide state through production code, which no text check sees: the real
+  // project host (its throttle singleton, the prepared project, process.env writes, info logs
+  // routed to stderr) and the bundled public markdown cache.
+  `${PACKAGE}src/cli/test-host.test.ts`,
+  `${PACKAGE}src/cli/review.test.ts`,
+  `${PACKAGE}src/literal-date-diagnostics.test.tsx`,
 ]);
 
 export function needsIsolation(testFile, read) {
