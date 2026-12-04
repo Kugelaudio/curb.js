@@ -94,7 +94,7 @@ const e164 = z.string().regex(E164_PATTERN, "must be an E.164 number: +, then 2 
 const PhoneCall = z
   .object({
     fromE164: e164.optional(),
-    toE164: e164,
+    toE164: e164.optional(),
     fromWithheld: z.boolean(),
     carrierVerified: z.boolean().optional(),
   })
@@ -125,7 +125,9 @@ const PhoneCall = z
  * the same.
  *
  * `call` is the phone call's parties, when the call is on a phone line: `fromE164` the calling
- * party and `toE164` the called party, both E.164. A real caller number: `fromE164` set and
+ * party and `toE164` the called party, both E.164, by SIP leg: inbound the caller and the number
+ * they dialed, outbound the agent's caller ID and the person dialed. `toE164` is omitted only when
+ * it could not be determined. A real caller number: `fromE164` set and
  * `fromWithheld: false`. A withheld number: `fromE164` omitted and `fromWithheld: true`. A number
  * that could not be determined: `fromE164` omitted and `fromWithheld: false`. `carrierVerified`
  * says whether the carrier verified `fromE164`, when the host knows. TRUSTED: when it is present

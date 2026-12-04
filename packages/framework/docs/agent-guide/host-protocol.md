@@ -78,11 +78,13 @@ Shapes (all in `protocol.schema.json`):
   wrote it, never an identity or a permission.
 - `direction` is `outbound` when your host dialed the caller, `inbound` (the default) otherwise; the agent reads it as `call.direction`.
 - `call` is the phone call's parties, for a call on a phone line:
-  `{fromE164?, toE164, fromWithheld, carrierVerified?}`. `fromE164` is the calling party and
-  `toE164` the called party, both E.164 (`+`, a non-zero digit, at most 15 digits in all, no
+  `{fromE164?, toE164?, fromWithheld, carrierVerified?}`. `fromE164` is the calling party and
+  `toE164` the called party, by SIP leg (inbound: the caller and the number they dialed;
+  outbound: your caller ID and the person dialed), both E.164 (`+`, a non-zero digit, at most 15 digits in all, no
   spaces). A real caller number: `fromE164` set, `fromWithheld: false`. A withheld number:
   `fromE164` omitted, `fromWithheld: true`; never send a placeholder in its place. A number you
-  could not determine: `fromE164` omitted, `fromWithheld: false`. `carrierVerified` says
+  could not determine: `fromE164` omitted, `fromWithheld: false`; omit `toE164` too when you could
+  not determine it. `carrierVerified` says
   whether the carrier verified `fromE164`, when you know. A malformed number, or `fromE164` sent
   with `fromWithheld: true`, is `400 invalid_request`. The agent reads `call.channel: "phone"`,
   `caller.phoneNumber` (the person on the phone: `fromE164` inbound, `toE164` outbound),

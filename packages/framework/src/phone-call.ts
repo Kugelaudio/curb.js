@@ -18,8 +18,8 @@
 export type PhoneCallParties = {
   /** The calling party, E.164. Absent when withheld or unknown. */
   readonly fromE164?: string | undefined;
-  /** The called party, E.164. */
-  readonly toE164: string;
+  /** The called party, E.164. Absent only when it could not be determined. */
+  readonly toE164?: string | undefined;
   /** True when the calling party withheld its number. */
   readonly fromWithheld: boolean;
   /** Whether the carrier verified `fromE164`, when the host knows. */

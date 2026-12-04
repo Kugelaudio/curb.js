@@ -112,3 +112,18 @@ describe("isPhoneCall and callingNumber", () => {
     expect(callingNumber({ "caller.phoneNumber": "caller-7c9e6679" })).toBeNull();
   });
 });
+
+describe("a call block without the called party", () => {
+  it("gives no agent number inbound, and no caller number outbound", () => {
+    expect(phoneCallInfo({ fromE164: "+4915112345678", fromWithheld: false })).toEqual({
+      "call.channel": "phone",
+      "caller.phoneNumber": "+4915112345678",
+      "caller.phoneNumberWithheld": false,
+    });
+    expect(phoneCallInfo({ fromE164: "+493012345678", fromWithheld: false }, "outbound")).toEqual({
+      "call.channel": "phone",
+      "caller.phoneNumberWithheld": false,
+      "call.agentNumber": "+493012345678",
+    });
+  });
+});
