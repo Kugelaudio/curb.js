@@ -42,27 +42,35 @@ export function isCaller(participant: CallParticipant): boolean {
 }
 
 /**
+ * Where a call's caller number may come from. One source per route, never both:
+ * - `hostCall`: the info a host's `call` block gave (`phoneCallInfo`), on the managed runner.
+ * - `numberFromPhoneLine`: the room's SIP participant, on the LiveKit worker route only, which
+ *   has no host to send a `call` block.
+ * Neither (direct join without a `call` block, `curb dev`): the call has no caller number.
+ */
+export type CallerNumberSource = {
+  hostCall?: Readonly<Record<string, unknown>>;
+  numberFromPhoneLine?: boolean;
+};
+
+/**
  * What the agent reads about its caller with `useAgentInfo`, the same keys on every route:
  * `caller.identity`, and on a phone call `call.channel: "phone"` with the number keys of
- * `../../../phone-call.ts`.
+ * `../../../phone-call.ts` from the route's one source ({@link CallerNumberSource}).
  *
- * `hostCall` is the info a host's `call` block gave (`phoneCallInfo`). When it is there the
- * caller's number comes from it alone: a host may keep the number out of the room, so the
- * participant's attributes may hold a placeholder. Without it, a SIP participant's
- * `sip.phoneNumber` (the person on the phone, inbound or outbound) becomes `caller.phoneNumber`
- * only when it is a phone number (`phoneLineNumber`), and `sip.trunkPhoneNumber` (the agent's
- * line) `call.agentNumber`.
+ * A SIP participant makes the call a phone call on every route, also when the route has no
+ * number source: a transfer still works. With `numberFromPhoneLine`, its `sip.phoneNumber` (the
+ * person on the phone, inbound or outbound) becomes `caller.phoneNumber` only when it is a phone
+ * number (`phoneLineNumber`), and `sip.trunkPhoneNumber` (the agent's line) `call.agentNumber`.
  */
-export function callerInfo(
-  participant: CallParticipant,
-  hostCall?: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
+export function callerInfo(participant: CallParticipant, source: CallerNumberSource = {}): Record<string, unknown> {
   const identity = { "caller.identity": participant.identity };
-  if (hostCall !== undefined) return { ...identity, ...hostCall };
+  if (source.hostCall !== undefined) return { ...identity, ...source.hostCall };
   const attributes = participant.attributes ?? {};
-  const phoneNumber = phoneLineNumber(attributes["sip.phoneNumber"]);
+  const phoneNumber = source.numberFromPhoneLine ? phoneLineNumber(attributes["sip.phoneNumber"]) : null;
   const onPhone = participant.kind === ParticipantKind.SIP || phoneNumber !== null;
   if (!onPhone) return identity;
+  if (!source.numberFromPhoneLine) return { ...identity, "call.channel": "phone" };
   const agentNumber = phoneLineNumber(attributes["sip.trunkPhoneNumber"]);
   return {
     ...identity,
@@ -85,11 +93,10 @@ export type CallOpeningOptions = {
   participants: () => Iterable<CallParticipant>;
   /** Puts the caller's info on the conversation. Called once, before any turn can run. */
   recordCaller: (info: Record<string, unknown>) => void;
-  /**
-   * The phone call's info from the host's `call` block (`phoneCallInfo`), when the host sent one.
-   * The caller's number then comes from it alone, never from the room.
-   */
+  /** The phone call's info from the host's `call` block (`phoneCallInfo`), when the host sent one. */
   hostCall?: Readonly<Record<string, unknown>>;
+  /** Read the caller's number from the room's SIP participant: the LiveKit worker route only. */
+  numberFromPhoneLine?: boolean;
   /** Speaks a reply the model writes: the session's `generateReply`. */
   generateReply: (options: { userInput: string; allowInterruptions: boolean }) => GreetingReply;
   /** Opens the conversation with the agent's fixed line (`firstTurn: { say }`) and returns it; null
@@ -149,7 +156,7 @@ export function createCallOpening(options: CallOpeningOptions): CallOpening {
       for (const participant of options.participants()) {
         if (!isCaller(participant)) continue;
         callerRecorded = true;
-        options.recordCaller(callerInfo(participant, options.hostCall));
+        options.recordCaller(callerInfo(participant, options));
         break;
       }
     }

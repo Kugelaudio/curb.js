@@ -3,11 +3,13 @@
  * caller's number when there is a real one. The two are separate: a caller who withheld their
  * number is still on the phone, and a transfer still works for them.
  *
- * The info keys, the same on every route (`docs/agent-guide/voice-sessions.md`):
+ * The info keys, the same on every route (`docs/agent-guide/voice-sessions.md`). The number keys
+ * have one source per route: the host's `call` block, or on the LiveKit worker route the phone
+ * line (`callerInfo` in `server/voice/livekit-host/call-opening.ts`).
  * - `call.channel`: `"phone"` on a phone line; absent otherwise.
  * - `caller.phoneNumber`: the number of the person on the phone, only when it is a real number.
- * - `caller.phoneNumberWithheld`: on a phone call, `true` when the caller withheld their number,
- *   `false` otherwise.
+ * - `caller.phoneNumberWithheld`: `true` when the caller withheld their number, `false` when the
+ *   number's source says it is not; absent when the route has no number source.
  * - `call.agentNumber`: the agent's own number on this call, when known.
  * - `call.carrierVerified`: whether the carrier verified the caller's number, when the host says;
  *   inbound calls only.

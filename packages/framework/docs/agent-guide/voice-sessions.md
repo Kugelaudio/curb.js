@@ -47,25 +47,31 @@ As soon as the caller is in the room, before any turn runs, the conversation's i
 | `caller.identity` | the caller's LiveKit participant identity |
 | `call.channel` | `"phone"` when the call is on a phone line, also when the caller's number is withheld or unknown; absent otherwise |
 | `caller.phoneNumber` | the number of the person on the phone: the caller on an inbound call, the person dialed on an outbound one. Absent when the number is withheld or unknown, and on calls that are not on a phone line |
-| `caller.phoneNumberWithheld` | a boolean on every phone call: `true` when the caller withheld their number, else `false`; absent on calls that are not on a phone line |
+| `caller.phoneNumberWithheld` | a boolean: `true` when the caller withheld their number, `false` when the number's source says it is not; absent when the route has no number source (below) |
 | `call.agentNumber` | the agent's own number on this call (the number called on an inbound call, the number calling on an outbound one), so an agent with several numbers knows which line rang; absent when unknown |
 | `call.carrierVerified` | a boolean: whether the carrier verified the caller's number, as the host sent it. Inbound calls only (on an outbound call `fromE164` is the agent's own number); absent when the host did not say |
 
-Where the phone keys come from:
+A SIP participant makes the call a phone call (`call.channel: "phone"`) on every route, also when
+no number is known. The number keys (`caller.phoneNumber`, `caller.phoneNumberWithheld`,
+`call.agentNumber`, `call.carrierVerified`) have exactly one source per route:
 
-- **A host's start request with a `call` block** (a managed runner, over a LiveKit room or a
-  media relay; see [the host protocol](./host-protocol.md#routes)): the keys come from
-  `call` alone, set before the session starts. A host may keep the caller's number out of the
-  room, so nothing in the room's participant ever becomes `caller.phoneNumber` on such a call.
-- **Everything else** (`curb dev`, `curb start` and the built artifact's worker mode, direct
-  join, a host that sends no `call`): the room's SIP participant. Its `sip.phoneNumber`
-  attribute becomes `caller.phoneNumber` only when it is a phone number: an optional leading
-  `+`, then 3 to 15 digits, with spaces, dots, dashes or parentheses between them, taken as sent
-  (E.164 such as `+4989555000`, the same without the `+`, or a national format such as
-  `089 555000`). Anything with a letter in it, such as a placeholder identity, is never taken for
-  a number. `anonymous`, `restricted`, `private` or `withheld` there sets
-  `caller.phoneNumberWithheld: true`. Its `sip.trunkPhoneNumber`, under the same rule, becomes
-  `call.agentNumber`.
+| Route | The number's one source |
+|---|---|
+| Managed runner (`POST /v1/sessions`, over a LiveKit room or a media relay) | the start request's `call` block ([host protocol](./host-protocol.md#routes)), set before the session starts. Without `call`, the call has no number |
+| Direct join (`CURB_REALTIME_URL` + `CURB_REALTIME_TOKEN`) | none: its environment carries no `call` block, so the call has no number |
+| `curb dev` | none: a preview call comes from the browser, not a phone line |
+| LiveKit worker (`curb start`, a built artifact in worker mode) | the room's SIP participant, since no host sends this route a `call` block |
+
+On those routes the room's SIP attributes are never read for the number, also when they hold a
+real one: a host may keep the number out of the room and put a placeholder there.
+
+On the LiveKit worker route the SIP participant's `sip.phoneNumber` attribute becomes
+`caller.phoneNumber` only when it is a phone number: an optional leading `+`, then 3 to 15
+digits, with spaces, dots, dashes or parentheses between them, taken as sent (E.164 such as
+`+4989555000`, the same without the `+`, or a national format such as `089 555000`). Anything
+with a letter in it, such as a placeholder identity, is never taken for a number. `anonymous`,
+`restricted`, `private` or `withheld` there sets `caller.phoneNumberWithheld: true`; otherwise it
+is `false`. Its `sip.trunkPhoneNumber`, under the same rule, becomes `call.agentNumber`.
 
 Test whether a call is on the phone with `call.channel`, never with `caller.phoneNumber`: a
 caller who withheld their number is on the phone and can still be transferred. Offer to call

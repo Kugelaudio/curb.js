@@ -481,6 +481,7 @@ async function startCascadedCall(
     // A transfer target is never the caller.
     participants: () => callerSide(room.participants()),
     ...(options.hostCall ? { hostCall: options.hostCall } : {}),
+    ...(options.numberFromPhoneLine ? { numberFromPhoneLine: true } : {}),
     // Read at call time: a rewind swaps the bundle.
     recordCaller: (info) => {
       bundle.session.updateInfo(info);

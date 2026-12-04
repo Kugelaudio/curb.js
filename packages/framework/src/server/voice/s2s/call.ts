@@ -226,6 +226,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     firstTurn: options.firstTurn,
     participants: () => callerSide(room.participants()),
     ...(options.hostCall ? { hostCall: options.hostCall } : {}),
+    ...(options.numberFromPhoneLine ? { numberFromPhoneLine: true } : {}),
     recordCaller: (info) => {
       bundle.session.updateInfo(info);
       startModel();

@@ -40,9 +40,15 @@ export type VoiceSessionStartOptions = {
   reporter?: CallReporter;
   /**
    * The phone call's info from the host's start request (`phoneCallInfo` of its `call` block),
-   * when the host sent one. The caller's number then comes from it alone, never from the room.
+   * when the host sent one: the caller number's one source on the managed runner.
    */
   hostCall?: Readonly<Record<string, unknown>>;
+  /**
+   * Read the caller's number from the room's SIP participant (`sip.phoneNumber`). Only the
+   * LiveKit worker route sets it: it has no host to send a `call` block. Every other route takes
+   * the number from `hostCall` alone, or has none.
+   */
+  numberFromPhoneLine?: boolean;
 };
 
 /** Controls returned by a running voice session. */

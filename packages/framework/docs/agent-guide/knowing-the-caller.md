@@ -13,7 +13,9 @@ came from, the email of a logged-in visitor. Use it so the agent does not have t
 On a phone call, `call.channel` is `"phone"`. `caller.phoneNumber` is the number of the person on
 the phone, only when it is a real one; `caller.phoneNumberWithheld` is `true` when they withheld
 it. A withheld or unknown number leaves `caller.phoneNumber` unset, and the call is still a phone
-call (a transfer still works). `call.agentNumber` is the number of yours that rang.
+call (a transfer still works). `call.agentNumber` is the number of yours that rang. Each route
+has one source for these keys: your host's `call` block, or on the LiveKit worker the phone line
+([which route reads what](./voice-sessions.md#how-a-call-opens)).
 
 ```tsx
 import { Text, useAgentInfo } from "curb";

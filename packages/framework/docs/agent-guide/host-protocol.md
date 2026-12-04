@@ -90,10 +90,11 @@ Shapes (all in `protocol.schema.json`):
   `caller.phoneNumber` (the person on the phone: `fromE164` inbound, `toE164` outbound),
   `caller.phoneNumberWithheld`, `call.agentNumber` (the other party) and, on an inbound call,
   `call.carrierVerified`,
-  set before its session starts ([agent guide](./voice-sessions.md#how-a-call-opens)). With
-  `call` present the agent's caller number comes from it alone, so your host may keep the
-  number out of the room (a placeholder SIP identity and `sip.phoneNumber` are fine). Without
-  it the runner reads the room's SIP participant, as before.
+  set before its session starts ([agent guide](./voice-sessions.md#how-a-call-opens)). `call` is
+  the runner's ONLY source for the caller's number: the room's SIP attributes are never read for
+  it, so your host may keep the number out of the room (a placeholder SIP identity and
+  `sip.phoneNumber` are fine). Without `call` the agent gets no number; a SIP caller is still a
+  phone call (`call.channel: "phone"`), so a transfer still works.
 - `experiments` is the variant your host assigned this call in each of the agent's
   experiments (the bundle manifest's `experiments`), experiment name to variant name
   (`{"greeting": "casual"}`), one string per key like `clientContext`. The agent reads each as

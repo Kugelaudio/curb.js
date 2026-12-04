@@ -152,6 +152,8 @@ describe("the LiveKit worker job", () => {
       client: call.client,
       firstTurn: "agent",
       pipeline,
+      // No host sends this route a call block: the phone line is the caller number's source.
+      numberFromPhoneLine: true,
     });
     // serveCall's end-of-call hook reaches the session.
     expect(typeof call.started()?.onClosed).toBe("function");
