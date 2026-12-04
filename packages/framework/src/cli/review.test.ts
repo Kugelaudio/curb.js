@@ -11,7 +11,7 @@ import { says, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import { loadRun } from "../testing/index.js";
 import type { ReviewReport } from "./review-report.js";
 import { REVIEW_OPTIONS, parseReviewArgs, reviewCommand } from "./review.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand } from "./test.js";
 import type { TestHost } from "./test.js";
 

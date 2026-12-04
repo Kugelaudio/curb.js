@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 /**
  * `curb run` in a project of its own, as a project runs it: the bin shim, tsx, the project's

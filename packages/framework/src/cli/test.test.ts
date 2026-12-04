@@ -16,7 +16,7 @@ import { formatMcpToolsSnapshot, mcpToolsSnapshot } from "../mcp/snapshot.js";
 import { END_CALL_VOICE_STYLE } from "../voice-style.js";
 import { isJudgeRequest, judgeAnswer } from "../test-fixtures/conversations.js";
 import type { ScenarioResult } from "./scenarios/run.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { modelFor, modelLabel, simulationLlm } from "../testing/host.js";
 import { parseTestArgs, testCommand, type ScenarioReport, type TestHost } from "./test.js";
 import { typeCheckProject } from "./typecheck.js";

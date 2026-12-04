@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { storeProjectKey } from "./cloud/credentials.js";
-import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
+import { createTestProject, SEEDED_FAULT_FILES } from "../test-fixtures/test-project.js";
 
 /** `curb check` exactly as a project runs it: the bin shim, tsx, the project's own files.
  * `unset` names variables of this environment the check must not see. */
@@ -17,10 +17,15 @@ function curbCheck(cwd: string, unset: readonly string[] = [], extra: Record<str
 }
 
 describe("curb check", () => {
-  const root = createTestProject({
-    ...SEEDED_FAULT_FILES,
-    "src/orchestration/session.ts": "export const leftover = true;\n",
-  });
+  // In checkout mode: "curb" resolves to the framework's source, its types included. The other tests
+  // read the built declarations, as a published project does.
+  const root = createTestProject(
+    {
+      ...SEEDED_FAULT_FILES,
+      "src/orchestration/session.ts": "export const leftover = true;\n",
+    },
+    { framework: "source" },
+  );
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   it("fails on faults no render reaches, and warns on JSX prose and a leftover src/orchestration", () => {

@@ -5,7 +5,7 @@ import { isJudgeRequest, judgeAnswer } from "../test-fixtures/conversations.js";
 import { says, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import type { ReviewReport } from "./review-report.js";
 import { reviewCommand } from "./review.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import type { TestHost } from "./test.js";
 
 /** `curb review` in a project whose scenarios give findings of their own. Hermetic: every

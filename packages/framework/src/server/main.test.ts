@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { createTestProject } from "../cli/test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import * as voiceHost from "../voice-host.js";
 import {
   ConversationStore,

@@ -32,6 +32,8 @@ export default defineConfig({
   },
   test: {
     exclude: ["dist/**", "node_modules/**"],
+    // The framework's declarations, built once, for test projects to type-check against.
+    globalSetup: ["./src/test-fixtures/declarations.ts"],
     env: {
       AGENT_PROJECT_DIR: fixtureProject,
       // `curb test` keeps model replies; a test never reads or writes the person's own store.

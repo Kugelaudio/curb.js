@@ -6,7 +6,7 @@ import type { AgentLlmClient } from "../agent-session.js";
 import type { AgentRunRequest } from "../llm/types.js";
 import type { ReplyStore, StoredReply } from "../testing/index.js";
 import { createAgentSession } from "../server/bootstrap.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand, type TestHost } from "./test.js";
 
 /** A store in memory that counts what it is asked. */

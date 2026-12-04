@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { says, tasksBundle, steps } from "../test-fixtures/tasks.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { parseTestArgs, testCommand, type TestHost, type TestReport } from "./test.js";
 
 /** A host whose agent says hello to every scripted line; no caller, no judge. */

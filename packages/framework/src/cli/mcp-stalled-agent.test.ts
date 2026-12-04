@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 /** An agent module that waits on a promise nothing settles, holding no timer, socket or file. */
 const STALLED_AGENT = `await new Promise<void>(() => {});

@@ -6,7 +6,7 @@ import { judgeAnswer } from "../test-fixtures/conversations.js";
 import { says, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import type { RunComparison } from "../testing/index.js";
 import { ago, formatSince } from "./scenarios/since.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand, type TestHost, type TestReport } from "./test.js";
 
 /** A host whose agent answers every line with `reply()`, and whose judge finds nothing. */

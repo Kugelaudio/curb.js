@@ -14,7 +14,7 @@ import { diagnoseScenarios } from "../scenario-diagnostics.js";
 import type { Scenario } from "../testing/scenario.js";
 import { startOrdersMcpServer } from "../test-fixtures/orders-mcp-process.js";
 import { checkProject, listReachableMcpTools } from "./check.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 const noTypeCheck = async () => ({ diagnostics: [], checkedFiles: 0, unlisted: 0 });
 

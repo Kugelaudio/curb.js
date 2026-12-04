@@ -7,7 +7,7 @@ import { formatAuthoringDiagnostic } from "../authoring.js";
 import { anthropic, azure, elevenlabs, kugelaudio, openai, openaiCompatible } from "../providers.js";
 import { Agent, AgentSiteRuntime, WebSearch } from "../index.js";
 import { checkConfiguration, formatConfiguration, providerKeys, searchesOf } from "./check-env.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 const FIXTURE = fileURLToPath(new URL("../test-fixtures/project/", import.meta.url));
 

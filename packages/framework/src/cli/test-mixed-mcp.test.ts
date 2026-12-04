@@ -7,7 +7,7 @@ import type { AgentRunRequest, AgentRunResponse } from "../llm/types.js";
 import { localReplyStore } from "../testing/index.js";
 import { hermeticHost, lastCallerLine } from "../test-fixtures/hermetic-host.js";
 import { startOrdersMcpServer } from "../test-fixtures/orders-mcp-process.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand } from "./test.js";
 
 /** An agent that declares the orders server, with an mcp.tools.json of it. */

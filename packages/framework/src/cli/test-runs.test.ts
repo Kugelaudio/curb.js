@@ -8,7 +8,7 @@ import { isJudgeRequest, judgeAnswer } from "../test-fixtures/conversations.js";
 import { addTask, calls, hangUp, says, sendSummary, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import type { SavedTestRun } from "../testing/record.js";
 import type { ScenarioResult } from "./scenarios/run.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { modelFor, modelLabel } from "../testing/host.js";
 import { TEST_OPTIONS, parseTestArgs, testCommand, type TestHost, type TestReport } from "./test.js";
 

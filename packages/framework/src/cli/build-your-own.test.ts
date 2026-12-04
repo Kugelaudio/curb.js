@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FOLLOW_THROUGH_CHECK } from "../llm/follow-through.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { resolveNodeTypes } from "./typecheck.js";
 
 /**

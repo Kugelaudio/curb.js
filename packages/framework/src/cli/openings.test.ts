@@ -8,7 +8,7 @@ import { checksOf, scenario, type ScenarioDefinition } from "../testing/index.js
 import { judgePrompt, judgeQuestions } from "../testing/judge.js";
 import type { SavedTestRun } from "../testing/record.js";
 import type { ScenarioResult } from "./scenarios/run.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand, type TestHost, type TestReport } from "./test.js";
 
 /**

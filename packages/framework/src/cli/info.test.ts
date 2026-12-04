@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { curbVersion } from "../version.js";
 import { dependencySpec, infoReport, readProviders } from "./info.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 const BIN = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
 

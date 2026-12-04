@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kugelaudio } from "../providers.js";
 import { checkProject } from "./check.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { startFakeCloud, type FakeCloud } from "./cloud/fake-cloud.test-support.js";
 import { diagnoseVoices, findVoice, formatVoices, listVoices, voicesCommand, type Voice } from "./voices.js";
 

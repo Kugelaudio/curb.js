@@ -8,7 +8,7 @@ import { judgeAnswer, ran, record, refused, turn } from "../test-fixtures/conver
 import { addTask, calls, hangUp, says, tasksBundle } from "../test-fixtures/tasks.js";
 import type { SavedConversation, SavedTestRun } from "../testing/record.js";
 import { reviewCommand } from "./review.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 import { testCommand, type TestHost } from "./test.js";
 
 /**

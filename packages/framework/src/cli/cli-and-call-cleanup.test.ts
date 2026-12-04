@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { storeProjectKey } from "./cloud/credentials.js";
 import type { ChildMessage } from "./dev-ipc.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 const BIN = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
 

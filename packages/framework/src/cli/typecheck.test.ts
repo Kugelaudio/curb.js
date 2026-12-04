@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { formatAuthoringLocation } from "../authoring.js";
-import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
+import { createTestProject, SEEDED_FAULT_FILES } from "../test-fixtures/test-project.js";
 import { typeCheckProject } from "./typecheck.js";
 
 describe("typeCheckProject", () => {

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { ServerMessage } from "../server/protocol.js";
-import { createTestProject } from "./test-project.js";
+import { createTestProject } from "../test-fixtures/test-project.js";
 
 const AGENT = `import { Agent, Skill, Skills, SystemPrompt, Text, defineAgent } from "curb";
 import { greeting } from "../lib/greeting.js";
