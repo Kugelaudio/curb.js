@@ -394,6 +394,10 @@ export async function openRelayCall(
     left = true;
     clearInterval(heartbeat);
     output?.pageLeft();
+    // A transfer track the relay has not opened yet never opens now: whoever waits for it,
+    // the call's own closing included, must not wait for good.
+    transferOpening?.reject(new Error("the call ended before the relay opened the transfer track"));
+    transferOpening = null;
     await input?.close();
     if (socket.readyState === socket.OPEN) {
       sendMessage({ type: "leave" });

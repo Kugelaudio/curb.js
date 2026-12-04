@@ -662,6 +662,10 @@ async function startCascadedCall(
     watchdog.cancel();
     silence.stop();
     bundle.runtime.leaveCall();
+    // Nothing is heard from the call and nothing is said into it from here, also in the moment
+    // before the room is left: no transcript can start a turn, and no reply can play.
+    session?.input.setAudioEnabled(false);
+    session?.output.setAudioEnabled(false);
     options.reporter?.event("transfer_agent_left", {});
     callTraceOf(bundle.runtime.info)?.transferEnded("left");
     clientMessages.detach();

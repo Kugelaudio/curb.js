@@ -1581,6 +1581,36 @@ describe("a call the agent has left", () => {
     expect(turn.errors).toEqual([]);
   });
 
+  it("runs nothing for a turn that waited while the call was left", async () => {
+    // The running turn's tool takes its time, as a transfer does, and leaves the call at its end.
+    const { runtime, session, llm } = makeSession([
+      { text: "", toolCalls: [callback] },
+      { text: "Goodbye, and thank you for calling!", toolCalls: [] },
+    ]);
+    let finish!: () => void;
+    const transferring = new Promise<void>((resolve) => (finish = resolve));
+    const callTool = runtime.callTool.bind(runtime);
+    vi.spyOn(runtime, "callTool").mockImplementation(async (...args) => {
+      await transferring;
+      const outcome = await callTool(...args);
+      runtime.leaveCall();
+      return outcome;
+    });
+
+    const first = session.runTurn("Please put me through.");
+    await vi.waitFor(() => expect(llm).toHaveBeenCalledTimes(1));
+    // Heard while the transfer runs: it waits for the running turn.
+    const waiting = session.runTurn("Hello? Is anyone there?");
+    finish();
+
+    expect(await first).toBe("");
+    expect(await waiting).toBe("");
+    expect(llm).toHaveBeenCalledTimes(1);
+    // The turn that waited left no trace: not even its input is in the transcript.
+    expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
+    expect(session.isRunning).toBe(false);
+  });
+
   it("takes the hang-up away with the call", () => {
     const runtime = createInsuranceDemoRuntime();
     runtime.setEndCallRequest(() => {});

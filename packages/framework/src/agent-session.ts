@@ -507,6 +507,13 @@ export class AgentSession {
         yield { type: "done", reply: "" };
         return;
       }
+      // The agent left the call while this turn waited for the one that put the caller through:
+      // it is admitted now and has nothing to answer. Nothing of it reaches the transcript.
+      if (this.runtime.leftCall) {
+        this.turns.leave();
+        yield { type: "done", reply: "" };
+        return;
+      }
 
       // The skill the conversation opens in, or one the app routed to since the last turn.
       const routed = this.skillChange();
