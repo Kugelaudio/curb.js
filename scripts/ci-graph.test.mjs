@@ -111,6 +111,8 @@ test("integration tests are those that start processes, build, or that the graph
     assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), true, file);
   }
   assert.equal(isIntegration(`${P}src/compiler.test.tsx`, { tracked, roots }), false);
+  // Its imports reach a module that runs git, and through the CLI the bundler: still a unit test.
+  assert.equal(isIntegration(`${P}src/testing/results.test.ts`, { tracked, roots }), false);
   // The smoke test starts the real CLI, and is fast.
   assert.equal(isIntegration(SMOKE_TEST, { tracked, roots }), true);
 });

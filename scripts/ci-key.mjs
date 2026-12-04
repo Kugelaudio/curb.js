@@ -163,7 +163,7 @@ export async function decide({ checks, affected, entries, env, proven, framework
     // On a pull request the framework check runs the test files the change reaches (null: all).
     const check = original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles } : original;
     if (check.files && !check.files.length) {
-      decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no framework test file reaches the change" });
+      decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" });
       continue;
     }
     const key = checkKey(check, entries, env);

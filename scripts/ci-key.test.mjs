@@ -236,7 +236,7 @@ test("a pull request's framework check runs the test files its change reaches, a
   assert.equal(JSON.parse(matrices(all).linux).include[0].files_framework, undefined, "no list: every file");
   const none = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: [] });
   assert.equal(framework(none).run, false);
-  assert.equal(framework(none).why, "no framework test file reaches the change");
+  assert.equal(framework(none).why, "no unit test reaches the change; the integration tests run on main");
   assert.equal(none.find((c) => c.suite === "types").run, true, "the type check still runs");
 });
 
@@ -249,4 +249,6 @@ test("a pull request runs the unit tests its change reaches, and the CLI smoke t
   assert.ok(cli.files.includes("src/cli/args.test.ts"), "the CLI smoke test");
   assert.ok(!cli.files.includes("src/cli/dev.test.ts"));
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/bundler/layers.ts"]).smoke);
+  // A unit test whose imports reach a module that runs git is still a unit test.
+  assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
 });

@@ -129,8 +129,9 @@ export function closure(testFile, options = {}) {
   if (cacheable) {
     const known = closures.get(options.tracked) ?? new Map();
     closures.set(options.tracked, known);
-    if (!known.has(testFile)) known.set(testFile, closureOf(testFile, options));
-    return known.get(testFile);
+    const id = `${options.roots?.length === 0 ? "own" : "all"}:${testFile}`;
+    if (!known.has(id)) known.set(id, closureOf(testFile, options));
+    return known.get(id);
   }
   return closureOf(testFile, options);
 }
@@ -209,8 +210,9 @@ export function testFiles(tracked = trackedFiles()) {
  * (reaches the bundler). These run on main and in the release; a pull request runs the others. */
 export function isIntegration(testFile, options = {}) {
   const read = options.read ?? readCached;
-  const { files, broad } = closure(testFile, options);
-  return broad || SPAWNS.test(read(testFile)) || files.has(BUNDLER);
+  if (closure(testFile, options).broad || SPAWNS.test(read(testFile))) return true;
+  // A build test reaches the bundler by its own imports, not through a process some module starts.
+  return closure(testFile, { ...options, roots: [] }).files.has(BUNDLER);
 }
 
 /** The one fast CLI test a pull request runs when it changes the CLI, the bundler or the shim: it

@@ -335,7 +335,7 @@ jobs:
           SHA: ${{ github.sha }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '.[0] // empty | "\(.number) \(.user.login)"' 2>/dev/null || true)
-          [ -n "$pr" ] || { echo "no pull request merged $SHA"; exit 0; }
-          set -- $pr
-          gh pr comment "$1" -R "$GITHUB_REPOSITORY" --body "@$2 the test workflow failed on main after this pull request merged ($SHA): $RUN. Main runs the integration tests a pull request leaves out; please fix or revert."
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq 'map(select(.merged_at != null)) | .[0] // empty | "\(.number) \(.user.login)"' 2>/dev/null || true)
+          [ -n "$pr" ] || { echo "no merged pull request has $SHA"; exit 0; }
+          read -r number author <<< "$pr"
+          gh pr comment "$number" -R "$GITHUB_REPOSITORY" --body "@$author the test workflow failed on main after this pull request merged ($SHA): $RUN. Main runs the integration tests a pull request leaves out; please fix or revert."
