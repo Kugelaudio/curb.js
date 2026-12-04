@@ -29,8 +29,11 @@ const SPAWNS = /child_process|process\.execPath|\bspawn\(|\bfork\(|worker_thread
  * reads globs. Reading back files it wrote itself (a temporary directory) is not such a read, and a
  * path built from import.meta.url is judged by what it reads (below). */
 const BROAD_TEST = /process\.cwd\(\)|import\.meta\.glob/;
-const TEST_READS_DISK = /readFileSync|readdirSync|readFile\(|existsSync|cpSync|statSync|globSync|createReadStream/;
-const REPO_PATH_LITERAL = /["'`](?:\.\.?\/|src\/|docs\/|bin\/|scripts\/|examples\/|packages\/|compat\/|website\/)/;
+/** A test that reads files or runs code by a path it builds: from the disk, as a file snapshot, as a
+ * TypeScript program, as a bundle, or through a computed import. */
+const TEST_LOADS_BY_PATH = /readFileSync|readdirSync|readFile\(|existsSync|cpSync|statSync|globSync|createReadStream|toMatchFileSnapshot|createProgram|esbuild|\bbuild\(|import\(\s*[^"'`\s]/;
+/** ...from where it lives or from a path into the repository: then the graph cannot tell what. */
+const PATH_INTO_REPO = /import\.meta\.url|import\.meta\.dirname|import\.meta\.filename|__dirname|packageRoot|frameworkRoot|["'`](?:src|docs|bin|scripts|examples|compat|website)\//;
 
 /** A module that finds files of its own package at run time. */
 const LOCATES_ITSELF = /import\.meta\.url|__dirname|import\.meta\.dirname|import\.meta\.filename/;
@@ -110,10 +113,17 @@ export function closure(testFile, { read = (path) => readFileSync(join(ROOT, pat
   };
   const testText = read(testFile);
   if (BROAD_TEST.test(testText)) return { files: seen, broad: true, why: `${testFile} reads by the working directory or a glob` };
+  if (TEST_LOADS_BY_PATH.test(testText) && PATH_INTO_REPO.test(testText.replace(IMPORT, ""))) {
+    return { files: seen, broad: true, why: `${testFile} reads or runs files by a path it builds` };
+  }
   // A path the test names that exists next to it is an input: a file, or every file under a directory.
-  for (const [, literal] of testText.matchAll(/["'`](\.\.?\/[^"'`$\n]*)["'`]/g)) {
-    const target = normalize(join(dirname(testFile), literal)).replace(/\/$/, "");
-    for (const path of tracked) if (path === target || path.startsWith(`${target}/`)) add(path, false);
+  // A path the test names that exists next to it is an input: a file, or every file under a
+  // directory; a template with a placeholder names the directory before it. Code it names may run
+  // (bundled, imported by path), so what that code imports counts too.
+  for (const [, literal] of testText.matchAll(/["'`](\.\.?\/[^"'`\n]*?)(?:\$\{|["'`])/g)) {
+    const named = literal.includes("/") && /\$\{/.test(literal) ? literal.slice(0, literal.lastIndexOf("/")) : literal;
+    const target = normalize(join(dirname(testFile), named)).replace(/\/$/, "");
+    for (const path of tracked) if (path === target || path.startsWith(`${target}/`)) add(path);
   }
   if (SPAWNS.test(testText)) for (const root of roots) add(root);
   while (queue.length) {

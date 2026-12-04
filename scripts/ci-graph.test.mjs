@@ -42,11 +42,27 @@ test("a test reaches itself, and the fixtures and the lockfile reach every test"
   assert.equal(reaches([`${P}vitest.config.ts`]).length, all);
 });
 
-test("a change the CLI never loads leaves the CLI tests out", () => {
+test("a change the CLI never loads leaves the CLI tests the graph can judge out", () => {
   const picked = reaches([`${P}src/browser/serve-static.ts`]);
   assert.ok(!picked.includes("src/cli/check.test.ts"));
-  assert.ok(!picked.includes("src/cli/dev.test.ts"));
   assert.ok(picked.length < testFiles(tracked).length / 2, `${picked.length} test files`);
+});
+
+test("a test that reads or runs files by a path it builds always runs", () => {
+  for (const file of ["src/public-api.test.ts", "src/cli/dev.test.ts", "src/bundler/layered-build.test.ts"]) {
+    assert.equal(graph(file).broad, true, file);
+  }
+  // public-api.test.ts reads the entry points and the CLI through a TypeScript program and resolve():
+  for (const change of ["src/index.ts", "src/cli/main.ts", "src/public-api.txt"]) {
+    assert.ok(reaches([`${P}${change}`]).includes("src/public-api.test.ts"), change);
+  }
+});
+
+test("code a test names and runs counts with what it imports", () => {
+  // browser-safe.test.ts bundles ./index.ts; wire.ts is what it imports.
+  assert.ok(reaches([`${P}src/wire.ts`]).includes("src/client/browser-safe.test.ts"));
+  // orchestration.node.test.ts imports the voice worker by a path.
+  assert.ok(reaches([`${P}src/hosted/serve-call.ts`]).includes("src/orchestration.node.test.ts"));
 });
 
 test("a change the CLI loads reaches the tests that start it", () => {
@@ -59,12 +75,11 @@ test("the preview page's code reaches the curb dev tests, which serve it", () =>
 });
 
 test("a build reaches the framework it bundles", () => {
-  const { files } = graph("src/bundler/layered-build.test.ts");
-  assert.ok(files.has(`${P}src/index.ts`));
-  assert.ok(files.has(`${P}src/server/voice/livekit-host/worker.ts`));
+  for (const change of ["src/index.ts", "src/server/voice/livekit-host/worker.ts"]) {
+    assert.ok(reaches([`${P}${change}`]).includes("src/bundler/layered-build.test.ts"), change);
+  }
 });
 
 test("a file a test names by path is an input: build-your-own copies the scaffolder template", () => {
-  const { files } = graph("src/cli/build-your-own.test.ts");
-  assert.ok([...files].some((path) => path.startsWith("packages/create-curb.js/templates/default/")));
+  assert.ok(reaches(["packages/create-curb.js/templates/default/src/agent/agent.tsx"]).includes("src/cli/build-your-own.test.ts"));
 });
