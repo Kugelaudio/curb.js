@@ -8,6 +8,8 @@ as in any React project.
 | [`useRouter`](./hooks/use-router.md) | Load a skill from code |
 | [`useRoutePath`](./hooks/use-route-path.md) | The current skill's path |
 | [`useAgentInfo`](./hooks/use-agent-info.md) | Everything the call knows |
+| [`useCaller`](./hooks/use-caller.md) | Who is on the phone: their number, or that they withheld it |
+| [`useCall`](./hooks/use-call.md) | The call: on the phone or not, its direction, the agent's own number |
 | [`useClient`](./hooks/use-client.md) | What the caller's page said |
 | [`useSession`](./hooks/use-session.md) | The active providers, and this call's identity |
 | [`useVariant`](./hooks/use-variant.md) | This call's variant of an experiment |
