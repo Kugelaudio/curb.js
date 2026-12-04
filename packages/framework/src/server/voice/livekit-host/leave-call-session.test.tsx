@@ -6,8 +6,8 @@ import { warmTransferHostOf } from "../../../blocks/transfer-call/warm.js";
 import { Agent, AgentSiteRuntime, SystemPrompt, Tool } from "../../../index.js";
 import type { AgentRunRequest } from "../../../llm/types.js";
 import { FakeRelay, LoudnessVAD, PHONE, SilentTTS } from "../../../test-fixtures/relay-voice.js";
-import type { VoiceSessionHandle } from "../../connection.js";
 import type { VoiceProviders } from "../providers.js";
+import type { VoiceSessionHandle } from "../orchestration.js";
 import { openRelayCall } from "../relay-host/relay-call-room.js";
 import { startVoiceAgent } from "./host.js";
 
