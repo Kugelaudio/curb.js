@@ -76,6 +76,82 @@ function setup() {
   return { ...fake, audio, published: () => published };
 }
 
+describe("one stream taking the track from another", () => {
+  /** A track like LiveKit's: it refuses a frame while it is still taking another. */
+  function strictSink() {
+    let taking = false;
+    const captured: AudioFrame[] = [];
+    const sink: TransferAudioSink = {
+      captureFrame: async (frame) => {
+        if (taking) throw new Error("InvalidState - failed to capture frame");
+        taking = true;
+        // A full queue: the frame is taken once there is room for it.
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        taking = false;
+        captured.push(frame);
+      },
+      waitForPlayout: async () => true,
+      clearQueue: () => {},
+      close: async () => {},
+    };
+    return { sink, captured };
+  }
+  const withLog = (sink: TransferAudioSink) => {
+    const logged: string[] = [];
+    const audio = createTransferAudio({
+      publish: async () => sink,
+      synthesize: () => frames(speech(3)),
+      log: (message) => logged.push(message),
+    });
+    return { audio, logged };
+  };
+
+  it("an announcement plays though the hold tone before it was still handing over a frame", async () => {
+    const { sink, captured } = strictSink();
+    const { audio, logged } = withLog(sink);
+    audio.hold();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const before = captured.length;
+    await audio.announce("I am putting you through.");
+    // Every frame of the announcement was taken: the last three are its own, at speech level.
+    expect(captured.length).toBeGreaterThanOrEqual(before + 3);
+    expect(captured.slice(-3).every((frame) => frame.data[0] === 1000)).toBe(true);
+    expect(logged).toEqual([]);
+    await audio.close();
+  });
+
+  it("the ringback of a second transfer attempt plays right after the first attempt's was stopped", async () => {
+    const { sink, captured } = strictSink();
+    const { audio, logged } = withLog(sink);
+    const stopFirst = audio.ringback();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    stopFirst();
+    const before = captured.length;
+    // What a handler does that tries another number at once, with no announcement in between.
+    const stopSecond = audio.ringback();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    stopSecond();
+    expect(logged).toEqual([]);
+    expect(captured.length).toBeGreaterThan(before + 1);
+    expect(captured.slice(before + 1).some((frame) => peak([...frame.data]) > 3000)).toBe(true);
+    await audio.close();
+  });
+
+  it("a ringback plays though the hold tone before it was still handing over a frame", async () => {
+    const { sink, captured } = strictSink();
+    const { audio, logged } = withLog(sink);
+    audio.hold();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const stopRingback = audio.ringback();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    stopRingback();
+    expect(logged).toEqual([]);
+    // The ringback's tone reached the track: a tenth of full scale, louder than the hold tone.
+    expect(captured.some((frame) => peak([...frame.data]) > 3000)).toBe(true);
+    await audio.close();
+  });
+});
+
 describe("ringbackFrames", () => {
   it("rings the European way: 425 Hz, 1 s on, 4 s off, at about -20 dBFS", () => {
     const cadence = take(ringbackFrames(), 10 * (RATE / 960)); // two whole cycles of 20 ms frames
