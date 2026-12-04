@@ -31,7 +31,9 @@
  *   the transfer's announcement, then a ringback until the outcome, on a track of their own.
  * - warm transfer (`warm-consult.ts`): while the person at the transfer number is asked first,
  *   in a consultation room of its own, the caller hears a hold tone and the agent neither
- *   listens nor speaks to them.
+ *   listens nor speaks to them. Once the person is put through, the agent leaves the caller's
+ *   room for good and takes no further turn; the session itself ends only when its host ends
+ *   it, since the caller and the person are still talking.
  * - typed input mid-call: `handle.sendText` feeds a typed message through
  *   the same pipeline, so the reply is spoken like any other.
  * - clip mapping: each transcript message is annotated with the clip
@@ -125,6 +127,11 @@ const SILENCE_FOLLOWUP_PROMPT =
  * capacity-reservation ceiling.
  */
 const NO_CALLER_GRACE_MS = 60_000;
+
+/** How long a session stays open after its agent left the call a warm transfer put through,
+ * when no host ends it: longer than a phone call lasts, so a call still going on is never ended
+ * by it, and finite, so a host that never ends the session does not hold its slot for good. */
+export const LEFT_CALL_CLOSE_AFTER_MS = 4 * 60 * 60_000;
 
 /**
  * What a warm (managed) runner hands a call instead of building it on the call path.
@@ -298,7 +305,7 @@ async function startCascadedCall(
       // The agent stays quiet until the transfer's onEnded decided (a function gets at most
       // TRANSFER_ENDED_TIMEOUT_MS); without one this resolves at once with `continue`.
       void settleTransferEnded(() => decideTransferEnded(bundle.runtime.info, { error: reportTransferEnded }), {
-        stale: () => closing !== null || handoff.handedOff() || callerSide(room.participants()).length === 0,
+        stale: () => closing !== null || leaving !== null || handoff.handedOff() || callerSide(room.participants()).length === 0,
         resume: (prompt) => {
           active.input.setAudioEnabled(true);
           active.output.setAudioEnabled(true);
@@ -349,6 +356,7 @@ async function startCascadedCall(
       };
     },
     ask: (request, signal) => bundle.session.ask(request, signal),
+    leave: () => leave(),
     openConsult: (ticket, transferId) =>
       openConsultLeg({
         ticket,
@@ -599,39 +607,22 @@ async function startCascadedCall(
     closing ??= closeNow(closeOptions.graceMs ?? 0);
     return closing;
   };
-  const closeNow = async (graceMs: number) => {
-    watchdog.cancel();
-    silence.stop();
-    try {
-      const outcome = await waitForCurrentReply(currentReply, graceMs);
-      if (outcome !== "idle") logInfo("voice", `closing ${options.roomName}: current reply ${outcome}`);
-    } catch (error) {
-      // KEEP-JUSTIFIED: the grace is a courtesy to the caller; a reply that fails to play
-      // out must not keep the call from ending. The cause is logged.
-      const detail = error instanceof Error ? error.message : String(error);
-      logError("voice", `closing ${options.roomName}: waiting for the current reply failed: ${detail}`);
-    }
-    clientMessages.detach();
-    unfollowSettings();
-    // There is no call to end any more — take end_call back out of context.
-    bundle.runtime.setEndCallRequest(null);
-    // A consultation under way ends with the call: its person is hung up.
-    warmHost.callerLeft();
-    attachTransferAudio(bundle.runtime.info, null);
-    attachWarmTransferHost(bundle.runtime.info, null);
-    const cleanup = [
-      // First: a ringback still playing stops with the call.
-      transferAudio.close(),
-      session?.close(),
-      room.disconnect(),
-      providerSwitch.close(),
-    ].filter((pending): pending is Promise<void> => pending !== undefined);
-    const results = await Promise.allSettled(cleanup);
-    logInfo("voice", `voice agent left call ${options.roomName}`);
-    options.onClosed?.();
-    const failures = results
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => result.reason);
+  // Leaving the call's room and closing what speaks and listens in it. Once: when the agent
+  // leaves a call it put through, or when the call ends.
+  let disconnected: Promise<void> | null = null;
+  const disconnectRoom = () => (disconnected ??= room.disconnect());
+  let released: Promise<PromiseSettledResult<void>[]> | null = null;
+  const releaseCall = () =>
+    (released ??= Promise.allSettled(
+      [
+        // First: a ringback still playing stops with the call.
+        transferAudio.close(),
+        session?.close(),
+        disconnectRoom(),
+        providerSwitch.close(),
+      ].filter((pending): pending is Promise<void> => pending !== undefined),
+    ));
+  const reportLeftBehind = (results: PromiseSettledResult<void>[]) => {
     // REPORTED, NEVER THROWN. This runs when a call is already over: the room is
     // gone, the participants have left, and there is nothing a caller could do
     // with the failure except log it — which happens here, with the cause.
@@ -642,10 +633,88 @@ async function startCascadedCall(
     // `void call.close()`; an unhandled rejection then takes the whole process
     // down. A bug in someone else's teardown must not end a session that had
     // already finished successfully.
-    for (const failure of failures) {
+    for (const result of results) {
+      if (result.status !== "rejected") continue;
+      const failure: unknown = result.reason;
       const detail = failure instanceof Error ? (failure.stack ?? failure.message) : String(failure);
       logError("voice", `closing voice session ${options.roomName} left something behind: ${detail}`);
     }
+  };
+
+  // A warm transfer put the caller through: the call is the caller's and the person's now, and
+  // the agent leaves its room for good (`WarmTransferHost.leave`). This runs inside the turn
+  // whose tool made the transfer, before that tool returns, so the model gets no turn in which
+  // it could say another word to them: the conversation is marked left, and the session runs no
+  // step after it.
+  //
+  // Leaving is NOT the call's end, and `onClosed` is not called: the caller and the person are
+  // still talking, and a host that heard the session ended could take that for the call being
+  // over and cut them off. The session ends when its host ends it (`close`), or, for a host
+  // that never does, after LEFT_CALL_CLOSE_AFTER_MS.
+  let leaving: Promise<void> | null = null;
+  let leftTimer: ReturnType<typeof setTimeout> | null = null;
+  const leave = (): Promise<void> => {
+    if (closing !== null) return closing;
+    leaving ??= leaveNow();
+    return leaving;
+  };
+  const leaveNow = async () => {
+    watchdog.cancel();
+    silence.stop();
+    bundle.runtime.leaveCall();
+    options.reporter?.event("transfer_agent_left", {});
+    callTraceOf(bundle.runtime.info)?.transferEnded("left");
+    clientMessages.detach();
+    unfollowSettings();
+    attachTransferAudio(bundle.runtime.info, null);
+    // Out of the room before the tool returns. What speaks and listens is closed with it, but
+    // not waited for here: the voice session's close waits for the reply this runs in.
+    const releasing = releaseCall();
+    try {
+      await disconnectRoom();
+    } catch {
+      // KEEP-JUSTIFIED: `releaseCall` holds the same disconnect and reports why it failed.
+    }
+    void releasing.then(reportLeftBehind);
+    logInfo("voice", `voice agent left call ${options.roomName}: the caller was put through; the session stays open until its host ends it`);
+    leftTimer = setTimeout(() => {
+      logError("voice", `${options.roomName}: nobody ended the session ${LEFT_CALL_CLOSE_AFTER_MS} ms after the agent left the call; ending it`);
+      closeFromRoom();
+    }, LEFT_CALL_CLOSE_AFTER_MS);
+    // A session waiting for its host keeps no process alive that would otherwise exit.
+    leftTimer.unref?.();
+  };
+
+  const closeNow = async (graceMs: number) => {
+    watchdog.cancel();
+    silence.stop();
+    if (leftTimer !== null) clearTimeout(leftTimer);
+    if (leaving !== null) {
+      // The agent left this call already: nothing plays that a grace could wait for.
+      await leaving;
+    } else {
+      try {
+        const outcome = await waitForCurrentReply(currentReply, graceMs);
+        if (outcome !== "idle") logInfo("voice", `closing ${options.roomName}: current reply ${outcome}`);
+      } catch (error) {
+        // KEEP-JUSTIFIED: the grace is a courtesy to the caller; a reply that fails to play
+        // out must not keep the call from ending. The cause is logged.
+        const detail = error instanceof Error ? error.message : String(error);
+        logError("voice", `closing ${options.roomName}: waiting for the current reply failed: ${detail}`);
+      }
+      clientMessages.detach();
+      unfollowSettings();
+    }
+    // There is no call to end any more — take end_call back out of context.
+    bundle.runtime.setEndCallRequest(null);
+    // A consultation under way ends with the call: its person is hung up.
+    warmHost.callerLeft();
+    attachTransferAudio(bundle.runtime.info, null);
+    attachWarmTransferHost(bundle.runtime.info, null);
+    const results = await releaseCall();
+    if (leaving === null) logInfo("voice", `voice agent left call ${options.roomName}`);
+    options.onClosed?.();
+    if (leaving === null) reportLeftBehind(results);
   };
 
   const closeFromRoom = () => {
@@ -739,6 +808,9 @@ async function startCascadedCall(
   watchdog.armForArrival();
 
   room.onDisconnected((reason) => {
+    // The agent left this call itself, after a warm transfer put the caller through: the call
+    // goes on without it, and its session is the host's to end.
+    if (leaving !== null) return;
     // The AGENT lost the room. No grace: there is nothing left to keep alive.
     logInfo("voice", `agent disconnected from ${options.roomName}: reason=${reason}`);
     closeFromRoom();
@@ -749,7 +821,8 @@ async function startCascadedCall(
     clips,
     sendText: async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      // A call the agent left has nobody to answer for it.
+      if (!trimmed || leaving !== null) return;
       silence.cancel();
       const activeSession = session;
       if (!activeSession) return;

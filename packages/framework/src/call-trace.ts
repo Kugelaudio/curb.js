@@ -74,8 +74,9 @@ export type CallTrace = {
   consult(event: ConsultTraceEvent): void;
   /** The transfer target is on the line and the agent stays quiet. */
   transferHandedOff(): void;
-  /** The handed-off transfer is over: the agent took the call back, or it ended the call. */
-  transferEnded(how: "resumed" | "ended_call"): void;
+  /** The handed-off transfer is over for the agent: it took the call back, it ended the call,
+   * or (after a warm transfer) it left the call to the caller and the person. */
+  transferEnded(how: "resumed" | "ended_call" | "left"): void;
   /** A handoff was decided: a transfer was tried, or nobody was there. Its summary and the
    * caller's details go to the observer only, never onto a span. */
   handoff(record: HandoffRecord): void;

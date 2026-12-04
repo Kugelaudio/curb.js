@@ -190,21 +190,18 @@ async function askFirst(deps: TransferDeps, request: TransferCallRequest): Promi
   }
   const host = deps.warm?.();
   if (!host) return refused("warm_transfer_unsupported", WARM_UNSUPPORTED);
+  // Once the person is put through, the agent leaves the call, so nobody is there to take it
+  // back when they hang up: `onEnded` has nothing to decide.
+  if (request.onEnded !== undefined) {
+    logError("[curb] onEnded is not used by a warm transfer: the agent leaves the call once the person is put through.");
+  }
   const warmRequest: WarmRequest = {
     ...payload,
     ...warm,
     ...(announcement === undefined ? {} : { announce: announcement }),
-    ...(request.onEnded === undefined ? {} : { onEnded: request.onEnded }),
   };
   return warmTransfer(
-    {
-      messages: deps.messages,
-      host,
-      audio: deps.audio?.(),
-      trace: deps.trace?.(),
-      log: logError,
-      ...(deps.tracking ? { tracking: deps.tracking } : {}),
-    },
+    { messages: deps.messages, host, audio: deps.audio?.(), trace: deps.trace?.(), log: logError },
     warmRequest,
   );
 }
@@ -401,8 +398,10 @@ export function useTransferCall(): TransferCall {
   );
 }
 
-/** What the model reads after a transfer, so it can tell the caller in plain words. */
-export function transferToolResult(outcome: TransferOutcome): ToolResult {
+/** What the model reads after a transfer, so it can tell the caller in plain words. `warm`: the
+ * transfer asked the person first, so once they are put through the agent has left the call and
+ * no turn reads this: it is the record's account of what happened. */
+export function transferToolResult(outcome: TransferOutcome, warm = false): ToolResult {
   const said = outcome.targetReply ? ` They said: "${outcome.targetReply}".` : "";
   // After a consultation the caller waited on hold for someone who could not take the call.
   const stayWithCaller =
@@ -415,7 +414,9 @@ export function transferToolResult(outcome: TransferOutcome): ToolResult {
         ok: true,
         message:
           "The call was put through: the person at the transfer number answered and is now talking with the caller. " +
-          "You are handed off: say nothing more and call skip_turn. If they leave while the caller stays, you will be told.",
+          (warm
+            ? "You have left the call: it is theirs now, and you say nothing more."
+            : "You are handed off: say nothing more and call skip_turn. If they leave while the caller stays, you will be told."),
       };
     case "declined":
       // They said no: a caller's "yes" or "hello" to the callback offer is no request to ask them again.
@@ -573,6 +574,7 @@ export function TransferCallTool({ to, name, description, ringTimeoutSeconds, on
             announce,
             warm: { brief, ...(consultTimeoutSeconds === undefined ? {} : { consultTimeoutSeconds }) },
           }),
+          true,
         );
       }}
     />

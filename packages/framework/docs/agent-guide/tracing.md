@@ -26,7 +26,7 @@ does for each job: there the call's span is a child of that span.
 
 Moments are events on the span they happen in: `step_completed` on a procedure (with
 `curb.procedure.step` and `curb.procedure.step_title`), `handed_off` on a transfer when its
-target is on the line, the steps of a [warm transfer](./human-handoff.md#warm-transfer)'s consultation on
+target is on the line (its span then ends with `curb.transfer.ended`: `resumed`, `ended_call`, or `left` once the agent left a call a warm transfer put through), the steps of a [warm transfer](./human-handoff.md#warm-transfer)'s consultation on
 its transfer (`consult_started`, `consult_answered`, `consult_decision` with `curb.transfer.decision`,
 `curb.transfer.attempt`, `curb.transfer.read_ms` and `curb.transfer.waited_ms`, when given `curb.transfer.reply`, `curb.transfer.greets` and `curb.transfer.model_decision`, and `consult_ended` with `curb.transfer.decision` and
 `curb.transfer.reason`, never what either side said), and on the call's span `handoff` (with `curb.handoff.reason` and

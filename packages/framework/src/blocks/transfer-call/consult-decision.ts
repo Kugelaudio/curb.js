@@ -53,7 +53,7 @@ const INSTRUCTION = [
   "- unclear: anything else, such as a greeting, a question or a reply you cannot place.",
   'A reply marked "began while you were still speaking" was started before the person had heard all you said. It is never a yes: read it as unclear and ask your question again, unless it is a clear no or a mailbox.',
   "say: the one short sentence you say to the person next, in the language they speak.",
-  "- yes: that you are putting the caller through now.",
+  "- yes: that you are putting the caller through now. Do not say goodbye: they stay on the line and talk to the caller next.",
   "- no: thank them and say goodbye.",
   "- unclear: answer their question if they asked one, then ask again whether they can take the call now.",
   "- voicemail: leave it empty.",

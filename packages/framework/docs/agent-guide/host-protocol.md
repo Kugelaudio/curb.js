@@ -165,7 +165,8 @@ record writes none of them.
 | `curb.transfer_consult_decision` | the model read one reply of the target | `{transferId, decision: "yes" \| "no" \| "unclear" \| "voicemail", attempt: 1 \| 2, readMs, waitedMs, reply?, greets?, modelDecision?}`; `readMs` is how long the model took to read the reply, `waitedMs` how long the reply had waited before that (for the agent's line to finish, or for newer words); `decision` is what the transfer took the reply as, `reply` what kind of reply the model called it (`answer`, `greeting`, `question`, `other`), `greets` whether the model said the reply contains a greeting or a check whether someone is there (a yes is taken only for an `answer` with `greets: false`), and `modelDecision` the model's own decision when the transfer did not take it |
 | `curb.transfer_consult_ended` | the consultation is over | `{transferId, decision: "connect" \| "decline" \| "no_answer" \| "failed", reason}`; `reason` is `confirmed`, `declined`, `unclear_twice`, `spoken_over`, `voicemail`, `consult_timeout`, `target_left`, `dial_no_answer`, `dial_busy`, `dial_failed`, `join_failed`, `error` or `caller_left`; `durationMs` is how long it ran since the target answered, absent when nobody did |
 | `curb.transfer_handed_off` | the transfer target is on the line and the agent stays quiet | `{}` |
-| `curb.transfer_resumed`, `curb.transfer_ended_call` | the target left: the agent has the call back, or the transfer ended the call | `{}` |
+| `curb.transfer_agent_left` | after a warm transfer put the caller through: the agent left the call's room and takes no further turn. The session is still open | `{}` |
+| `curb.transfer_resumed`, `curb.transfer_ended_call` | the target left: the agent has the call back, or the transfer ended the call. Never after a warm transfer, whose agent has left | `{}` |
 | `curb.message_to_client` | every `useSend().toClient` message that left for the caller's app | `{key, id, payload, truncated?}` |
 | `curb.reply_to_client` | every reply the agent gave to the app's `curb.message` RPC (an `ask`) | `{key, id, reply, truncated?}` |
 | `curb.agent_audio_started` | once per call, when the agent's first audio frame is published into the room, the moment the caller can first hear it | `{startedAt, opening, interruptible?}`; see below |
@@ -431,7 +432,13 @@ the host never receives it.
 On acceptance, dial the target into the consultation room. The agent joins it with the ticket
 within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, move the target
 into the call's room: their arrival there hands the call to them and the agent leaves the
-consultation. The agent waits 45 s for that arrival, or for a `call.transfer.result` that says it
+consultation. It then leaves the call's room too (`curb.transfer_agent_left`): it disconnects,
+takes no further turn and says nothing to either of them. Leaving is not the end of the
+session. The caller and the target are still talking, so the agent writes no terminal record
+then: keep the call up while both are in the room, end it when one of them hangs up, and end
+the session with `DELETE /v1/sessions/{id}`. A session nobody ends is ended by the runner 4 h
+after the agent left. On a LiveKit worker (`curb start`) the job ends when its agent leaves the
+room, so there the session's record ends at that moment. The agent waits 45 s for that arrival, or for a `call.transfer.result` that says it
 failed; after it, the transfer ended `failed` and the agent is talking to the caller again, so a
 target that cannot be moved is hung up well within that time, never put through late. On any other decision, hang the target up. A `call.transfer.result` the host sends
 before a decision (nobody answered, the line was busy) ends the consultation with that outcome.

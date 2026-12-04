@@ -344,6 +344,7 @@ describe("createWarmTransferHost", () => {
       openConsult: async () => {
         throw new Error("unused");
       },
+      leave: async () => {},
     });
     const heard: string[] = [];
     const stop = host.onCallerLeft(() => heard.push("caller left"));

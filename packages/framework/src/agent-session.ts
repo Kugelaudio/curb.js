@@ -485,7 +485,8 @@ export class AgentSession {
     if (signal?.aborted) cancel.abort();
     else signal?.addEventListener("abort", onCancel, { once: true });
     try {
-      if (cancel.signal.aborted) {
+      // No turn runs for a call the agent left: whatever arrives now is not for it to answer.
+      if (cancel.signal.aborted || this.runtime.leftCall) {
         yield { type: "done", reply: "" };
         return;
       }
@@ -600,6 +601,9 @@ export class AgentSession {
       const confirms = (name: string) => this.runtime.confirms(name);
       while (true) {
         controller.signal.throwIfAborted();
+        // The agent left the call (a warm transfer put the caller through): the conversation
+        // is over for it. No step follows, whatever the model would say to a tool's result.
+        if (this.runtime.leftCall) break;
         if (steps >= this.maxSteps) {
           unanswered = {
             kind: "step_limit",

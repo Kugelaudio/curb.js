@@ -9,7 +9,6 @@ import {
   type ConsultTurn,
 } from "./consult-decision.js";
 import { askTwice } from "./ask-twice.js";
-import type { TrackedTransfer } from "./ended.js";
 import type { TransferAudio, TransferOutcome } from "./index.js";
 import {
   CALL_TRANSFER_DECIDE_MESSAGE,
@@ -75,6 +74,10 @@ export interface WarmTransferHost {
   onCallerLeft(listener: () => void): () => void;
   /** The person was put through and is with the caller. Returns the unsubscribe. */
   onHandedOff(listener: () => void): () => void;
+  /** Leave the caller's call for good: the person is with the caller, and the call is theirs.
+   * The agent says nothing more and takes no further turn; the session stays open until the
+   * host of the call ends it. Never rejects. */
+  leave(): Promise<void>;
   /** Join the consultation room with the host's ticket. Rejects when it cannot. */
   openConsult(ticket: { url: string; token: string }, transferId: string): Promise<ConsultLeg>;
   /** One request to the call's model (`AgentSession.ask`). */
@@ -151,7 +154,6 @@ export interface WarmRequest {
   consultTimeoutSeconds?: number;
   brief: string;
   announce?: string;
-  onEnded?: TrackedTransfer["onEnded"];
 }
 
 export interface WarmDeps {
@@ -160,10 +162,6 @@ export interface WarmDeps {
   audio?: TransferAudio;
   trace?: CallTrace;
   log: (line: string) => void;
-  tracking?: {
-    track: (transfer: TrackedTransfer) => void;
-    untrack: (transferId: string) => void;
-  };
   timing?: Partial<WarmTiming>;
 }
 
@@ -308,7 +306,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
   /** The transfer's id, once the host accepted it. */
   let transferId = "";
   let startedAt = 0;
-  let tracked = false;
 
   const turns: ConsultTurn[] = [];
   const targetLines: string[] = [];
@@ -727,8 +724,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     transferId = id;
     startedAt = Date.now();
     trace?.consult({ kind: "started", transferId: id });
-    deps.tracking?.track({ to: request.to, transferId: id, onEnded: request.onEnded });
-    tracked = true;
     results.of(id, (result) => {
       now.gotResult = true;
       post(() => dialResult(result));
@@ -771,6 +766,9 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
 
     const targetReply = targetLines.join(" ");
     const ended = now.ended;
+    // Put through: the call is the caller's and the person's now. The agent leaves it before
+    // this returns, so the model gets no turn in which it could say another word to them.
+    if (!ended) await host.leave();
     return {
       outcome: ended ? ended.outcome : "answered",
       transferId: id,
@@ -786,7 +784,6 @@ export async function warmTransfer(deps: WarmDeps, request: WarmRequest): Promis
     for (const unsubscribe of unsubscribers) unsubscribe();
     if (!now.legClosed) closeLeg();
     if (!answered) resume();
-    if (tracked && !answered) deps.tracking?.untrack(transferId);
     // The host's own result may still be on its way; one nobody listens for is refused.
     if (now.gotResult || transferId === "") results.stop();
     else setTimeout(results.stop, timing.lingerMs);

@@ -292,6 +292,8 @@ export type WarmTransferHostOptions = {
   pause: () => () => void;
   ask: (request: AgentRunRequest, signal?: AbortSignal) => Promise<AgentRunResponse>;
   openConsult: (ticket: ConsultTicket, transferId: string) => Promise<ConsultLeg>;
+  /** Leave the caller's call for good, without ending the session. Never rejects. */
+  leave: () => Promise<void>;
 };
 
 /** A {@link WarmTransferHost}, and the two facts the call's host tells it. */
@@ -317,6 +319,7 @@ export function createWarmTransferHost(options: WarmTransferHostOptions): CallWa
     pause: options.pause,
     ask: options.ask,
     openConsult: options.openConsult,
+    leave: options.leave,
     onCallerLeft: subscribe(callerLeft),
     onHandedOff: subscribe(handedOff),
     callerLeft: () => notify(callerLeft),
