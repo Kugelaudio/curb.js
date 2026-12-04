@@ -419,7 +419,13 @@ export function transferToolResult(outcome: TransferOutcome): ToolResult {
           "You are handed off: say nothing more and call skip_turn. If they leave while the caller stays, you will be told.",
       };
     case "declined":
-      return { ok: true, message: `The person at the transfer number cannot take the call now.${said}${stayWithCaller}` };
+      // They said no: a caller's "yes" or "hello" to the callback offer is no request to ask them again.
+      return {
+        ok: true,
+        message:
+          `The person at the transfer number cannot take the call now.${said}${stayWithCaller}` +
+          " Do not transfer to them again in this call unless the caller asks you to try once more.",
+      };
     case "no_answer":
       return {
         ok: true,

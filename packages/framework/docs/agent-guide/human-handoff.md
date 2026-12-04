@@ -207,7 +207,8 @@ What happens:
    words ("Sure, put them through", "Ja, gerne"), puts the caller through; the agent says one line
    to the person, leaves, and the call is theirs, as with a cold transfer.
 4. Otherwise the person's leg ends and the agent is back with the caller. A no, or a reply that
-   is still unclear after the agent asked once more, is `declined`; a mailbox, nobody answering,
+   is still unclear after the agent asked once more, is `declined`, and the agent says goodbye
+   to the person first; a mailbox, nobody answering,
    or no reply within `consultTimeoutSeconds` (default 45, 10 to 120) is `no_answer`; a dial or
    room that fails is `failed`. That time is the person's alone: it starts once the agent's brief
    has played, and it stands still whenever the agent speaks to them or the model reads what
@@ -220,7 +221,8 @@ What happens:
    costs one more small request, only when the first was slow. When the model still takes longer than
    10 s to read a reply, the agent asks once more; that delay is the model's, never the
    person's answer, so a second one ends the transfer `failed`, not `declined`. The tool tells
-   the model what the person said, so it can tell the caller and offer a callback.
+   the model what the person said, so it can tell the caller and offer a callback. After a no it
+   also tells the model not to transfer to them again in this call, unless the caller asks for it.
 
 If the caller hangs up during the consultation, the person's leg ends too. The result carries
 `targetReply`, what the person said, as heard. A warm transfer needs a voice call on a host that
