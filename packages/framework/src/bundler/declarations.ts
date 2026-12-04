@@ -238,9 +238,11 @@ export async function bundleAgentDeclarations(options: {
   projectRoot: string;
   dependencyLayer: boolean;
   timeoutMs?: number;
+  /** Stops the child, and rejects, when the build fails elsewhere while it runs. */
+  signal?: AbortSignal;
 }): Promise<BundleAgentDeclarations> {
   const timeoutMs = options.timeoutMs ?? DECLARATIONS_TIMEOUT_MS;
-  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs);
+  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs, options.signal);
   if (report.ok) return { goals: report.goals, experiments: report.experiments, hooks: report.hooks };
 
   if (options.dependencyLayer) {
@@ -277,6 +279,7 @@ export async function bundleAgentDeclarations(options: {
 function runDeclarationsChild(
   projectRoot: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ report: DeclarationsReport; output: string }> {
   const env: NodeJS.ProcessEnv = { ...process.env, AGENT_PROJECT_DIR: projectRoot };
   // The shim writes the spanning tsconfig for its working directory, the project, itself.
@@ -301,6 +304,7 @@ function runDeclarationsChild(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       stopChild(child.pid);
       if ("error" in outcome) rejectPromise(outcome.error);
       else resolvePromise({ report: outcome.report, output });
@@ -317,6 +321,10 @@ function runDeclarationsChild(
         ),
       });
     }, timeoutMs);
+
+    const onAbort = (): void => settle({ error: new Error("curb build: stopped reading the agent's goals, the build failed") });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
 
     child.on("error", (error) => {
       settle({ error: new Error(`curb build: could not start the child that reads the agent's goals and experiments: ${error.message}`) });

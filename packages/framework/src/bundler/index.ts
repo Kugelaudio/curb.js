@@ -346,6 +346,20 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
 
   const entryFiles = [outFile];
 
+  // 3b, started now. The agent's goals, experiments and hooks, for the manifest
+  // (declarations.ts): a child process that imports the project's own modules and reads
+  // nothing esbuild writes, so it runs while esbuild compiles (about 1-3 s each). Its result
+  // is awaited after the escape checks, and a failure before that stops it, so the error a
+  // build reports is the same as when the two ran one after the other.
+  const declarationsAbort = new AbortController();
+  const declarationsRun = bundleAgentDeclarations({
+    projectRoot,
+    dependencyLayer: descriptor !== undefined,
+    signal: declarationsAbort.signal,
+  });
+  // Awaited below; until then a rejection is not unhandled.
+  declarationsRun.catch(() => undefined);
+
   const bundle = await esbuild.build({
     // Every path esbuild PRINTS -- the `// <module path>` comment it writes above each
     // bundled module -- is relative to this directory. Left at process.cwd() the emitted
@@ -404,6 +418,7 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
       ].join("\n"),
     },
   }).catch((error: unknown) => {
+    declarationsAbort.abort();
     // A dependency-layer build resolves against the recorded inputs only, so an import it
     // cannot resolve is an escape the builder falls back from, not the project's error.
     throw (descriptor && unresolvedImportEscape(error)) || error;
@@ -411,24 +426,29 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
   timer.mark("esbuild", "compile the project and the framework into one bundle");
 
   const warnings = bundle.warnings.map((w) => w.text);
-  if (descriptor || emitLayersDir) {
-    const outputs = Object.keys(bundle.metafile.outputs).map((output) => resolve(traceBase, output));
-    assertBundleOutputsAreEntries(outputs, entryFiles);
-  }
-  if (descriptor) {
-    const escape = findLayerEscape(
-      analyzeMetafile(bundle.metafile, { absWorkingDir: traceBase, projectRoot }),
-      descriptor.buildInputs,
-    );
-    if (escape) throw escape;
-    timer.mark("escape", "prove the bundle read only the recorded build inputs");
+  try {
+    if (descriptor || emitLayersDir) {
+      const outputs = Object.keys(bundle.metafile.outputs).map((output) => resolve(traceBase, output));
+      assertBundleOutputsAreEntries(outputs, entryFiles);
+    }
+    if (descriptor) {
+      const escape = findLayerEscape(
+        analyzeMetafile(bundle.metafile, { absWorkingDir: traceBase, projectRoot }),
+        descriptor.buildInputs,
+      );
+      if (escape) throw escape;
+      timer.mark("escape", "prove the bundle read only the recorded build inputs");
+    }
+  } catch (error) {
+    declarationsAbort.abort();
+    throw error;
   }
 
-  // 3b. The agent's goals, experiments and hooks, for the manifest (declarations.ts). After the
-  //     escape checks, so a dependency-layer build that reaches past its inputs reports esbuild's
-  //     reason; before that build writes --out, so an escape here leaves --out alone too.
-  const agentDeclarations = await bundleAgentDeclarations({ projectRoot, dependencyLayer: descriptor !== undefined });
-  timer.mark("declarations", "import the agent to read its goals and experiments");
+  // 3b, awaited. After the escape checks, so a dependency-layer build that reaches past its
+  //     inputs reports esbuild's reason; before that build writes --out, so an escape here leaves
+  //     --out alone too.
+  const agentDeclarations = await declarationsRun;
+  timer.mark("declarations", "the rest of reading the agent's goals and experiments, begun beside esbuild");
 
   if (descriptor) {
     await rm(outDir, { recursive: true, force: true });

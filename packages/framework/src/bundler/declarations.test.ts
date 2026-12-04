@@ -149,6 +149,21 @@ describe("the agent's goals and experiments", () => {
     }
   }, 30_000);
 
+  it("stops the child when the build fails elsewhere while it runs", async () => {
+    // The build reads these beside esbuild; when esbuild fails, the build aborts this read.
+    const root = projectWith(`await new Promise(() => setInterval(() => {}, 1000));\n${BOOKED}`);
+    try {
+      const abort = new AbortController();
+      const started = Date.now();
+      const read = bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false, signal: abort.signal });
+      setTimeout(() => abort.abort(), 500);
+      await expect(read).rejects.toThrow(/stopped reading the agent's goals, the build failed/);
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("reads them past packages a dependency layer lacks: ES imports by name, a dependency's require", async () => {
     const root = projectWith(
       [
