@@ -54,6 +54,7 @@ import {
   type VoiceProviders,
 } from "../providers.js";
 import { logError, logInfo } from "../../log.js";
+import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
@@ -479,12 +480,15 @@ async function startCascadedCall(
     firstTurn: options.firstTurn,
     // A transfer target is never the caller.
     participants: () => callerSide(room.participants()),
+    ...(options.hostCall ? { hostCall: options.hostCall } : {}),
+    ...(options.numberFromPhoneLine ? { numberFromPhoneLine: true } : {}),
     // Read at call time: a rewind swaps the bundle.
     recordCaller: (info) => {
       bundle.session.updateInfo(info);
-      // A phone call may be transferred: publish the transfer audio track now, so the phone
-      // line has subscribed to it before an announcement's first word plays on it.
-      if (info["caller.phoneNumber"]) {
+      // A phone call may be transferred, whether or not its number is known: publish the
+      // transfer audio track now, so the phone line has subscribed to it before an
+      // announcement's first word plays on it.
+      if (isPhoneCall(info)) {
         void transferAudio.prepare().catch((error: unknown) => {
           // KEEP-JUSTIFIED: the call goes on without it; a transfer tries again and logs.
           logError("voice", `${options.roomName}: transfer audio track not published: ${String(error)}`);

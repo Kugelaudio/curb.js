@@ -50,7 +50,8 @@ What happens next:
 - **Outside `hours`**, when nobody answers, the line is busy, or the call cannot be put through
   (a browser call, the preview), nobody is dialed or the dial ends, and the model is told to offer a
   callback. A `request_callback` tool appears: the model asks for the caller's name and the
-  number to call back on (on a phone call, the number they call from is the default) and
+  number to call back on (on a phone call, the number they call from is the default, when it is
+  known; a caller who withheld their number is asked for one) and
   records it. `onCallbackRequest` gets `{ name, phone, reason, summary }`.
 - `hours` may be a function instead, sync or async, for holidays or a shared calendar:
   `hours={async (now) => !(await isHoliday(now)) && isWeekday(now)}`. One that throws counts as

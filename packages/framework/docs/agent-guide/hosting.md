@@ -54,6 +54,19 @@ Every mode runs the same voice session, the framework's: the same providers, gre
 caller info and call identity ([Voice sessions](./voice-sessions.md)). A
 project's `src/orchestration/` is not loaded by any of them.
 
+The caller's phone number has one source per mode ([details](./voice-sessions.md#how-a-call-opens)):
+
+| Mode | Where `caller.phoneNumber` comes from |
+|---|---|
+| Managed runner | the `call` block of your host's start request; no `call`, no number |
+| Direct join (built artifact with `CURB_REALTIME_URL` + `CURB_REALTIME_TOKEN`) | nowhere: the call has no number |
+| Dev | nowhere: a preview call comes from the browser |
+| LiveKit worker (`npm start`, built artifact in worker mode) | the room's SIP participant (`sip.phoneNumber`, when it is a phone number) |
+
+A SIP caller is a phone call in every mode, so transfers work with or without a number. To give
+an agent the caller's number on your own host, send `call` in the start request, or run the
+LiveKit worker.
+
 Dev and the LiveKit worker also serve host protocol v1 for the calls they run when
 `CURB_MANAGEMENT_ADDR` and `CURB_MANAGEMENT_TOKEN` are set: see
 [Management port in dev and worker mode](#management-port-in-dev-and-worker-mode).
