@@ -235,10 +235,10 @@ export function githubProofs({ token, repository, repositoryId, fetchImpl = fetc
   };
 }
 
-/** One Linux leg's checks as step outputs: `checks` (" a b ", " " for none), `key_<suite>` and
+/** One job's checks on one Node version as step outputs: `checks` (" a b ", " " for none), `key_<suite>` and
  * `files_<suite>`. */
-export function linuxLegOutputs(decided, node) {
-  const entry = JSON.parse(matrices(decided).linux).include.find((e) => e.node === node) ?? { checks: " " };
+export function legOutputs(decided, job, node) {
+  const entry = JSON.parse(matrices(decided)[job]).include.find((e) => e.node === node) ?? { checks: " " };
   return Object.entries(entry)
     .filter(([name]) => name !== "node")
     .map(([name, value]) => `${name}=${value}`);
@@ -311,8 +311,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (process.env.GITHUB_OUTPUT) {
     const lines = Object.entries(matrices(decided)).map(([name, value]) => `${name}=${value}`);
-    // The Linux leg that decides runs its own checks: its Node version's entry, flat.
-    if (process.env.CI_NODE) lines.push(...linuxLegOutputs(decided, process.env.CI_NODE));
+    // A job that decides runs its own checks: its Node version's entry, flat.
+    if (process.env.CI_NODE) lines.push(...legOutputs(decided, process.env.CI_JOB ?? "linux", process.env.CI_NODE));
     appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
