@@ -62,7 +62,7 @@ jobs:
       matrix:
         node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
         # Each Linux suite is in exactly one group. types comes last in its job (see its step).
-        suites: [framework types, examples, package smoke browser, scripts compat scaffolders]
+        suites: [framework, examples, package browser, scripts scaffolders smoke, compat types]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -83,7 +83,7 @@ jobs:
           CI_NODE: ${{ matrix.node }}
           CI_SUITES: ${{ matrix.suites }}
         run: node scripts/ci-key.mjs
-      - if: ${{ matrix.node == '22.12' && startsWith(matrix.suites, 'framework ') }}
+      - if: ${{ matrix.node == '22.12' && matrix.suites == 'framework' }}
         run: npm run check:independence
       # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
       # the OS and the install's environment are the same as in main's last install; npm ci runs only
