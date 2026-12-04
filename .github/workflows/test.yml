@@ -92,7 +92,7 @@ jobs:
       - id: modules
         if: ${{ steps.decide.outputs.checks != ' ' }}
         continue-on-error: true
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules
@@ -105,7 +105,7 @@ jobs:
         run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
       - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules
@@ -232,7 +232,7 @@ jobs:
       # dispatch warms it); pull requests only read, so they take no cache space.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
         continue-on-error: true
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-tsc
           key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
@@ -251,7 +251,7 @@ jobs:
           overwrite: true
       - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-tsc
           key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}

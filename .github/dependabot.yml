@@ -61,7 +61,9 @@ updates:
       default-days: 7
     commit-message:
       prefix: ci(deps)
+    # One weekly PR for every action update, majors included: actions are SHA-pinned and only
+    # CI runs them, and a pair such as actions/cache/restore and actions/cache/save must move
+    # together.
     groups:
-      minor-and-patch:
+      actions:
         patterns: ['*']
-        update-types: [minor, patch]
