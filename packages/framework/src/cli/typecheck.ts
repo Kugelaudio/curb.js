@@ -123,6 +123,17 @@ export async function typeCheckProject(
   });
   const program = builder.getProgram();
   lap(`program (${program.getSourceFiles().length} files)`);
+  {
+    const by = new Map<string, [number, number]>();
+    for (const f of program.getSourceFiles()) {
+      const n = f.fileName.replace(/\\/g, "/");
+      const m = /node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(n);
+      const k = m ? m[1] : n.includes("/packages/framework/") ? "framework source" : n.includes("/typescript/lib/") ? "typescript lib" : "project";
+      const [c, b] = by.get(k) ?? [0, 0];
+      by.set(k, [c + 1, b + f.text.length]);
+    }
+    for (const [k, [c, b]] of [...by].sort((a, z) => z[1][1] - a[1][1]).slice(0, 20)) process.stderr.write(`FILES ${k} ${c} files ${(b / 1024).toFixed(0)} KB\n`);
+  }
   const ownSource = `${toPosix(root)}/src/`;
   const ignored = IGNORED_SOURCE_DIRS.map((dir) => `${toPosix(root)}/${dir}`);
   const ownFiles = program
