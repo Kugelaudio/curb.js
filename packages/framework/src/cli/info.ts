@@ -227,3 +227,5 @@ async function expectedVariables(
   const { configuration } = await checkConfiguration({ projectRoot, agent: null, uses, agentId: "", env: composed });
   return [...(configuration.providers ?? []), ...configuration.code];
 }
+
+// Probe: measure the checks of a change to this file (not for merging).
