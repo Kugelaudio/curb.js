@@ -136,6 +136,31 @@ export type CallTransferAudio = TransferAudio & {
 
 type Playback = { stopped: boolean };
 
+/**
+ * `sink`, taking one frame at a time. A LiveKit `AudioSource` refuses a frame while it is still
+ * taking another ("InvalidState - failed to capture frame"), and a stream that was just stopped
+ * is still handing over its last one for a moment (up to about 20 ms, measured on a room): a
+ * stream that starts in that moment would lose its first frame and, with it, everything it had
+ * to play. A transfer attempt that follows another at once, with no announcement between them,
+ * starts its ringback or hold tone there. So each frame waits for the one before it, whichever
+ * stream that came from.
+ */
+function oneFrameAtATime(sink: TransferAudioSink): TransferAudioSink {
+  let last: Promise<void> = Promise.resolve();
+  return {
+    ...sink,
+    captureFrame: (frame) => {
+      const taken = last.then(() => sink.captureFrame(frame));
+      // The next frame waits for this one whether it was taken or refused.
+      last = taken.then(
+        () => {},
+        () => {},
+      );
+      return taken;
+    },
+  };
+}
+
 export function createTransferAudio(options: TransferAudioOptions): CallTransferAudio {
   let published: Promise<TransferAudioSink> | null = null;
   let sink: TransferAudioSink | null = null;
@@ -143,7 +168,7 @@ export function createTransferAudio(options: TransferAudioOptions): CallTransfer
   let closed = false;
 
   const ensureSink = () => {
-    published ??= options.publish().then((ready) => (sink = ready)).catch((error: unknown) => {
+    published ??= options.publish().then((ready) => (sink = oneFrameAtATime(ready))).catch((error: unknown) => {
       published = null;
       throw error;
     });

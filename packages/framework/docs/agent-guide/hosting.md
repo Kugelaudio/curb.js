@@ -127,7 +127,7 @@ error naming it.
 
 | Provider prop | Variable |
 |---|---|
-| `kugelaudio.llm({ model?, temperature?, topP?, seed? })` (default LLM) | `KUGELAUDIO_API_KEY`; `KUGELAUDIO_API_BASE` (default `https://api.eu.kugelaudio.com`), plus `/v1/ai` (KugelAudio's AI gateway; `<WebSearch>` too) |
+| `kugelaudio.llm({ model?, temperature?, topP?, seed?, reasoningEffort?, maxOutputTokens? })` (default LLM) | `KUGELAUDIO_API_KEY`; `KUGELAUDIO_API_BASE` (default `https://api.eu.kugelaudio.com`), plus `/v1/ai` (KugelAudio's AI gateway; `<WebSearch>` too) |
 | `anthropic(model)` | `ANTHROPIC_API_KEY` |
 | `openai(model)`, `openai.stt()`, `openai.tts()` | `OPENAI_API_KEY` |
 | `openaiCompatible({ baseURL, model })` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`; optional |
