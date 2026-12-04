@@ -114,7 +114,18 @@ test("integration tests are those that start Node or build", () => {
   // Tests the graph cannot fully judge, by words in comments or in the projects they write, are
   // still unit tests: they run on every pull request.
   // foundation.test.ts runs git, which is no integration either.
-  for (const file of ["src/agent.node.test.ts", "src/testing/foundation.test.ts", "src/public-api.test.ts"]) {
+  // components.test and typecheck.test only say "node"; api-reference, call-trace and
+  // built-on-curb-testing read source files as text, which reach the bundler only as data.
+  for (const file of [
+    "src/agent.node.test.ts",
+    "src/testing/foundation.test.ts",
+    "src/public-api.test.ts",
+    "src/components.test.tsx",
+    "src/cli/typecheck.test.ts",
+    "src/api-reference.test.ts",
+    "src/call-trace.test.ts",
+    "src/cli/built-on-curb-testing.test.ts",
+  ]) {
     assert.equal(isIntegration(`${P}${file}`, { tracked, roots }), false, file);
   }
   // Its imports reach a module that runs git, and through the CLI the bundler: still a unit test.

@@ -208,7 +208,7 @@ export function testFiles(tracked = trackedFiles()) {
 
 /** A test that starts Node itself: the CLI, a fork, a worker, or `node`. A test that runs git or
  * tar to set up its fixture is still a unit test. */
-const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb|["'`]node["'`]/;
+const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
 
 /** An integration test: one that starts Node (the CLI, a fork, a worker) or builds (its own imports reach the bundler).
  * These run on main and in the release; a pull request runs the others. */
@@ -217,7 +217,25 @@ export function isIntegration(testFile, options = {}) {
   // By what the test does, never because the graph cannot judge it (that only makes it run on
   // every pull request): it starts Node itself, or its own imports reach the bundler.
   if (STARTS_NODE.test(read(testFile))) return true;
-  return closure(testFile, { ...options, roots: [], judge: false }).files.has(BUNDLER);
+  return importsOnly(testFile, read).has(BUNDLER);
+}
+
+/** The modules a file imports, and theirs: only import statements, no paths it names as data. */
+function importsOnly(testFile, read) {
+  const seen = new Set([testFile]);
+  const queue = [testFile];
+  while (queue.length) {
+    const file = queue.pop();
+    if (!/\.(ts|tsx|js|mjs)$/.test(file)) continue;
+    for (const specifier of importsOf(read(file))) {
+      const target = resolve(file, specifier);
+      if (target && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return seen;
 }
 
 /** The one fast CLI test a pull request runs when it changes the CLI, the bundler or the shim: it
