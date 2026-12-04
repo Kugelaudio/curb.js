@@ -30,6 +30,10 @@ const DEFAULT_TSCONFIG = {
   include: ["src"],
 };
 
+/** Where the type check keeps what each file reported, for the next run (inside .curb/,
+ * which a project's .gitignore lists). */
+export const TYPECHECK_BUILD_INFO = ".curb/typecheck.tsbuildinfo";
+
 /** Files under src/ the framework no longer loads (`AGENT_ORCHESTRATION_IGNORED` covers them). */
 const IGNORED_SOURCE_DIRS = ["src/orchestration/"];
 
@@ -101,11 +105,21 @@ export async function typeCheckProject(
   found.push(...parsed.errors);
 
   const nodeTypes = (options.resolveNodeTypes ?? resolveNodeTypes)(ts, root, parsed.options);
-  const program = ts.createProgram({
+  // Incremental, like `tsc --incremental`: what an unchanged file reported last time is read
+  // from .curb/typecheck.tsbuildinfo instead of being checked again. TypeScript compares each
+  // file's content hash and the options, so a changed file, or a file whose dependencies
+  // changed, is checked anew and the result is the same as a full check.
+  const compilerOptions: TypeScript.CompilerOptions = {
+    ...parsed.options,
+    incremental: true,
+    tsBuildInfoFile: join(root, TYPECHECK_BUILD_INFO),
+  };
+  const builder = ts.createIncrementalProgram({
     rootNames: nodeTypes ? [...parsed.fileNames, nodeTypes] : parsed.fileNames,
-    options: parsed.options,
+    options: compilerOptions,
     projectReferences: parsed.projectReferences,
   });
+  const program = builder.getProgram();
   const ownSource = `${toPosix(root)}/src/`;
   const ignored = IGNORED_SOURCE_DIRS.map((dir) => `${toPosix(root)}/${dir}`);
   const ownFiles = program
@@ -120,9 +134,17 @@ export async function typeCheckProject(
       );
     });
   found.push(...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics());
-  for (const file of ownFiles) {
-    found.push(...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file));
+  // First the files a change affects (changed ones and those that depend on them), so their
+  // results are fresh: the per-file calls below then read the rest from the build info, which
+  // they assume is current. Files outside the project's own are skipped, as before.
+  const own = new Set(ownFiles);
+  while (builder.getSemanticDiagnosticsOfNextAffectedFile(undefined, (file) => !own.has(file))) {
+    // Each affected file's diagnostics are cached by the builder and read below in file order.
   }
+  for (const file of ownFiles) {
+    found.push(...builder.getSyntacticDiagnostics(file), ...builder.getSemanticDiagnostics(file));
+  }
+  saveBuildInfo(builder);
 
   const relevant = found.filter(
     (diagnostic) =>
@@ -145,6 +167,18 @@ export async function typeCheckProject(
     checkedFiles: ownFiles.length,
     unlisted: Math.max(0, reported.length - MAX_LISTED_TYPE_ERRORS),
   };
+}
+
+/** Writes the build info for the next run. A project folder that cannot be written only makes
+ * the next run check everything again, so a failure here never changes the result. */
+function saveBuildInfo(builder: TypeScript.EmitAndSemanticDiagnosticsBuilderProgram): void {
+  try {
+    // With noEmit (always set above), emit writes only the build info.
+    builder.emit();
+  } catch {
+    // KEEP-JUSTIFIED: the build info only speeds up the next run; without it that run checks
+    // every file, with the same result.
+  }
 }
 
 /**

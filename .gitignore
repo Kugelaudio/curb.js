@@ -5,6 +5,7 @@ node_modules
 .vite/
 .framework/
 **/.curb/build/
+**/.curb/typecheck.tsbuildinfo
 .env
 
 # MCP OAuth token stores — NEVER commit (contain live access tokens)

@@ -23,10 +23,15 @@ It checks, before anything runs and without calling a model:
 
 Run it before `curb test`: a scenario it passes cannot fail on a misspelled name.
 
+The type check keeps what each file reported in `.curb/typecheck.tsbuildinfo`, as `tsc --incremental`
+does, so the next run checks only the files a change affects. Deleting it only makes the next run
+check everything again.
+
 ## Version history
 
 | Version | Changes |
 |---|---|
+| v1.33.0 | Type-checks only the files a change affects, with `.curb/typecheck.tsbuildinfo` |
 | v1.30.0 | Checks every scenario against the agent (`SCENARIO_UNKNOWN_SKILL`, `SCENARIO_UNKNOWN_TOOL`, `SCENARIO_INFO_MISSING`), instruction text against its tools (`INSTRUCTION_UNKNOWN_TOOL`) and `mcp.tools.json` against its servers (`MCP_TOOLS_STALE`) |
 | v1.19.0 | Fails `AGENT_VOICE_NOT_FOUND` when KugelAudio does not have a voice id the agent sets |
 | v1.6.0 | Warns `AGENT_LITERAL_DATE` when text the model reads hard-codes a date |

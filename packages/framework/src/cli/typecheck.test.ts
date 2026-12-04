@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { formatAuthoringLocation } from "../authoring.js";
 import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
-import { typeCheckProject } from "./typecheck.js";
+import { TYPECHECK_BUILD_INFO, typeCheckProject } from "./typecheck.js";
 
 describe("typeCheckProject", () => {
   const root = createTestProject({
@@ -200,5 +200,53 @@ export default function Billing() {
     expect(found[0].message).toContain(`Property '"order.id"' is missing`);
     expect(found[1].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
     expect(found[2].message).toContain("The types of 'data.paid' are incompatible");
+  }, 120_000);
+});
+
+describe("the type check's build info", () => {
+  // Each step changes one file; the run that reads the build info must report what a run
+  // without it reports, including for a file that did not change but imports one that did.
+  const root = mkdtempSync(join(tmpdir(), "curb-typecheck-info-"));
+  mkdirSync(join(root, "src"));
+  writeFileSync(
+    join(root, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { target: "ES2022", lib: ["ES2022"], module: "ESNext", moduleResolution: "bundler", strict: true, noEmit: true },
+      include: ["src"],
+    }),
+  );
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const summary = (result: Awaited<ReturnType<typeof typeCheckProject>>) =>
+    result.diagnostics.map((diagnostic) => `${formatAuthoringLocation(diagnostic.location)} ${diagnostic.message}`);
+  const run = async () => summary(await typeCheckProject(root, "agent", { resolveNodeTypes: () => null }));
+  const withoutBuildInfo = async () => {
+    rmSync(join(root, TYPECHECK_BUILD_INFO), { force: true });
+    return run();
+  };
+
+  it("reports the same as a check without it after every change", async () => {
+    const steps: Array<[string, string, string[]]> = [
+      ["src/a.ts", "export const a: number = 1;\n", []],
+      ["src/b.ts", 'import { a } from "./a";\nexport const b: string = a;\n', ["src/b.ts:2:14 Type 'number' is not assignable to type 'string'. (TS2322)"]],
+      ["src/a.ts", 'export const a: string = "1";\n', []],
+      ["src/a.ts", "export const a = 2 as number;\n", ["src/b.ts:2:14 Type 'number' is not assignable to type 'string'. (TS2322)"]],
+    ];
+    for (const [file, text, expected] of steps) {
+      writeFileSync(join(root, file), text);
+      // Reads the build info the step before wrote, from before this change.
+      const cached = await run();
+      expect(existsSync(join(root, TYPECHECK_BUILD_INFO))).toBe(true);
+      expect(cached).toEqual(expected);
+      expect(await withoutBuildInfo()).toEqual(expected);
+    }
+  }, 120_000);
+
+  it("checks everything again when the build info is unreadable", async () => {
+    writeFileSync(join(root, "src/a.ts"), "export const a: number = 1;\n");
+    writeFileSync(join(root, "src/b.ts"), 'import { a } from "./a";\nexport const b: string = a;\n');
+    writeFileSync(join(root, TYPECHECK_BUILD_INFO), '{"broken');
+    const result = await typeCheckProject(root, "agent", { resolveNodeTypes: () => null });
+    expect(summary(result)).toEqual(["src/b.ts:2:14 Type 'number' is not assignable to type 'string'. (TS2322)"]);
   }, 120_000);
 });
