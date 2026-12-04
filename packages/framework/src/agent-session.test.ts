@@ -1524,3 +1524,101 @@ describe("AgentSession", () => {
     expect(doneReply).toBe("");
   });
 });
+
+describe("a call the agent has left", () => {
+  const callback = { name: "request_callback", input: { name: "Ada", phone: "+491234567", topic: "Coverage" } };
+
+  /** The host leaves the call while a tool runs, as when a warm transfer put the caller through. */
+  function leavesDuringTool(runtime: AgentSiteRuntime) {
+    const callTool = runtime.callTool.bind(runtime);
+    vi.spyOn(runtime, "callTool").mockImplementation(async (...args) => {
+      const outcome = await callTool(...args);
+      runtime.leaveCall();
+      return outcome;
+    });
+  }
+
+  it("runs no further model step in the turn whose tool left the call, and keeps the tool's record", async () => {
+    const { runtime, session, llm } = makeSession([
+      { text: "", toolCalls: [callback] },
+      // What the model would say with the tool's result: never asked for.
+      { text: "Goodbye, and thank you for calling!", toolCalls: [] },
+    ]);
+    leavesDuringTool(runtime);
+
+    const reply = await session.runTurn("Please put me through.");
+
+    expect(llm).toHaveBeenCalledTimes(1);
+    expect(reply).toBe("");
+    // The call and its result stay in the transcript: the record shows what happened.
+    expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
+    expect(session.isRunning).toBe(false);
+  });
+
+  it("says nothing more on a streamed turn either", async () => {
+    const runtime = createInsuranceDemoRuntime();
+    const { streamLlm, requests } = scriptedStream([{ toolCalls: [callback] }, { text: "Auf Wiedersehen!" }]);
+    const session = new AgentSession(runtime, idleLlm, { streamLlm });
+    leavesDuringTool(runtime);
+
+    const turn = await streamTurn(session, "Please put me through.");
+
+    expect(requests).toHaveLength(1);
+    expect(turn.heard).toBe("");
+    expect(turn.errors).toEqual([]);
+    expect(turn.events.some((event) => event.type === "tool" && event.toolCall.name === "request_callback")).toBe(true);
+  });
+
+  it("runs no turn at all after the agent left", async () => {
+    const { runtime, session, llm } = makeSession([{ text: "Hello again!", toolCalls: [] }]);
+    runtime.leaveCall();
+
+    expect(await session.runTurn("Hello? Are you still there?")).toBe("");
+    const turn = await streamTurn(session, "Hello?");
+
+    expect(llm).not.toHaveBeenCalled();
+    expect(turn.heard).toBe("");
+    expect(turn.errors).toEqual([]);
+  });
+
+  it("runs nothing for a turn that waited while the call was left", async () => {
+    // The running turn's tool takes its time, as a transfer does, and leaves the call at its end.
+    const { runtime, session, llm } = makeSession([
+      { text: "", toolCalls: [callback] },
+      { text: "Goodbye, and thank you for calling!", toolCalls: [] },
+    ]);
+    let finish!: () => void;
+    const transferring = new Promise<void>((resolve) => (finish = resolve));
+    const callTool = runtime.callTool.bind(runtime);
+    vi.spyOn(runtime, "callTool").mockImplementation(async (...args) => {
+      await transferring;
+      const outcome = await callTool(...args);
+      runtime.leaveCall();
+      return outcome;
+    });
+
+    const first = session.runTurn("Please put me through.");
+    await vi.waitFor(() => expect(llm).toHaveBeenCalledTimes(1));
+    // Heard while the transfer runs: it waits for the running turn.
+    const waiting = session.runTurn("Hello? Is anyone there?");
+    finish();
+
+    expect(await first).toBe("");
+    expect(await waiting).toBe("");
+    expect(llm).toHaveBeenCalledTimes(1);
+    // The turn that waited left no trace: not even its input is in the transcript.
+    expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
+    expect(session.isRunning).toBe(false);
+  });
+
+  it("takes the hang-up away with the call", () => {
+    const runtime = createInsuranceDemoRuntime();
+    runtime.setEndCallRequest(() => {});
+    expect(runtime.toolDefinition(END_CALL_TOOL_NAME)).toBeDefined();
+
+    runtime.leaveCall();
+
+    expect(runtime.leftCall).toBe(true);
+    expect(runtime.toolDefinition(END_CALL_TOOL_NAME)).toBeUndefined();
+  });
+});

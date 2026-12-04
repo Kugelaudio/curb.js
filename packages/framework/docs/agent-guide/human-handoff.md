@@ -204,8 +204,11 @@ What happens:
    person began before the agent's question had played to its end are never taken as a yes, since
    they had not heard it: the agent asks again with a short question, without counting that as
    an unclear reply. A second such yes ends the transfer `failed`, never `declined`. Their yes, in any
-   words ("Sure, put them through", "Ja, gerne"), puts the caller through; the agent says one line
-   to the person, leaves, and the call is theirs, as with a cold transfer.
+   words ("Sure, put them through", "Ja, gerne"), puts the caller through; the agent tells the
+   person it is putting the caller through, and once they are with the caller it leaves the
+   call. It says nothing to either of them after that and takes no further turn, so it cannot
+   say goodbye into their conversation. The call is theirs, and it ends when one of them hangs
+   up.
 4. Otherwise the person's leg ends and the agent is back with the caller. A no, or a reply that
    is still unclear after the agent asked once more, is `declined`, and the agent says goodbye
    to the person first; a mailbox, nobody answering,
@@ -235,7 +238,9 @@ each `_turn` and `_decision`, and `_ended` with the reason, then `curb.transfer`
 ## When the person hangs up
 
 By default, when the person the call was put through to hangs up and the caller is still
-there, the agent takes the call back. A transfer's `onEnded` decides instead:
+there, the agent takes the call back. That holds for a transfer without `warm`: after a warm
+transfer the agent has left the call, so nobody takes it back, and `onEnded` is not used. A
+transfer's `onEnded` decides instead:
 
 ```tsx
 import { TransferCallTool } from "curb";

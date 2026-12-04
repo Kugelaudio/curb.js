@@ -134,6 +134,13 @@ describe("the reading of a reply in a warm transfer's consultation", () => {
     });
   });
 
+  it("tells the model that a yes is no goodbye: the person stays on the line", () => {
+    const request = consultDecisionRequest([{ speaker: "agent", text: "Can you take the call now?" }]);
+    expect(request.systemPrompt).toContain(
+      "- yes: that you are putting the caller through now. Do not say goodbye: they stay on the line and talk to the caller next.",
+    );
+  });
+
   it("carries the goodbye for a consultation that ends without an answer", () => {
     const request = consultDecisionRequest([{ speaker: "agent", text: "Can you take the call now?" }]);
     const schema = request.tools[0]!.inputSchema as { properties: Record<string, unknown>; required: string[] };

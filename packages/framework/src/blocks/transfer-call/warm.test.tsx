@@ -4,12 +4,13 @@ import type { CallTrace, ConsultTraceEvent } from "../../call-trace.js";
 import type { AgentRunRequest, AgentRunResponse } from "../../llm/types.js";
 import type { OutgoingHostMessage } from "../../messages.js";
 import { CONSULT_DECISION_TOOL, isConsultDecisionRequest } from "./consult-decision.js";
-import { transferToolResult } from "./index.js";
+import { transferCall, transferToolResult } from "./index.js";
 import { CALL_TRANSFER_DECIDE_MESSAGE, CALL_TRANSFER_RESULT_MESSAGE, CALL_TRANSFER_WARM_MESSAGE } from "./protocol.js";
 import {
   CONNECT_WAIT_MS,
   attachWarmTransferHost,
   warmTransfer,
+  warmTransferHostOf,
   type ConsultLeg,
   type ConsultTargetEvent,
   type WarmRequest,
@@ -71,6 +72,9 @@ function fakeHost(
     onHandedOff: (listener) => {
       handedOff.add(listener);
       return () => handedOff.delete(listener);
+    },
+    leave: async () => {
+      log.push("leave call");
     },
     openConsult: async (ticket, transferId) => {
       log.push(`join ${ticket.url} ${transferId}`);
@@ -235,6 +239,9 @@ describe("warm transfer", () => {
       `say ${BRIEF}`,
       "say Thank you, I am putting the caller through now.",
       "leave consultation",
+      // The person is with the caller: the agent leaves the call for good, before the tool
+      // returns, so the model gets no turn in which it could speak to them.
+      "leave call",
       "hold stopped",
     ]);
     expect(events.map((event) => event.kind)).toEqual([
@@ -367,6 +374,38 @@ describe("warm transfer", () => {
     fake.says("Nein, gerade nicht.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(fake.log.slice(-4)).toEqual(["say Verstanden, danke und auf Wiederhören.", "leave consultation", "hold stopped", "resume"]);
+  });
+
+  it("stays on the call with the caller when the person was not put through", async () => {
+    for (const reading of [{ decision: "no", say: "Goodbye." }, { decision: "voicemail" }]) {
+      const call = phoneCall();
+      const fake = fakeHost([reading]);
+      const { outcome } = start(call, fake);
+      await untilJoined(fake);
+      fake.joined();
+      fake.says("Hello?");
+      await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+      fake.says("No.");
+      await outcome;
+      expect(fake.log).not.toContain("leave call");
+      expect(fake.log.at(-1)).toBe("resume");
+    }
+  });
+
+  it("stays on the call when the person agreed but was never put through", async () => {
+    vi.useFakeTimers();
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "yes", say: "Putting them through." }]);
+    const { outcome } = start(call, fake);
+    await vi.advanceTimersByTimeAsync(0);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.advanceTimersByTimeAsync(3_000);
+    fake.says("Sure.");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(outcome).resolves.toMatchObject({ outcome: "failed" });
+    expect(fake.log).not.toContain("leave call");
+    expect(fake.log.at(-1)).toBe("resume");
   });
 
   it("ends without a line when the model wrote no goodbye for a second unclear reply", async () => {
@@ -980,8 +1019,8 @@ describe("warm transfer", () => {
     await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     await call.result({ transferId: "t-1", outcome: "answered" });
     await expect(outcome).resolves.toMatchObject({ outcome: "answered", transferId: "t-1" });
-    // Handed off: the agent has left the consultation and stays quiet on the call.
-    expect(fake.log.slice(-2)).toEqual(["leave consultation", "hold stopped"]);
+    // Handed off: the agent has left the consultation, and then the call.
+    expect(fake.log.slice(-3)).toEqual(["leave consultation", "leave call", "hold stopped"]);
   });
 
   it("reads a failed or declined dial as the host reports it", async () => {
@@ -1183,6 +1222,38 @@ describe("<TransferCallTool warm>", () => {
     // Nobody answering is no refusal: trying again is the agent's to judge.
     expect(transferToolResult({ outcome: "no_answer" }).message).not.toContain("Do not transfer to them again");
     expect(transferToolResult({ outcome: "busy" }).message).not.toContain("Do not transfer to them again");
+  });
+
+  it("says in the log that onEnded is not used by a warm transfer, and still makes the transfer", async () => {
+    const call = phoneCall();
+    const fake = fakeHost([{ decision: "no", say: "Goodbye." }]);
+    attachWarmTransferHost(call.runtime.info, fake.host);
+    const lines: string[] = [];
+    const pending = transferCall(
+      {
+        messages: call.runtime.messages,
+        info: () => call.runtime.info.snapshot(),
+        warm: () => warmTransferHostOf(call.runtime.info),
+        error: (line) => lines.push(line),
+      },
+      { to: "+493012345678", announce: "One moment please.", warm: { brief: BRIEF }, onEnded: { action: "end_call", goodbye: "Bye." } },
+    );
+    await untilJoined(fake);
+    fake.joined();
+    fake.says("Hello?");
+    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`), { timeout: 4_000 });
+    fake.says("No.");
+    await expect(pending).resolves.toMatchObject({ outcome: "declined" });
+    expect(lines.filter((line) => line.includes("onEnded is not used by a warm transfer"))).toHaveLength(1);
+  });
+
+  it("records that the agent left the call once a warm transfer put the caller through", () => {
+    const warm = transferToolResult({ outcome: "answered", transferId: "t-1" }, true).message;
+    expect(warm).toContain("You have left the call");
+    // Nothing asks the model for a turn it does not get.
+    expect(warm).not.toContain("skip_turn");
+    // A transfer that did not ask first keeps the agent on the call, quiet.
+    expect(transferToolResult({ outcome: "answered", transferId: "t-1" }).message).toContain("call skip_turn");
   });
 
   it("tells the model what each warm outcome means", () => {
