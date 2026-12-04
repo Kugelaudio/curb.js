@@ -103,6 +103,19 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # PROBE, not for merging: CPU profiles of curb check and curb build.
+      - name: Profile curb check and curb build
+        if: ${{ matrix.node == '22.12' }}
+        run: |
+          bin="$PWD/packages/framework/bin/curb.js"
+          cd examples/insurance-agent
+          node "$bin" check > /dev/null 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/prof-check" "$RUNNER_TEMP/prof-build"
+          /usr/bin/time -f "check %e s" node --cpu-prof --cpu-prof-dir="$RUNNER_TEMP/prof-check" "$bin" check > /dev/null 2>&1 || true
+          /usr/bin/time -f "build %e s" node --cpu-prof --cpu-prof-dir="$RUNNER_TEMP/prof-build" "$bin" build --no-verify > /dev/null 2>&1 || true
+          cd "$GITHUB_WORKSPACE"
+          node scripts/prof-summary.probe.mjs "$RUNNER_TEMP/prof-check"
+          node scripts/prof-summary.probe.mjs "$RUNNER_TEMP/prof-build"
       - id: framework
         name: npm test --workspace packages/framework
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
