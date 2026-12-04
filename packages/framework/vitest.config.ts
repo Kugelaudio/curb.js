@@ -32,6 +32,13 @@ export default defineConfig({
   },
   test: {
     exclude: ["dist/**", "node_modules/**"],
+    // Every test leaves no spy, stubbed variable, stubbed global or fake timer behind, so test
+    // files that share a worker's modules (pull requests run most with --no-isolate) cannot see
+    // each other's changes.
+    restoreMocks: true,
+    unstubEnvs: true,
+    unstubGlobals: true,
+    setupFiles: ["./src/test-fixtures/restore-timers.ts"],
     env: {
       AGENT_PROJECT_DIR: fixtureProject,
       // `curb test` keeps model replies; a test never reads or writes the person's own store.

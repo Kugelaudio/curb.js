@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AuthoringDiagnostic } from "../authoring.js";
@@ -5,6 +6,7 @@ import {
   blockingSignature,
   CannotAnswerPill,
   KeyPageLink,
+  NoProblems,
   opensByItself,
   previewProblems,
   ProblemBody,
@@ -126,5 +128,29 @@ describe("the window of the agent's problems", () => {
     const html = renderToStaticMarkup(<CannotAnswerPill onOpen={() => undefined} />);
     expect(html).toContain("Your agent cannot answer yet");
     expect(html).toContain('aria-haspopup="dialog"');
+  });
+
+  it("says there are no problems in one sentence that wraps as text, the command inside it", () => {
+    const html = renderToStaticMarkup(<NoProblems />);
+    // The sentence is one block of its own: in a flex row its prose and its command would
+    // each become a column and wrap on their own.
+    const [, className = "flex", sentence] = /<p class="([^"]*)">(.*)<\/p>/.exec(html) ?? [];
+    expect(className.split(" ")).not.toContain("flex");
+    expect(sentence).toBe(
+      'No problems: your agent can answer, and <code class="inline-code">curb check</code> finds nothing in its code.',
+    );
+  });
+
+  it("never breaks a command inside a sentence across lines", () => {
+    const css = readFileSync(new URL("./preview.css", import.meta.url), "utf8");
+    const rule = /\n\.inline-code \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toContain("white-space: nowrap");
+    expect(rule).not.toContain("overflow-wrap: anywhere");
+  });
+
+  it("lets a long path inside a sentence break only after its slashes", () => {
+    const path = diagnostic("The skill in `src/agent/returns/skill.tsx` has no description.", "Add one.");
+    const html = renderToStaticMarkup(<ProblemBody problem={{ kind: "error", diagnostic: path }} />);
+    expect(html).toContain('<code class="inline-code">src/<wbr/>agent/<wbr/>returns/<wbr/>skill.tsx</code>');
   });
 });
