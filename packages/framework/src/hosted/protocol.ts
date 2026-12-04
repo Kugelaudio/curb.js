@@ -90,18 +90,24 @@ export const ErrorBody = z.object({
 
 const e164 = z.string().regex(E164_PATTERN, "must be an E.164 number: +, then 2 to 15 digits");
 
-/** A phone call's parties, `StartCallRequest.call`. A withheld number is never sent as one. */
-const PhoneCall = z
-  .object({
+/**
+ * A phone call's parties, `StartCallRequest.call`. A withheld number is never sent as one: the
+ * rule is two shapes, so the emitted JSON Schema carries it too, not only this runner.
+ */
+const PhoneCall = z.discriminatedUnion("fromWithheld", [
+  z.object({
+    fromWithheld: z.literal(true),
+    fromE164: z.never({ error: "must be omitted when fromWithheld is true" }).optional(),
+    toE164: e164.optional(),
+    carrierVerified: z.boolean().optional(),
+  }),
+  z.object({
+    fromWithheld: z.literal(false),
     fromE164: e164.optional(),
     toE164: e164.optional(),
-    fromWithheld: z.boolean(),
     carrierVerified: z.boolean().optional(),
-  })
-  .refine((call) => !(call.fromWithheld && call.fromE164 !== undefined), {
-    message: "fromE164 must be omitted when fromWithheld is true",
-    path: ["fromE164"],
-  });
+  }),
+]);
 
 /**
  * Starts one call. Carries no customer secrets: the runner already holds its environment.
