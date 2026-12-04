@@ -15,11 +15,15 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const PACKAGE = "packages/framework/";
 
 /** Files every framework test reads whatever it imports: the fixture project (AGENT_PROJECT_DIR),
- * the vitest and TypeScript config, the manifests and the lockfile. */
+ * the vitest and TypeScript config, the manifests and the lockfile, and the workflow and scripts
+ * that decide how and which tests run. */
 export const COMMON = [
   /^packages\/framework\/src\/test-fixtures\//,
   /^packages\/framework\/(vitest\.config\.ts|tsconfig\.json|package\.json)$/,
   /^(package\.json|package-lock\.json)$/,
+  // How the tests run and which run: a change here can change any test's outcome.
+  /^\.github\/workflows\/test\.yml$/,
+  /^scripts\/(ci-key|ci-graph|affected)\.mjs$/,
 ];
 
 /** A test that starts processes: it reaches whatever the framework loads by path in another
