@@ -23,6 +23,11 @@ updates:
       default-days: 7
     commit-message:
       prefix: chore(deps)
+    # undici 8 needs Node >=22.19.0, above the engines.node floor the published packages
+    # promise (>=22.12.0, enforced by bin/node-version.js). Drop this when that floor is raised.
+    ignore:
+      - dependency-name: undici
+        update-types: ['version-update:semver-major']
     groups:
       minor-and-patch:
         patterns: ['*']
