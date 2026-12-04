@@ -103,6 +103,23 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # PROBE, not for merging: where a CLI spawn spends its time.
+      - name: Profile CLI spawns
+        if: ${{ matrix.node == '22.12' }}
+        run: |
+          t() { local s=$(date +%s.%N); "$@" > /dev/null 2>&1; local rc=$?; echo "$(echo "$(date +%s.%N) - $s" | bc) s  rc=$rc  $*"; }
+          bin="$PWD/packages/framework/bin/curb.js"
+          t node "$bin" --help
+          t node "$bin" --help
+          t node "$bin" --help
+          cd examples/insurance-agent
+          t node "$bin" check
+          t node "$bin" check
+          t node "$bin" check
+          t node "$bin" build --no-verify
+          t node "$bin" build --no-verify
+          t node "$bin" build
+          ls "${TMPDIR:-/tmp}" | grep -i tsx | head -3
       - id: framework
         name: npm test --workspace packages/framework
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
