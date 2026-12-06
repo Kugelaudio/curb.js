@@ -47,15 +47,7 @@ import { isProviderRefusal } from "./llm/resilience.js";
 import { LlmTrace } from "./llm/trace.js";
 import { TurnQueue } from "./llm/turn-queue.js";
 import { TurnSpeech } from "./llm/turn-speech.js";
-import {
-  callStaysOpenAfter,
-  FOLLOW_THROUGH_CHECK,
-  followThroughActions,
-  followThroughTools,
-  inventedNumber,
-  namedToolNote,
-  needsFollowThroughCheck,
-} from "./llm/follow-through.js";
+import { callStaysOpenAfter, namedToolNote } from "./llm/follow-through.js";
 import {
   END_CALL_TOOL_NAME,
   SKIP_TURN_TOOL_NAME,
@@ -115,10 +107,6 @@ export type AgentSessionOptions = {
   /** Runs and times each tool call. The server passes one that also makes the run a span
    * (`tool-span.ts`); without it a tool run is timed and not traced. */
   traceTool?: ToolRunTracer;
-  /** Ask the model once more after a spoken turn that ended on a statement, whether it said
-   * it is doing something a tool does without calling it (`llm/follow-through.ts`). The
-   * server turns it on; off by default. */
-  checkFollowThrough?: boolean;
 };
 
 /** Per-turn options — one session serves typed and spoken turns alike. */
@@ -209,11 +197,6 @@ export class AgentSession {
   private endedOnFallbackLine = false;
   /** The running turn records no words ({@link AgentTurnOptions.unsaid}). */
   private unsaid = false;
-  private readonly checkFollowThrough: boolean;
-  /** The tools called in the current turn, by name: a follow-through check never offers one again. */
-  private readonly ranThisTurn = new Set<string>();
-  /** The tools that succeeded in the current turn, by name: only an action that succeeded lets a check hang up. */
-  private readonly doneThisTurn = new Set<string>();
   /** The action waiting for the caller's yes (`<Tool confirm>`); null when none. */
   private pending: PendingConfirmation | null = null;
   /** How many inputs have arrived. A held action is answered only by a later one. */
@@ -230,7 +213,6 @@ export class AgentSession {
     this.llm = llm;
     this.streamLlm = options.streamLlm;
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
-    this.checkFollowThrough = options.checkFollowThrough === true;
     this.maxTranscriptMessages = options.maxTranscriptMessages ?? DEFAULT_MAX_TRANSCRIPT_MESSAGES;
     this.spokenStyleSuffix = options.spokenStyleSuffix;
     this.traceAttributes = options.traceAttributes ?? (() => ({}));
@@ -563,8 +545,6 @@ export class AgentSession {
       yield { type: "error", error: { kind: "failed", message } };
     }
     this.unsaid = options.unsaid === true;
-    this.ranThisTurn.clear();
-    this.doneThisTurn.clear();
     this.blocks.turnStarted();
     const greets = options.kind === "synthetic" && this.inboundOpening();
     const newest = this.conversation.at(-1);
@@ -602,10 +582,6 @@ export class AgentSession {
       let steps = 0;
       let retriedEmpty = false;
       let retriedLeak = false;
-      // The follow-through check runs at most once a turn; `check` is its note while it runs.
-      let checked = false;
-      let check: AgentChatMessage | undefined;
-      const confirms = (name: string) => this.runtime.confirms(name);
       while (true) {
         controller.signal.throwIfAborted();
         // The agent left the call (a warm transfer put the caller through): the conversation
@@ -619,76 +595,24 @@ export class AgentSession {
           break;
         }
         stepCall = null;
-        // A check is built from the tools it is offered, its instructions included; `runs` are
-        // the ones among them it may run (see below).
-        let runs = new Set<string>();
-        const built = this.buildRequest(
-          check ? [...messages, check] : messages,
-          options.spoken === true,
-          check
-            ? (tools) => {
-                const allowTask = steps + 1 >= this.maxSteps ? confirms : undefined;
-                const actions = followThroughActions(tools, this.ranThisTurn, this.doneThisTurn, allowTask);
-                runs = new Set(actions.map((tool) => tool.name));
-                return followThroughTools(tools, this.ranThisTurn, this.doneThisTurn, allowTask);
-              }
-            : undefined,
-        );
-        // A check runs on its own deadline, so that its failure never fails the turn (below).
-        const deadline = check ? new AbortController() : controller;
-        const signal = check ? AbortSignal.any([controller.signal, deadline.signal]) : controller.signal;
+        const built = this.buildRequest(messages, options.spoken === true);
+        const signal = controller.signal;
         const request: AgentRunRequest = { ...built, signal };
         stepCall = this.llmLog.sent(request);
         // Only speech is kept from saying tool names: a typed reply may write one.
         speech.startStep(options.spoken === true ? request.tools.map((tool) => tool.name) : []);
-        // Nothing of the check is said: its answer is a tool call or nothing.
-        if (check) speech.mute();
         unrecorded = true;
-        const timer = setTimeout(() => deadline.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
+        const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
         let response: AgentRunResponse;
         try {
           response =
             streaming && this.streamLlm
               ? yield* this.streamStep(this.streamLlm(request), speech, signal)
               : await untilAborted(this.llm(request), signal);
-        } catch (error) {
-          // The reply was said to its end before the check: a check that fails or times out
-          // leaves the turn answered, and only the log and the check's trace entry hear of
-          // it. A cancelled turn is cancelled as before.
-          if (!check || controller.signal.aborted) throw error;
-          const cause: unknown = deadline.signal.aborted ? deadline.signal.reason : error;
-          console.warn("[curb] the follow-through check failed; the turn keeps its reply:", cause);
-          this.llmLog.failed(stepCall, describeError(cause));
-          unrecorded = false;
-          break;
         } finally {
           clearTimeout(timer);
         }
 
-        const isCheck = check !== undefined;
-        if (check) {
-          // The check found nothing to do: the turn ends as it was, and the note leaves no trace.
-          const note = check;
-          check = undefined;
-          // A check's answer runs only when each of its calls is an action it may run. A tool it
-          // was not offered is never run: the model was told not to. An end_call it was offered
-          // only as a goodbye's answer runs nothing: it read the reply as a goodbye, and a
-          // goodbye never carries a task. Nor does a call run that carries a number the
-          // conversation never had: the check made it up. A skip_turn beside an offered call is
-          // dropped, so it cannot end the turn before a failed call is repaired; only the calls
-          // checked here run.
-          const calls = response.toolCalls.filter((call) => call.name !== SKIP_TURN_TOOL_NAME);
-          if (
-            calls.length === 0 ||
-            calls.some((call) => !runs.has(call.name)) ||
-            this.inventsNumber(calls, request, messages)
-          ) {
-            unrecorded = false;
-            break;
-          }
-          response = { ...response, toolCalls: calls };
-          messages = this.append(messages, note);
-        }
         if (!response.text.trim() && response.toolCalls.length === 0 && !speech.stepText) {
           // The model ended the turn saying nothing, which is never an answer: ask again once.
           unrecorded = false;
@@ -749,8 +673,7 @@ export class AgentSession {
         steps += 1;
 
         const asksCaller = response.toolCalls.some((call) => !call.error && this.runtime.confirms(call.name));
-        const finalCheck = isCheck && steps >= this.maxSteps;
-        const outcome = await this.applyLlmResponse(response, speech.stepText, messages, asksCaller, greets, finalCheck);
+        const outcome = await this.applyLlmResponse(response, speech.stepText, messages, asksCaller, greets);
         messages = outcome.messages;
         for (const executed of outcome.toolCalls) {
           const { skill, ...tool } = executed;
@@ -773,38 +696,14 @@ export class AgentSession {
           // A goodbye whose first sentences the step already said (the model wrote it as text
           // too) goes on from there; one that was said to its end adds nothing. A read-back
           // is always asked in full: it is the question the caller answers.
-          // An end_call from the check itself hangs up after the goodbye already spoken.
-          const line = outcome.held ? closing : isCheck ? "" : speech.unheard(closing);
+          const line = outcome.held ? closing : speech.unheard(closing);
           if (line) {
             const delta = speech.line(line);
             messages = this.keepSpokenText(messages, speech.stepText);
             if (streaming && delta) yield this.spokenDelta(delta, speech);
           }
         }
-        // A refused hangup or read-back on the final check still leaves the spoken reply.
-        if (finalCheck) {
-          controller.signal.throwIfAborted();
-          break;
-        }
-        if (outcome.done) {
-          const checks =
-            speaks &&
-            !checked &&
-            this.checkFollowThrough &&
-            options.spoken === true &&
-            !this.unsaid &&
-            options.kind !== "synthetic" &&
-            steps < this.maxSteps &&
-            needsFollowThroughCheck(
-              speech.reply,
-              followThroughActions(
-                request.tools, this.ranThisTurn, this.doneThisTurn, steps + 1 >= this.maxSteps ? confirms : undefined,
-              ),
-            );
-          if (!checks) break;
-          checked = true;
-          check = contextEvent(FOLLOW_THROUGH_CHECK);
-        }
+        if (outcome.done) break;
       }
       settled = true;
     } catch (error) {
@@ -966,16 +865,9 @@ export class AgentSession {
     return spokenRules ? `${authored}\n\n${spokenRules}` : authored;
   }
 
-  /** `offer` narrows the tools a request carries, and the instructions follow it. */
-  private buildRequest(
-    messages: AgentChatMessage[],
-    spoken: boolean,
-    offer: (tools: ToolDefinition[]) => ToolDefinition[] = (tools) => tools,
-  ): AgentRunRequest {
+  private buildRequest(messages: AgentChatMessage[], spoken: boolean): AgentRunRequest {
     const snapshot = this.runtime.snapshot();
-    const tools = offer(
-      snapshot.context.tools.map((tool) => (this.runtime.confirms(tool.name) ? withConfirmNote(tool) : tool)),
-    );
+    const tools = snapshot.context.tools.map((tool) => (this.runtime.confirms(tool.name) ? withConfirmNote(tool) : tool));
     return {
       systemPrompt: this.systemPromptOf(snapshot, spoken, tools),
       skillTitle: snapshot.context.title,
@@ -991,27 +883,6 @@ export class AgentSession {
       tools,
       messages: capTranscript(messages, this.maxTranscriptMessages),
     };
-  }
-
-  /**
-   * Whether a follow-through check's calls carry a long number the conversation never held
-   * ({@link inventedNumber}). The reply was already said, so a conversation the guard cannot
-   * read drops the calls and keeps the turn answered.
-   */
-  private inventsNumber(calls: readonly AgentToolCall[], request: AgentRunRequest, messages: AgentChatMessage[]): boolean {
-    try {
-      const heard = [
-        request.systemPrompt,
-        request.stateSnapshot,
-        // A tool message's content is a summary of its result: the guard reads the result itself.
-        messages.map((message) => (message.role === "tool" ? message.result : message.content)),
-      ];
-      const schemaOf = (name: string) => request.tools.find((tool) => tool.name === name)?.inputSchema;
-      return calls.some((call) => inventedNumber(call.input, heard, schemaOf(call.name)) !== undefined);
-    } catch (error) {
-      console.warn("[curb] the follow-through check could not read the conversation; its calls are dropped:", error);
-      return true;
-    }
   }
 
   /** The spoken-reply rules for THIS turn: the session's suffix, plus the
@@ -1044,7 +915,6 @@ export class AgentSession {
     messages: AgentChatMessage[],
     asksCaller: boolean,
     greets: boolean,
-    finalCheck: boolean,
   ): Promise<{
     messages: AgentChatMessage[];
     done: boolean;
@@ -1111,9 +981,6 @@ export class AgentSession {
       const refusal = toolCall.invalid
         ? undefined
         : (this.refusal(toolCall.name, asksCaller, greets, held) ??
-          (finalCheck && toolCall.name !== END_CALL_TOOL_NAME && !confirms
-            ? "Not run: this tool needs another model step to reply with its result."
-            : undefined) ??
           (toolCall.name === END_CALL_TOOL_NAME && failed.length > 0 ? callStaysOpenAfter(failed) : undefined));
       if (refusal) toolCall = { ...toolCall, invalid: refusal };
       let outcome: ToolCallOutcome;
@@ -1277,7 +1144,6 @@ export class AgentSession {
     toolCall: AgentToolCallRecord,
   ): Promise<{ outcome: ToolCallOutcome; durationMs?: number; skill?: SkillChange }> {
     if (toolCall.invalid) return { outcome: { result: { ok: false, message: toolCall.invalid }, contextDiff: [] } };
-    this.ranThisTurn.add(toolCall.name);
     // On a call the span joins the call's trace.
     const timed = await this.traceTool(
       toolCall,
@@ -1286,7 +1152,6 @@ export class AgentSession {
       () => this.runtime.snapshot().context.path,
       callTraceOf(this.runtime.info)?.context(),
     );
-    if (timed.outcome.result.ok !== false) this.doneThisTurn.add(toolCall.name);
     const skill = this.skillChange();
     return { ...timed, ...(skill ? { skill } : {}) };
   }

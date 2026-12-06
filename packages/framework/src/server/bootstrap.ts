@@ -183,7 +183,7 @@ export async function createAgentSession(
   llm: AgentLlmClient,
   streamLlm?: AgentLlmStreamStep,
   agentId?: string,
-  options?: { spokenStyleSuffix?: string; llmTimeoutMs?: number; checkFollowThrough?: boolean; recordConversation?: boolean; mcpTools?: McpToolsSnapshot },
+  options?: { spokenStyleSuffix?: string; llmTimeoutMs?: number; recordConversation?: boolean; mcpTools?: McpToolsSnapshot },
 ): Promise<HostedSession> {
   const { runtime, agentId: id, definition } = await createAgentRuntime(agentId, options?.mcpTools ? { mcpTools: options.mcpTools } : undefined);
   const session = new AgentSession(runtime, llm, {
@@ -193,7 +193,6 @@ export async function createAgentSession(
     streamLlm,
     spokenStyleSuffix: options?.spokenStyleSuffix,
     llmTimeoutMs: options?.llmTimeoutMs,
-    checkFollowThrough: options?.checkFollowThrough,
     // `firstTurn: { say }`: the session opens every conversation with the line, on every route
     // (a call, typed chat, curb say, curb test), so none can skip it or say it twice.
     opening: openingLineOf(definition.firstTurn),
