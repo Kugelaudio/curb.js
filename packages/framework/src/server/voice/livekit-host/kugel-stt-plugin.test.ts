@@ -133,6 +133,7 @@ describe("kugel stt plugin", () => {
       type: "config",
       sample_rate: 16000,
       model: "kugel-ear-1",
+      word_alternatives: false,
     });
     expect(
       kugelSttConfigFrame({
@@ -149,6 +150,7 @@ describe("kugel stt plugin", () => {
       type: "config",
       sample_rate: 16000,
       model: "kugel-ear-1",
+      word_alternatives: false,
       language: ["de", "en"],
       turn_detection: "kugelturn",
       turn_detection_level: "conservative",
@@ -172,7 +174,13 @@ describe("kugel stt plugin", () => {
     const call = open();
     await server.until(() => server.received.length >= 3);
     expect(server.authorization).toBe("Bearer test-key");
-    expect(server.received[0]).toEqual({ type: "config", sample_rate: 16000, model: "kugel-ear-1", language: "de" });
+    expect(server.received[0]).toEqual({
+      type: "config",
+      sample_rate: 16000,
+      model: "kugel-ear-1",
+      word_alternatives: false,
+      language: "de",
+    });
     const chunk = server.received[1] as { type: string; audio_b64: string };
     expect(chunk.type).toBe("audio_chunk");
     expect(Buffer.from(chunk.audio_b64, "base64").length).toBe(1600); // 50 ms at 16 kHz

@@ -119,6 +119,10 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
     type: "config",
     sample_rate: KUGEL_STT_SAMPLE_RATE,
     model: KUGEL_STT_MODEL,
+    // A turn waits for its revision's text and never reads its alternative spellings: without
+    // them the revision is sent as soon as the text is ready (~100 ms sooner per turn). A
+    // service that predates the field ignores it.
+    word_alternatives: false,
   };
   if (config.language?.length) frame.language = config.language.length === 1 ? config.language[0] : config.language;
   if (config.turnDetection !== undefined) frame.turn_detection = config.turnDetection;
