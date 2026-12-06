@@ -220,6 +220,31 @@ describe("kugel stt plugin", () => {
     ]);
   });
 
+  it("takes the revision the service sends with word_alternatives off before the wait ends", async () => {
+    const call = open({ revisionWaitMs: 60_000 });
+    await server.until(() => server.received.length >= 1);
+    await server.send(final("Name ist Sofia heute"));
+    // The frame as the service sends it with word_alternatives false (model name aside).
+    await server.send({
+      type: "alternatives",
+      partial_text: "mein Name ist Sofia heute",
+      new_words: [],
+      word_alternatives: [],
+      revises_final: true,
+      language: "German",
+      entities: [],
+      hints: { entity_in_progress: false },
+      model: "kugel-ear-1",
+      raw_transcript: "mein Name ist Sofia heute",
+      is_final: false,
+    });
+    await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT));
+    await call.close();
+    expect(call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).map((e) => e.alternatives?.[0]?.text)).toEqual([
+      "mein Name ist Sofia heute",
+    ]);
+  });
+
   it("takes a revision sent without word alternatives, whatever its type, before the wait ends", async () => {
     const call = open({ revisionWaitMs: 60_000 });
     await server.until(() => server.received.length >= 1);
