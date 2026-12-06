@@ -224,7 +224,7 @@ describe("kugel stt plugin", () => {
     const call = open({ revisionWaitMs: 60_000 });
     await server.until(() => server.received.length >= 1);
     await server.send(final("Name ist Sofia heute"));
-    // The frame as the service sends it with word_alternatives false (model name aside).
+    // The frame as the service sends it with word_alternatives false.
     await server.send({
       type: "alternatives",
       partial_text: "mein Name ist Sofia heute",
@@ -234,7 +234,6 @@ describe("kugel stt plugin", () => {
       language: "German",
       entities: [],
       hints: { entity_in_progress: false },
-      model: "kugel-ear-1",
       raw_transcript: "mein Name ist Sofia heute",
       is_final: false,
     });
