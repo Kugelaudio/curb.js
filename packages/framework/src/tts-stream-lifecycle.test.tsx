@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { APIError, initializeLogger } from "@livekit/agents";
+import { APIError, initializeLogger, tts } from "@livekit/agents";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { KugelTtsSession } from "./server/voice/kugel-tts.js";
@@ -129,6 +129,47 @@ describe("TTS stream lifecycle", () => {
       });
     } finally {
       await session.close();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("plays a chunk's audio as it arrives and flags only the reply's last frame final", async () => {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    // 70 ms of 24 kHz mono PCM16, the size of a real Kugel chunk: three 20 ms frames and a rest.
+    const chunk = Buffer.alloc(24000 * 2 * 0.07).toString("base64");
+    let sendRest!: () => void;
+    const restAllowed = new Promise<void>((resolve) => (sendRest = resolve));
+    wss.on("connection", (socket) => {
+      socket.on("message", async (data) => {
+        const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (typeof frame.text === "string" && frame.text.length > 0) {
+          socket.send(JSON.stringify({ context_id: frame.context_id, audio: chunk }));
+          await restAllowed;
+          socket.send(JSON.stringify({ context_id: frame.context_id, audio: chunk }));
+        }
+        if (frame.close_context) {
+          await restAllowed;
+          socket.send(JSON.stringify({ context_id: frame.context_id, context_closed: true }));
+        }
+      });
+    });
+    const engine = new KugelTTS(config((wss.address() as { port: number }).port));
+    try {
+      const stream = engine.stream();
+      stream.pushText("Hello caller.");
+      stream.endInput();
+      const finals: boolean[] = [];
+      for await (const audio of stream) {
+        if (audio === tts.SynthesizeStream.END_OF_STREAM) break;
+        finals.push(audio.final);
+        // The first chunk plays before the second one arrives: only its newest frame is held.
+        if (finals.length === 2) sendRest();
+      }
+      // 140 ms in all: seven 20 ms frames, the last one final.
+      expect(finals).toEqual([false, false, false, false, false, false, true]);
+    } finally {
+      await engine.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
   });
