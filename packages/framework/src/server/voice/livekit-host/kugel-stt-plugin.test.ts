@@ -220,6 +220,21 @@ describe("kugel stt plugin", () => {
     ]);
   });
 
+  it("takes a revision sent without word alternatives, whatever its type, before the wait ends", async () => {
+    const call = open({ revisionWaitMs: 60_000 });
+    await server.until(() => server.received.length >= 1);
+    await server.send(final("hier ist max"));
+    await server.send({ type: "partial", partial_text: "Hallo, hier ist Max.", revises_final: true, language: "de" });
+    await server.send(final("danke"));
+    await server.send({ type: "revision", partial_text: "Danke.", revises_final: true });
+    await server.until(() => call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).length >= 2);
+    await call.close();
+    expect(call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).map((e) => e.alternatives?.[0]?.text)).toEqual([
+      "Hallo, hier ist Max.",
+      "Danke.",
+    ]);
+  });
+
   it("drops an empty turn together with the words its revision invents", async () => {
     const call = open();
     await server.until(() => server.received.length >= 1);
