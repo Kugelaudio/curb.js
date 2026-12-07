@@ -133,6 +133,7 @@ describe("kugel stt plugin", () => {
       type: "config",
       sample_rate: 16000,
       model: "kugel-ear-1",
+      word_alternatives: false,
     });
     expect(
       kugelSttConfigFrame({
@@ -149,6 +150,7 @@ describe("kugel stt plugin", () => {
       type: "config",
       sample_rate: 16000,
       model: "kugel-ear-1",
+      word_alternatives: false,
       language: ["de", "en"],
       turn_detection: "kugelturn",
       turn_detection_level: "conservative",
@@ -172,7 +174,13 @@ describe("kugel stt plugin", () => {
     const call = open();
     await server.until(() => server.received.length >= 3);
     expect(server.authorization).toBe("Bearer test-key");
-    expect(server.received[0]).toEqual({ type: "config", sample_rate: 16000, model: "kugel-ear-1", language: "de" });
+    expect(server.received[0]).toEqual({
+      type: "config",
+      sample_rate: 16000,
+      model: "kugel-ear-1",
+      word_alternatives: false,
+      language: "de",
+    });
     const chunk = server.received[1] as { type: string; audio_b64: string };
     expect(chunk.type).toBe("audio_chunk");
     expect(Buffer.from(chunk.audio_b64, "base64").length).toBe(1600); // 50 ms at 16 kHz
@@ -209,6 +217,45 @@ describe("kugel stt plugin", () => {
       [stt.SpeechEventType.INTERIM_TRANSCRIPT, "Meine Mail"],
       [stt.SpeechEventType.FINAL_TRANSCRIPT, "Meine E-Mail ist max.mustermann@example.de."],
       [stt.SpeechEventType.END_OF_SPEECH, undefined],
+    ]);
+  });
+
+  it("takes the revision the service sends with word_alternatives off before the wait ends", async () => {
+    const call = open({ revisionWaitMs: 60_000 });
+    await server.until(() => server.received.length >= 1);
+    await server.send(final("Name ist Sofia heute"));
+    // The frame as the service sends it with word_alternatives false.
+    await server.send({
+      type: "alternatives",
+      partial_text: "mein Name ist Sofia heute",
+      new_words: [],
+      word_alternatives: [],
+      revises_final: true,
+      language: "German",
+      entities: [],
+      hints: { entity_in_progress: false },
+      raw_transcript: "mein Name ist Sofia heute",
+      is_final: false,
+    });
+    await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT));
+    await call.close();
+    expect(call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).map((e) => e.alternatives?.[0]?.text)).toEqual([
+      "mein Name ist Sofia heute",
+    ]);
+  });
+
+  it("takes a revision sent without word alternatives, whatever its type, before the wait ends", async () => {
+    const call = open({ revisionWaitMs: 60_000 });
+    await server.until(() => server.received.length >= 1);
+    await server.send(final("hier ist max"));
+    await server.send({ type: "partial", partial_text: "Hallo, hier ist Max.", revises_final: true, language: "de" });
+    await server.send(final("danke"));
+    await server.send({ type: "revision", partial_text: "Danke.", revises_final: true });
+    await server.until(() => call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).length >= 2);
+    await call.close();
+    expect(call.events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).map((e) => e.alternatives?.[0]?.text)).toEqual([
+      "Hallo, hier ist Max.",
+      "Danke.",
     ]);
   });
 

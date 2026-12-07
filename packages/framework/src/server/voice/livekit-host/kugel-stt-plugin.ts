@@ -6,8 +6,8 @@
  * One socket per stream, kept open across the caller's turns. The base class resamples room
  * audio to 16 kHz; it goes out as base64 PCM16 `audio_chunk` frames of 50 ms. The server
  * ends each turn itself (KugelTurn by default) and sends the turn's fast final, then a
- * revision (`alternatives` with `revises_final`): the whole turn decoded again, usually within
- * a second. The REVISION is the turn's text, because the fast final can miss the start
+ * revision (any frame with `revises_final`, `alternatives` today): the whole turn decoded
+ * again, usually within a second. The REVISION is the turn's text, because the fast final can miss the start
  * of a turn (in testing it held only the second of two German sentences). The
  * fast final stands in when no revision arrives within {@link REVISION_WAIT_MS}. Either way
  * the turn becomes one FINAL_TRANSCRIPT plus END_OF_SPEECH, the events the Azure plugin
@@ -119,6 +119,10 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
     type: "config",
     sample_rate: KUGEL_STT_SAMPLE_RATE,
     model: KUGEL_STT_MODEL,
+    // A turn waits for its revision's text and never reads its alternative spellings: without
+    // them the revision is sent as soon as the text is ready (~100 ms sooner per turn). A
+    // service that predates the field ignores it.
+    word_alternatives: false,
   };
   if (config.language?.length) frame.language = config.language.length === 1 ? config.language[0] : config.language;
   if (config.turnDetection !== undefined) frame.turn_detection = config.turnDetection;
@@ -227,7 +231,9 @@ export class KugelSpeechStream extends stt.SpeechStream {
       return;
     }
     const text = frame.partial_text?.trim() ?? "";
-    if (frame.type === "alternatives" && frame.revises_final) {
+    // Known by `revises_final` alone, whatever its type: a revision sent without word alternatives
+    // must still end the wait, or every turn would wait out `revisionWaitMs` on its fast final.
+    if (frame.revises_final === true) {
       if (this.pendingFinal) {
         logInfo("voice", `stt revision after ${Math.round(performance.now() - this.pendingFinal.at)} ms`);
         this.lastFinalAt = null;
