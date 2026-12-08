@@ -182,8 +182,9 @@ Ending on the pause answers sooner than KugelTurn, and you set the pause. What i
   service, which counts toward your organization's request limit.
 
 `kugelaudio.stt({ turnDetection })` and `turnDetectionLevel` are settings of the service's own
-turn detection. With `endOfTurn: "pause"` they would do nothing, so the call is refused with a
-message that says which one to drop.
+turn detection. With `endOfTurn: "pause"` they would do nothing, so the agent does not start:
+`curb check` and the startup check report `AGENT_TURN_TAKING_CONFLICT` and say which one to drop.
+The same holds for a `<Skill stt>`, checked before any call opens that skill.
 
 `endOfTurn: "pause"` needs the session's turn detection to be `"vad"`, which is what Curb sets.
 In a session of your own with another turn detection

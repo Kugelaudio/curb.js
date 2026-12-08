@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { AgentAuthoringError, type AuthoringDiagnostic } from "../authoring.js";
+import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import { getMcpManager, setMcpOAuthCallbackUrl, setMcpOAuthSignInUrl } from "../mcp/manager.js";
 import { createAgentRuntime, ensureHostPrerequisites, getHostedAgent, listAgentIds } from "./bootstrap.js";
 import {
@@ -219,11 +219,19 @@ const NO_CLIENT_APP: ClientMessageBridge = { bind: () => undefined, detach: () =
  * its speech providers. */
 function callEnvIssue(
   settings: Pick<AgentSiteRuntime["settings"], "current" | "s2s">,
-  turnTaking: AgentTurnTaking | undefined,
+  agent: { definition: { turnTaking?: AgentTurnTaking }; diagnostics: readonly AuthoringDiagnostic[] },
 ): string | null {
   const s2s = settings.s2s();
   // A speech-to-speech model decides the end of a turn itself: `turnTaking` is not its setting.
-  if (!s2s) return describeMissingVoiceEnv(settings.current()) ?? turnTakingIssue(settings.current().stt, turnTaking?.endOfTurn);
+  if (!s2s) {
+    // A skill's stt is built only when the call opens that skill: its conflict is refused now.
+    const conflict = agent.diagnostics.find((diagnostic) => diagnostic.code === AUTHORING_DIAGNOSTIC_CODES.turnTakingConflict);
+    return (
+      describeMissingVoiceEnv(settings.current()) ??
+      turnTakingIssue(settings.current().stt, agent.definition.turnTaking?.endOfTurn) ??
+      (conflict ? `${conflict.message} ${conflict.fix}` : null)
+    );
+  }
   const issue = s2sCredentialDiagnostic(s2s, process.env);
   return issue && `${issue.message} ${issue.fix}`;
 }
@@ -290,7 +298,7 @@ const createVoiceHostAdapter = (options: {
     const llmIssue = llmCredentialDiagnostic(bundle.runtime.settings.current().llm);
     if (llmIssue) throw new Error(`${llmIssue.message} ${llmIssue.fix}`);
     const hosted = await getHostedAgent(agentId);
-    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings, hosted.definition.turnTaking);
+    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings, hosted);
     if (voiceEnvIssue) throw new Error(voiceEnvIssue);
     // Counted before the room exists: a reload must not cut a call that is still opening.
     const callKey = randomUUID();
@@ -474,7 +482,7 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
   let defaultCallIssue: string | null = null;
   const defaultSettings: ProviderSettings | Error = await createAgentRuntime().then(
     ({ runtime }) => {
-      defaultCallIssue = callEnvIssue(runtime.settings, defaultAgent.definition.turnTaking);
+      defaultCallIssue = callEnvIssue(runtime.settings, defaultAgent);
       return runtime.settings.current();
     },
     (error: unknown) => (error instanceof Error ? error : new Error(String(error))),

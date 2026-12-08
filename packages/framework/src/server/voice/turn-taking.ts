@@ -29,11 +29,14 @@ export function resolveTurnTaking(
  * Why this speech-to-text cannot run with the agent's `endOfTurn`, or null when it can.
  * `kugelaudio.turn()` names KugelTurn, which runs inside `kugelaudio.stt()`: another
  * speech-to-text has no KugelTurn to ask, and the Kugel one must not carry a second,
- * possibly different, turn setting of its own.
+ * possibly different, turn setting of its own. `"pause"` ends the turn in Curb, so a Kugel
+ * turn setting would do nothing.
  */
 export function turnTakingIssue(stt: SttDescriptor, endOfTurn: EndOfTurn | undefined): string | null {
-  if (!isTurnDescriptor(endOfTurn)) return null;
+  const kugelTurn = isTurnDescriptor(endOfTurn);
+  if (!kugelTurn && endOfTurn !== "pause") return null;
   if (stt.provider !== "kugelaudio") {
+    if (!kugelTurn) return null;
     return (
       `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } }) needs kugelaudio.stt(): KugelTurn runs inside ` +
       `Kugel's speech-to-text and cannot decide for ${stt.provider}.stt(). Use endOfTurn: "pause" to end turns on a ` +
@@ -46,11 +49,15 @@ export function turnTakingIssue(stt: SttDescriptor, endOfTurn: EndOfTurn | undef
       : stt.options.turnDetectionLevel !== undefined
         ? "turnDetectionLevel"
         : null;
-  if (option) {
+  if (!option) return null;
+  if (!kugelTurn) {
     return (
-      `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } }) already sets KugelTurn, so ` +
-      `kugelaudio.stt({ ${option} }) would set it a second time; drop it from kugelaudio.stt().`
+      `defineAgent({ turnTaking: { endOfTurn: "pause" } }) ends the caller's turn in Curb, so kugelaudio.stt({ ${option} }) ` +
+      'would do nothing; drop it, or use endOfTurn "auto" to let the service decide.'
     );
   }
-  return null;
+  return (
+    `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } }) already sets KugelTurn, so ` +
+    `kugelaudio.stt({ ${option} }) would set it a second time; drop it from kugelaudio.stt().`
+  );
 }

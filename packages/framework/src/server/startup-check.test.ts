@@ -156,6 +156,16 @@ describe("checkProviders", () => {
     expect(await checkProviders({ providers: { ...kugel, endOfTurn: "pause" }, env, fetch: network() })).toEqual([]);
   });
 
+  it("fails a pause beside a Kugel turn setting, which would do nothing", async () => {
+    const env = { KUGELAUDIO_API_KEY: KEY };
+    for (const stt of [kugelaudio.stt({ turnDetection: "kugelturn" }), kugelaudio.stt({ turnDetectionLevel: "conservative" })]) {
+      const problems = await checkProviders({ providers: { ...kugel, stt, endOfTurn: "pause" }, env, fetch: network() });
+      expect(problems).toEqual([expect.objectContaining({ setting: "turnTaking.endOfTurn", reason: "invalid_agent" })]);
+      expect(problems[0]!.message).toMatch(/would do nothing; drop it/);
+      expect(await checkProviders({ providers: { ...kugel, stt, endOfTurn: "auto" }, env, fetch: network() })).toEqual([]);
+    }
+  });
+
   it("fails a voice the speech service does not have", async () => {
     const problems = await checkProviders({
       providers: kugel,

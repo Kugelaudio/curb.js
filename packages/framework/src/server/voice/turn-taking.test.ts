@@ -20,8 +20,11 @@ describe("resolveTurnTaking", () => {
 
 describe("turnTakingIssue", () => {
   it("has nothing to say about a turn's end every speech-to-text can run", () => {
-    for (const stt of [kugelaudio.stt(), deepgram.stt(), kugelaudio.stt({ turnDetectionLevel: "conservative" })]) {
+    for (const stt of [kugelaudio.stt(), deepgram.stt(), azure.stt()]) {
       for (const endOfTurn of [undefined, "auto", "pause"] as const) expect(turnTakingIssue(stt, endOfTurn)).toBeNull();
+    }
+    for (const stt of [kugelaudio.stt({ turnDetectionLevel: "conservative" }), kugelaudio.stt({ turnDetection: "vad" })]) {
+      for (const endOfTurn of [undefined, "auto"] as const) expect(turnTakingIssue(stt, endOfTurn)).toBeNull();
     }
     expect(turnTakingIssue(kugelaudio.stt({ language: "de" }), kugelaudio.turn({ level: "conservative" }))).toBeNull();
   });
@@ -46,6 +49,17 @@ describe("turnTakingIssue", () => {
     );
     expect(turnTakingIssue(kugelaudio.stt({ turnDetection: "vad" }), kugelaudio.turn({ level: "conservative" }))).toContain(
       "kugelaudio.stt({ turnDetection }) would set it a second time",
+    );
+  });
+
+  it("refuses a Kugel turn setting beside a pause, which would do nothing, naming the one to drop", () => {
+    expect(turnTakingIssue(kugelaudio.stt({ turnDetection: "kugelturn" }), "pause")).toBe(
+      'defineAgent({ turnTaking: { endOfTurn: "pause" } }) ends the caller\'s turn in Curb, so kugelaudio.stt({ turnDetection }) ' +
+        'would do nothing; drop it, or use endOfTurn "auto" to let the service decide.',
+    );
+    expect(turnTakingIssue(kugelaudio.stt({ turnDetection: "vad" }), "pause")).toContain("kugelaudio.stt({ turnDetection })");
+    expect(turnTakingIssue(kugelaudio.stt({ turnDetectionLevel: "responsive" }), "pause")).toContain(
+      "kugelaudio.stt({ turnDetectionLevel }) would do nothing",
     );
   });
 });
