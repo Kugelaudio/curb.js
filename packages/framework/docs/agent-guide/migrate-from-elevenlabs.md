@@ -84,7 +84,7 @@ everything named here.
 | Custom LLM | `openaiCompatible({ baseURL, model })` |
 | Voice | The `tts` prop, see [step 3](#3-choose-a-voice) |
 | Speech recognition keywords | `boostedPhrases` on `kugelaudio.stt()` |
-| Turn eagerness | `turnDetectionLevel` on `kugelaudio.stt()`; `turnDetection: "curb"` to end a turn on a pause you set ([Turn-taking](./voice.md#turn-taking)) |
+| Turn eagerness | `turnDetectionLevel` on `kugelaudio.stt()`; `defineAgent({ turnTaking: { endOfTurn: "pause", pauseMs } })` to end a turn on a pause you set ([Turn-taking](./voice.md#turn-taking)) |
 | Pronunciation dictionaries | [Dictionaries](https://docs.kugelaudio.com/features/dictionaries), selected with `dictionaryIds` |
 | Webhook tool | `<Tool>` whose `onSubmit` calls your API ([recipe](./tools.md#call-an-https-api-with-a-secret)) |
 | MCP server | `<Mcp>` |

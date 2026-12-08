@@ -51,8 +51,9 @@ second vendor key. Set `language` to what your callers speak ("de", or "de,en" t
 among several, expecting the first): without it the service detects German or English,
 and a short German "Äh" or "Nein" can come out as English. KugelTurn, the end-of-turn
 model inside the service, decides when the caller has finished (`turnDetectionLevel:
-"conservative"` holds longer through pauses mid-thought); `turnDetection: "curb"` lets the
-length of the pause decide instead ([Turn-taking](#turn-taking)). Names and product terms the
+"conservative"` holds longer through pauses mid-thought);
+`defineAgent({ turnTaking: { endOfTurn: "pause" } })` lets the length of the pause decide
+instead ([Turn-taking](#turn-taking)). Names and product terms the
 recognizer should spell your way go in `boostedPhrases`:
 
 ```tsx
@@ -92,37 +93,61 @@ re-render with an equal value changes nothing.
 
 ## Turn-taking
 
-A caller's turn ends when two things have happened: Curb's voice detector has heard a pause of
-`VOICE_ENDPOINTING_MIN_MS`, and the speech-to-text has sent the turn's text. Which of the two
-the agent waits for depends on the speech-to-text:
+`defineAgent({ turnTaking })` sets when a caller's turn is over, with any speech-to-text:
 
-| Speech-to-text | What ends a turn |
+```tsx
+export const agent = defineAgent({
+  app: App,
+  turnTaking: { endOfTurn: "pause", pauseMs: 300 },
+});
+```
+
+| Option | Values | Default | What it does |
+|---|---|---|---|
+| `endOfTurn` | `"auto"`, `"pause"` | `"auto"` | Who decides that the caller has finished. `auto`: the speech-to-text, when it has a model for that (KugelTurn in `kugelaudio.stt()`), and the pause with any other. `pause`: always the pause |
+| `pauseMs` | milliseconds | `300` | How long the caller must be silent before the turn can end. Curb's voice detector needs 200 ms to hear a pause, so a lower value acts as 200 |
+
+A turn ends when two things have happened: Curb's voice detector has heard a pause of `pauseMs`,
+and the speech-to-text has sent the turn's text. With `endOfTurn: "auto"`, which of the two the
+agent waits for depends on the speech-to-text:
+
+| Speech-to-text | What ends a turn with `"auto"` |
 |---|---|
-| `kugelaudio.stt()` | KugelTurn, a model inside the service, sends the text once it hears that the speaker has finished. It holds through a pause mid-sentence and does not take a stray word for a turn. `VOICE_ENDPOINTING_MIN_MS` is only a lower bound; `turnDetectionLevel` sets how readily KugelTurn ends a turn |
-| `kugelaudio.stt({ turnDetection: "curb" })` | The pause alone. Curb's voice detector hears the caller stop and asks the service for the text, and the turn ends `VOICE_ENDPOINTING_MIN_MS` after the caller's last word, or when the text is there if that is later |
-| Another provider | The provider sends the text when it ends the utterance by its own rule (`azure.stt({ segmentationMs })` for Azure) |
+| `kugelaudio.stt()` | KugelTurn, a model inside the service, sends the text once it hears that the speaker has finished. It holds through a pause mid-sentence and does not take a stray word for a turn. `pauseMs` is only a lower bound; `turnDetectionLevel` sets how readily KugelTurn ends a turn |
+| Another provider | The provider sends the text after a short pause of its own (300 ms with Azure, `azure.stt({ segmentationMs })`), so the turn ends after `pauseMs` or that pause, whichever is longer |
 
-`turnDetection: "curb"` answers sooner than KugelTurn, and you set the pause. What it gives up:
+With `endOfTurn: "pause"`, the pause decides with every speech-to-text. For `kugelaudio.stt()`
+that turns KugelTurn off: Curb's voice detector hears the caller stop and asks the service for
+the text, and the turn ends `pauseMs` after the caller's last sound, or when the text is there
+if that is later. The other providers already work this way, so for them the two values behave
+the same.
+
+Ending on the pause answers sooner than KugelTurn, and you set the pause. What it gives up:
 
 - It cannot tell a finished sentence from a pause for thought. A caller who stops mid-sentence
-  for longer than the pause is answered there; raise `VOICE_ENDPOINTING_MIN_MS` for callers
-  who look things up or think aloud.
+  for longer than the pause is answered there; raise `pauseMs` for callers who look things up
+  or think aloud.
 - Any speech is a turn, so a word to someone else in the room is answered, and interrupts the
   agent.
-- Speech before and after a pause of 0.2 seconds is transcribed in two parts, each without the
-  words of the other.
-- Each turn opens a new connection to the service, which counts toward your organization's
-  request limit.
+- With `kugelaudio.stt()`, speech before and after a pause of 0.2 seconds is transcribed in two
+  parts, each without the words of the other, and each turn opens a new connection to the
+  service, which counts toward your organization's request limit.
 
-It needs the session's turn detection to be `"vad"`, which is what Curb sets. In a session of
-your own with another turn detection ([Override the LiveKit pipeline](./livekit-pipeline.md))
-the service ends the turn itself, after a second of pause.
+`kugelaudio.stt({ turnDetection })` and `turnDetectionLevel` are settings of the service's own
+turn detection. With `endOfTurn: "pause"` they would do nothing, so the call is refused with a
+message that says which one to drop.
+
+`endOfTurn: "pause"` needs the session's turn detection to be `"vad"`, which is what Curb sets.
+In a session of your own with another turn detection
+([Override the LiveKit pipeline](./livekit-pipeline.md)) `kugelaudio.stt()` ends the turn
+itself, after a second of pause. A speech-to-speech model (`<Agent s2s>`) decides for itself
+when the caller has finished.
 
 Three settings in `.env` change how Curb listens:
 
 | Variable | Default (ms) | What it does |
 |---|---|---|
-| `VOICE_ENDPOINTING_MIN_MS` | 300 | The shortest pause that can end a turn |
+| `VOICE_ENDPOINTING_MIN_MS` | 300 | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs` |
 | `VOICE_ENDPOINTING_MAX_MS` | 3000 | How long a turn stays open when a LiveKit turn-detection model, set through [`defineAgent({ pipeline })`](./livekit-pipeline.md), expects the caller to go on. Without one it is not used |
 | `VOICE_SILENCE_FOLLOWUP_MS` | 6000 | How long the agent waits in silence before it checks in |
 

@@ -156,4 +156,40 @@ describe("a project's voice pipeline", () => {
     // What LiveKit resolved and reads before each preemptive reply.
     expect(built?.sessionOptions.turnHandling.preemptiveGeneration.enabled).toBe(false);
   });
+
+  it("ends a turn after the agent's turnTaking.pauseMs, else VOICE_ENDPOINTING_MIN_MS, else 300 ms", async () => {
+    const reached = new Error("the session was built");
+    const minDelayOf = async (extra: Partial<VoiceAgentStartOptions>) => {
+      let endpointing: unknown;
+      const start = startVoiceAgent({
+        room: {},
+        roomName: "room-1",
+        bundle: {
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          session: { spanAttributes: () => ({}) },
+        },
+        client: { bind() {} },
+        providers: { stt: {}, tts: {} },
+        vad: {},
+        pipeline: {
+          session: (current: VoiceSessionOptions) => {
+            endpointing = current.turnHandling?.endpointing;
+            return current;
+          },
+          onSession: () => {
+            throw reached;
+          },
+        },
+        ...extra,
+      } as unknown as VoiceAgentStartOptions);
+      await expect(start).rejects.toBe(reached);
+      return endpointing;
+    };
+    expect(await minDelayOf({ env: {} })).toEqual({ minDelay: 300, maxDelay: 3000 });
+    expect(await minDelayOf({ env: { VOICE_ENDPOINTING_MIN_MS: "800" } })).toEqual({ minDelay: 800, maxDelay: 3000 });
+    expect(await minDelayOf({ env: { VOICE_ENDPOINTING_MIN_MS: "800" }, turnTaking: { endOfTurn: "pause", pauseMs: 450 } })).toEqual({
+      minDelay: 450,
+      maxDelay: 3000,
+    });
+  });
 });

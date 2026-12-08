@@ -344,6 +344,25 @@ describe("joinRoomAndServe on a warm runner", () => {
     );
   });
 
+  it("hands the agent's turnTaking to the providers it builds early and to the call", async () => {
+    const turnTaking = { endOfTurn: "pause", pauseMs: 450 } as const;
+    const providers = { stt: { close: vi.fn() }, tts: { close: vi.fn(async () => {}) } };
+    const buildProviders = vi.fn(async () => providers as never);
+    const startVoiceAgent = vi.fn(async () => fakeHandle);
+    const bundle = fakeBundle();
+    Object.assign(bundle.definition, { turnTaking });
+    const warm: WarmVoiceRunner = { definition: bundle.definition, settings: VOICE_SETTINGS, vad: FAKE_VAD, takeBundle: async () => bundle };
+
+    await joinRoomAndServe(
+      { url: "ws://127.0.0.1:1", token: "jwt", sessionId: "sess-turn-taking", warm },
+      { createRoom: () => fakeRoom(async () => {}) as unknown as Room, buildProviders, startVoiceAgent, scratchRoot: SCRATCH_ROOT },
+    );
+
+    // The speech-to-text is built before the call starts: it must already know who ends the turn.
+    expect(buildProviders).toHaveBeenCalledWith({ settings: VOICE_SETTINGS, endOfTurn: "pause" });
+    expect(startVoiceAgent).toHaveBeenCalledWith(expect.objectContaining({ turnTaking }));
+  });
+
   it("builds no speech provider for an <Agent s2s> and still hands over the warm VAD", async () => {
     const room = fakeRoom(async () => {});
     const buildProviders = vi.fn();

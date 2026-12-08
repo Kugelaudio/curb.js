@@ -29,6 +29,7 @@
 . AgentSiteRuntime
 . AgentToolCall
 . AgentToolGoal
+. AgentTurnTaking
 . AuthoringDiagnostic
 . AuthoringDiagnosticCode
 . AuthoringDiagnosticSeverity
@@ -183,6 +184,7 @@
 ./orchestration AgentModelUsage
 ./orchestration AgentSessionBundle
 ./orchestration AgentTurnStreamEvent
+./orchestration AgentTurnTaking
 ./orchestration AudioFrame
 ./orchestration AutoSubscribe
 ./orchestration ClientBridgeTarget

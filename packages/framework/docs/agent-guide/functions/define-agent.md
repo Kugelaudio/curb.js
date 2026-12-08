@@ -18,6 +18,7 @@ function defineAgent(definition: AgentDefinition): AgentDefinition;
 | `maxTranscriptMessages` | `number` | `60` | Messages sent to the model per step. The full transcript is kept |
 | `timeZone` | `string` | `"UTC"` | An IANA time zone. Every request carries today's date and time in it |
 | `firstTurn` | `"user"`, `"agent"`, `{ say }` | `"user"` | Who opens the call ([Who speaks first](../who-speaks-first.md)) |
+| `turnTaking` | `{ endOfTurn?, pauseMs? }` | `{ endOfTurn: "auto", pauseMs: 300 }` | When a caller's turn is over in a voice call: `endOfTurn: "pause"` ends it on a pause of `pauseMs`, with any speech-to-text ([Turn-taking](../voice.md#turn-taking)) |
 | `mcpServers` | array | | Remote MCP servers ([MCP servers](../mcp.md)) |
 | `goals` | object | | What counts as a successful call ([Goals and experiments](../goals-and-experiments.md)) |
 | `experiments` | object | | A/B experiments, by name |
@@ -26,8 +27,9 @@ function defineAgent(definition: AgentDefinition): AgentDefinition;
 | `pipeline` | object | | Changes the LiveKit pipeline of voice calls ([Override the LiveKit pipeline](../livekit-pipeline.md)) |
 | `preview` | `{ suggestedPrompts?, chatPlaceholder? }` | | Hints for the preview. Never reach the model |
 
-It refuses a time zone that does not exist, a `firstTurn` no conversation can open with, goals or
-experiments a host could not evaluate, and a hook that is not a function.
+It refuses a time zone that does not exist, a `firstTurn` no conversation can open with, a
+`turnTaking` with an unknown option or value, goals or experiments a host could not evaluate,
+and a hook that is not a function.
 
 `CallHook`, `CallEvent` and `CallRecord` are the types of those functions and of what they receive.
 
@@ -43,6 +45,7 @@ export const agent = defineAgent({ app: App, timeZone: "Europe/Berlin", firstTur
 
 | Version | Changes |
 |---|---|
+| Unreleased | `turnTaking` added |
 | v1.25.0 | With `firstTurn: "agent"`, the greeting of an inbound call cannot hang up: its `end_call` is refused |
 | v1.15.0 | `afterCall`, `afterEvaluation` and `pipeline` added |
 | v1.8.0 | `goals` and `experiments` added |

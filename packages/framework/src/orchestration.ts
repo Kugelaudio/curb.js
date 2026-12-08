@@ -9,7 +9,7 @@ export { AutoSubscribe, ServerOptions, cli, defineAgent, llm, voice } from "@liv
 export * as silero from "@livekit/agents-plugin-silero";
 export { RoomEvent } from "@livekit/rtc-node";
 export type { AudioFrame } from "@livekit/rtc-node";
-export type { AgentFirstTurn } from "./config.js";
+export type { AgentFirstTurn, AgentTurnTaking } from "./config.js";
 export type { ProviderSettings, SessionSettings } from "./session-settings.js";
 export type { AgentTurnStreamEvent } from "./llm/types.js";
 export { createVoiceAgentBundle } from "./voice-host.js";

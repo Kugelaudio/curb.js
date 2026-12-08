@@ -306,6 +306,7 @@ const createVoiceHostAdapter = (options: {
             bundle,
             firstTurn: hosted.definition.firstTurn,
             pipeline: hosted.definition.pipeline,
+            turnTaking: hosted.definition.turnTaking,
             client,
             ...(call.reporter === undefined ? {} : { reporter: call.reporter }),
             // Keep clips reachable for a while after hangup — the transcript stays

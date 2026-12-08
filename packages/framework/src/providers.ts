@@ -107,11 +107,10 @@ export type KugelaudioSttOptions = {
    * the first. Unset: the service detects German or English. Supported: de, en, fr, it, es, pt,
    * nl, pl, ro. */
   language?: string;
-  /** Who ends a caller's turn. "kugelturn" (default): KugelTurn, the model inside the service,
-   * hears when the speaker finished. "vad": the service, after one second of pause. "curb":
-   * Curb's own voice detector, after the pause set by `VOICE_ENDPOINTING_MIN_MS`; it answers
-   * sooner, also after a pause mid-sentence, and opens one connection to the service per turn. */
-  turnDetection?: "kugelturn" | "vad" | "curb";
+  /** How the service ends a caller's turn: "kugelturn" (default, KugelTurn hears when the
+   * speaker finished) or "vad" (after one second of pause). To end turns on a pause you set,
+   * with this or any other speech-to-text, use `defineAgent({ turnTaking })` instead. */
+  turnDetection?: "kugelturn" | "vad";
   /** How readily KugelTurn ends a turn: "responsive" (default) or "conservative" (holds
    * longer through a pause mid-thought). Only with turnDetection "kugelturn". */
   turnDetectionLevel?: "responsive" | "conservative";

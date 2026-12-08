@@ -208,6 +208,10 @@ export async function buildVoiceStt(options: {
   /** THIS CALL'S reporter, so the caller half of the transcript is attributed to the
    * conversation it belongs to rather than to whatever call the process started with. */
   reporter?: CallReporter;
+  /** The agent's `turnTaking.endOfTurn`. "pause": the session's voice detector ends the turn,
+   * so a speech-to-text that would decide it itself (Kugel's KugelTurn) hands that over. The
+   * others already finalise on a short pause of their own. Default "auto". */
+  endOfTurn?: "auto" | "pause";
 }): Promise<stt.STT> {
   const env = options.env ?? process.env;
   const load = options.loadModule ?? ((specifier) => importVoicePlugin(specifier, env));
@@ -226,6 +230,7 @@ export async function buildVoiceStt(options: {
           language,
           turnDetection: descriptor.options.turnDetection,
           turnDetectionLevel: descriptor.options.turnDetectionLevel,
+          sessionEndsTurn: options.endOfTurn === "pause" ? true : undefined,
           boostedPhrases: descriptor.options.boostedPhrases,
           dictionaryIds: descriptor.options.dictionaryIds,
           projectId: descriptor.options.projectId,
@@ -366,6 +371,8 @@ export async function buildVoiceProviders(options: {
   env?: NodeJS.ProcessEnv;
   reporter?: CallReporter;
   loadModule?: LoadModule;
+  /** The agent's `turnTaking.endOfTurn`, for the speech-to-text (see {@link buildVoiceStt}). */
+  endOfTurn?: "auto" | "pause";
 }): Promise<VoiceProviders> {
   const env = options.env ?? process.env;
   const missing = describeMissingVoiceEnv(options.settings, env);
@@ -376,6 +383,7 @@ export async function buildVoiceProviders(options: {
     env,
     ...(options.loadModule ? { loadModule: options.loadModule } : {}),
     ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
+    ...(options.endOfTurn === undefined ? {} : { endOfTurn: options.endOfTurn }),
   });
   try {
     const tts = await buildVoiceTts({

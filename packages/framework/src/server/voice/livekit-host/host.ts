@@ -55,6 +55,7 @@ import {
   buildVoiceTts,
   type VoiceProviders,
 } from "../providers.js";
+import { resolveTurnTaking } from "../turn-taking.js";
 import { logError, logInfo } from "../../log.js";
 import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
@@ -227,6 +228,7 @@ async function startVoiceCall(options: VoiceAgentStartOptions): Promise<VoiceSes
       settings: options.bundle.runtime.settings.current(),
       env: options.env,
       reporter: options.reporter,
+      endOfTurn: options.turnTaking?.endOfTurn,
     }));
   try {
     return await startCascadedCall(options, initialProviders);
@@ -250,6 +252,7 @@ async function startCascadedCall(
   initialProviders: VoiceProviders,
 ): Promise<VoiceSessionHandle> {
   const env = options.env ?? process.env;
+  const turnTaking = resolveTurnTaking(options.turnTaking, env);
   // Mutable: the connection swaps in a rebuilt bundle on rewind; every
   // handler reads it at call time.
   let bundle = options.bundle;
@@ -433,8 +436,11 @@ async function startCascadedCall(
           // Interruption strategy: plain
           // VAD, not the adaptive ML detector.
           interruption: { mode: "vad" },
+          // The pause a turn ends after, counted from the caller's last sound. LiveKit also
+          // waits for the speech-to-text's final: with `endOfTurn: "pause"` every one of them
+          // sends it on a short pause or on the session's flush (`buildVoiceStt`).
           endpointing: {
-            minDelay: Number(env.VOICE_ENDPOINTING_MIN_MS ?? 300),
+            minDelay: turnTaking.pauseMs,
             maxDelay: Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000),
           },
           preemptiveGeneration: noPreemptiveGeneration(),
@@ -457,7 +463,8 @@ async function startCascadedCall(
     initialAgent: agent,
     createAgent,
     build: {
-      stt: (descriptor) => buildVoiceStt({ descriptor, env, reporter: options.reporter }),
+      stt: (descriptor) =>
+        buildVoiceStt({ descriptor, env, reporter: options.reporter, endOfTurn: turnTaking.endOfTurn }),
       tts: (descriptor) => buildVoiceTts({ descriptor, env }),
     },
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),

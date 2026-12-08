@@ -61,6 +61,42 @@ describe("defineAgent({ firstTurn })", () => {
   });
 });
 
+describe("defineAgent({ turnTaking })", () => {
+  /** The authoring error `defineAgent` throws for a `turnTaking`, or null when it accepts it. */
+  function turnTakingError(turnTaking: unknown) {
+    try {
+      defineAgent({ app: App, turnTaking } as AgentDefinition);
+      return null;
+    } catch (error) {
+      expect(error).toBeInstanceOf(AgentAuthoringError);
+      return (error as AgentAuthoringError).diagnostic;
+    }
+  }
+
+  it("takes who ends the caller's turn and the pause it ends after, each on its own", () => {
+    for (const turnTaking of [undefined, {}, { endOfTurn: "auto" }, { endOfTurn: "pause" }, { pauseMs: 0 }, { endOfTurn: "pause", pauseMs: 450 }]) {
+      expect(turnTakingError(turnTaking)).toBeNull();
+    }
+  });
+
+  it("refuses a value no call could run with, naming it and the options there are", () => {
+    const cases: Array<[unknown, string]> = [
+      ["pause", "is not an object of turn-taking options"],
+      [{ endOfTurn: "vad" }, 'endOfTurn: "vad" } }) is neither "auto" nor "pause"'],
+      [{ pauseMs: -1 }, "pauseMs: -1 } }) is not a number of milliseconds"],
+      [{ pauseMs: "300" }, "is not a number of milliseconds"],
+      [{ pauseMs: Number.NaN }, "is not a number of milliseconds"],
+      [{ minDelay: 300 }, "turnTaking: { minDelay } }) is not a turnTaking option: it takes endOfTurn and pauseMs"],
+    ];
+    for (const [turnTaking, message] of cases) {
+      const diagnostic = turnTakingError(turnTaking);
+      expect(diagnostic?.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
+      expect(diagnostic?.message).toContain(message);
+      expect(diagnostic?.fix).toContain('endOfTurn: "auto" | "pause"');
+    }
+  });
+});
+
 describe("defineAgent({ goals, experiments })", () => {
   it("takes goals and experiments a platform can evaluate and assign, and returns them as written", () => {
     const goals = {

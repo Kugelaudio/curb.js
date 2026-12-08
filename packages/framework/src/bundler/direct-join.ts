@@ -398,6 +398,7 @@ export async function joinRoomAndServe(
     ? (seams.buildProviders ?? buildVoiceProviders)({
         settings: warm.settings,
         reporter: config.reporter,
+        endOfTurn: warm.definition.turnTaking?.endOfTurn,
       })
     : null;
   // KEEP-JUSTIFIED: not a swallow. `providers` is awaited below or released on every
@@ -517,6 +518,7 @@ export async function joinRoomAndServe(
       bundle,
       firstTurn: bundle.definition.firstTurn,
       pipeline: bundle.definition.pipeline,
+      turnTaking: bundle.definition.turnTaking,
       reporter: config.reporter,
       client,
       // onClosed fires once, however the call ended: the room emptied, a hang-up, or

@@ -172,16 +172,21 @@ describe("kugel stt plugin", () => {
     );
   });
 
-  it('runs the service in its "vad" mode for turnDetection "curb", and lets LiveKit flush the stream', () => {
-    // The service drops stretches without speech in "vad" mode and still ends a turn after a
-    // second of pause, should the session never flush.
-    expect(kugelSttConfigFrame({ apiBase: "x", apiKey: "k", turnDetection: "curb" }).turn_detection).toBe("vad");
-    expect(new KugelSTT({ apiBase: "x", apiKey: "k", turnDetection: "curb" }).capabilities.manualFlush).toBe(true);
+  it("runs the service without its turn model when the session ends the turn, and lets LiveKit flush the stream", () => {
+    // `defineAgent({ turnTaking: { endOfTurn: "pause" } })`. The service drops stretches without
+    // speech in "vad" mode and still ends a turn after a second of pause, should the session
+    // never flush.
+    expect(kugelSttConfigFrame({ apiBase: "x", apiKey: "k", sessionEndsTurn: true }).turn_detection).toBe("vad");
+    expect(new KugelSTT({ apiBase: "x", apiKey: "k", sessionEndsTurn: true }).capabilities.manualFlush).toBe(true);
     for (const turnDetection of [undefined, "kugelturn", "vad"] as const) {
       expect(new KugelSTT({ apiBase: "x", apiKey: "k", ...(turnDetection ? { turnDetection } : {}) }).capabilities.manualFlush).toBe(false);
     }
-    expect(() => new KugelSTT({ apiBase: "x", apiKey: "k", turnDetection: "curb", turnDetectionLevel: "responsive" })).toThrow(
-      /turnDetectionLevel/,
+    // The service's own turn options would do nothing then: say so instead of dropping them.
+    expect(() => new KugelSTT({ apiBase: "x", apiKey: "k", sessionEndsTurn: true, turnDetectionLevel: "responsive" })).toThrow(
+      /endOfTurn: "pause".*turnDetectionLevel/,
+    );
+    expect(() => new KugelSTT({ apiBase: "x", apiKey: "k", sessionEndsTurn: true, turnDetection: "kugelturn" })).toThrow(
+      /endOfTurn: "pause".*turnDetection/,
     );
     // A value the plugin does not know would otherwise be left out of the frame without a word.
     expect(() => new KugelSTT({ apiBase: "x", apiKey: "k", turnDetection: "manual" as "vad" })).toThrow(/turnDetection/);
@@ -425,7 +430,7 @@ describe("kugel stt plugin", () => {
     await call.close();
   });
 
-  describe('turnDetection "curb"', () => {
+  describe("when the session ends the turn", () => {
     const finals = (events: stt.SpeechEvent[]) =>
       events.filter((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT).map((e) => e.alternatives?.[0]?.text);
     /** The service's answer to end_of_speech: the turn's fast final, its revision, a normal close. */
@@ -437,7 +442,7 @@ describe("kugel stt plugin", () => {
 
     it("ends the turn with end_of_speech on a flush and moves the audio to a new socket", async () => {
       server.onEndOfSpeech = deliver("ich habe eine Frage", "Ich habe eine Frage.");
-      const call = open({ turnDetection: "curb" });
+      const call = open({ sessionEndsTurn: true });
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       call.stream.flush();
       await server.until(() => finals(call.events).length === 1);
@@ -460,7 +465,7 @@ describe("kugel stt plugin", () => {
 
     it("lets the fast final stand when the service closes the socket before a revision", async () => {
       server.onEndOfSpeech = deliver("Ja genau", null);
-      const call = open({ turnDetection: "curb", revisionWaitMs: 60_000 });
+      const call = open({ sessionEndsTurn: true, revisionWaitMs: 60_000 });
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       call.stream.flush();
       await server.until(() => finals(call.events).length === 1);
@@ -473,7 +478,7 @@ describe("kugel stt plugin", () => {
     it("keeps a turn the service ended itself after its own pause", async () => {
       // The session did not flush (its detector missed the speech): the service's own second
       // of pause ends the turn, and the socket stays open.
-      const call = open({ turnDetection: "curb" });
+      const call = open({ sessionEndsTurn: true });
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       await server.send(final("hallo", "silence_timeout"));
       await server.send(revision("Hallo."));
@@ -485,7 +490,7 @@ describe("kugel stt plugin", () => {
     });
 
     it("sends nothing on a flush before any audio", async () => {
-      const plugin = new KugelSTT({ ...config, turnDetection: "curb" });
+      const plugin = new KugelSTT({ ...config, sessionEndsTurn: true });
       const stream = plugin.stream({ connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 } });
       const done = (async () => {
         for await (const _event of stream) {
@@ -506,7 +511,7 @@ describe("kugel stt plugin", () => {
 
     it("still takes the ended turn when the next socket is refused, then fails the attempt", async () => {
       server.onEndOfSpeech = (socket) => setTimeout(() => deliver("meine Nummer", "Meine Nummer ist 0171.")(socket), 50);
-      const call = open({ turnDetection: "curb" });
+      const call = open({ sessionEndsTurn: true });
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       server.refuseWith = 429;
       call.stream.flush();
@@ -518,7 +523,7 @@ describe("kugel stt plugin", () => {
 
     it("retries when the service fails the turn it was asked to end", async () => {
       server.onEndOfSpeech = (socket) => socket.close(1011);
-      const call = open({ turnDetection: "curb" }, 1);
+      const call = open({ sessionEndsTurn: true }, 1);
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       call.stream.flush();
       // The socket opened for the next turn, then the retry's.
@@ -537,7 +542,7 @@ describe("kugel stt plugin", () => {
           socket.close(1000);
         }, 300);
       };
-      const call = open({ turnDetection: "curb", revisionWaitMs: 60_000 }, 1);
+      const call = open({ sessionEndsTurn: true, revisionWaitMs: 60_000 }, 1);
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       call.stream.flush();
       await server.until(() => server.connections === 2 && (server.receivedBy[1]?.length ?? 0) >= 1);
@@ -557,7 +562,7 @@ describe("kugel stt plugin", () => {
         first = false;
         setTimeout(() => deliver("auf Wiederhören", "Auf Wiederhören.")(socket), 150);
       };
-      const call = open({ turnDetection: "curb" });
+      const call = open({ sessionEndsTurn: true });
       await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
       call.stream.flush();
       await server.until(() => server.connections === 2);

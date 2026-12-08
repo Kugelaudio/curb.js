@@ -196,9 +196,33 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
     const plain = await buildVoiceStt({ descriptor: kugelaudio.stt(), env: { ...ALL_KEYS, KUGELAUDIO_API_BASE: undefined } });
     expect((plain as KugelSTT).config).toEqual({ apiBase: "https://api.kugelaudio.com", apiKey: "kugel-key" });
     expect(plain.capabilities.manualFlush).toBeFalsy();
-    const curbEnded = await buildVoiceStt({ descriptor: kugelaudio.stt({ turnDetection: "curb" }), env: ALL_KEYS });
-    expect((curbEnded as KugelSTT).config.turnDetection).toBe("curb");
-    expect(curbEnded.capabilities.manualFlush).toBe(true);
+  });
+
+  it('has Kugel Ear end no turn itself when the agent ends turns on the pause (endOfTurn "pause")', async () => {
+    const paused = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: "pause" });
+    expect((paused as KugelSTT).config.sessionEndsTurn).toBe(true);
+    // LiveKit sends the flush that ends the turn only to a speech-to-text that asks for it.
+    expect(paused.capabilities.manualFlush).toBe(true);
+    const auto = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: "auto" });
+    expect((auto as KugelSTT).config.sessionEndsTurn).toBeUndefined();
+    expect(auto.capabilities.manualFlush).toBeFalsy();
+    // The service's own turn options would do nothing: the call fails with the way out.
+    for (const options of [{ turnDetectionLevel: "responsive" }, { turnDetection: "kugelturn" }] as const) {
+      await expect(buildVoiceStt({ descriptor: kugelaudio.stt(options), env: ALL_KEYS, endOfTurn: "pause" })).rejects.toThrow(
+        /endOfTurn: "pause"/,
+      );
+    }
+  });
+
+  it("passes the agent's endOfTurn to the speech-to-text it builds", async () => {
+    const { loadModule } = recordingPlugin();
+    const built = await buildVoiceProviders({
+      settings: { stt: kugelaudio.stt(), tts: kugelaudio.tts({ voice: 1 }) },
+      env: ALL_KEYS,
+      endOfTurn: "pause",
+      loadModule,
+    });
+    expect((built.stt as KugelSTT).config.sessionEndsTurn).toBe(true);
   });
 
   it("refuses a Kugel Ear language it does not transcribe, before any call", async () => {

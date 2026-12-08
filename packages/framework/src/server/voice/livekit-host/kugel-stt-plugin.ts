@@ -18,7 +18,8 @@
  * empty turn invents words ("Okay.", "Yeah."), so a turn whose fast final is empty is dropped
  * together with its revision.
  *
- * With `turnDetection: "curb"` the session's own voice detector ends the turn instead. The
+ * With `sessionEndsTurn` (the agent's `turnTaking: { endOfTurn: "pause" }`) the session's own
+ * voice detector ends the turn instead. The
  * plugin declares LiveKit's `manualFlush` capability, LiveKit flushes the stream when its
  * detector hears the caller stop, and the plugin answers that flush with `end_of_speech`. The
  * service then sends the turn's final and revision and closes the socket: `end_of_speech` is
@@ -77,8 +78,7 @@ const DRAIN_TIMEOUT_MS = 5000;
 export const REVISION_WAIT_MS = 2000;
 /** Liveness: a ping this often, and a socket that has not answered the previous one is dead. */
 export const PING_INTERVAL_MS = 10_000;
-/** `turnDetection` values the service decides itself; "curb" is decided by the session. */
-const SERVICE_TURN_DETECTION = { kugelturn: "kugelturn", vad: "vad", curb: "vad" } as const;
+const SERVICE_TURN_DETECTION = new Set(["kugelturn", "vad"]);
 const TURN_END_REASONS = new Set([
   "client_end_of_speech",
   "model_end_of_turn",
@@ -92,10 +92,13 @@ export type KugelSttPluginConfig = {
   apiKey: string;
   /** Language code(s); several detect among them, expecting the first. Unset: German or English. */
   language?: string[];
-  /** Who ends a caller's turn: the service's KugelTurn model (default), the service after a
-   * second of pause ("vad"), or the session's own voice detector ("curb", see the header). */
-  turnDetection?: "kugelturn" | "vad" | "curb";
+  /** How the service ends a caller's turn: its KugelTurn model (default), or after a second
+   * of pause ("vad"). */
+  turnDetection?: "kugelturn" | "vad";
   turnDetectionLevel?: "responsive" | "conservative";
+  /** The session's own voice detector ends the turn, not the service (see the header): the
+   * agent's `turnTaking: { endOfTurn: "pause" }`. Excludes `turnDetection` and its level. */
+  sessionEndsTurn?: boolean;
   boostedPhrases?: string[];
   dictionaryIds?: number[];
   projectId?: number;
@@ -120,9 +123,16 @@ export function kugelSttUrl(apiBase: string): string {
 /** The `config` frame: only what is set, so the service keeps its defaults for the rest. */
 export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string, unknown> {
   const turnDetection = config.turnDetection;
-  if (turnDetection !== undefined && !Object.hasOwn(SERVICE_TURN_DETECTION, turnDetection)) {
+  if (turnDetection !== undefined && !SERVICE_TURN_DETECTION.has(turnDetection)) {
     throw new KugelSttError(
-      `kugelaudio.stt({ turnDetection }) is "kugelturn", "vad" or "curb"; got ${JSON.stringify(turnDetection)}.`,
+      `kugelaudio.stt({ turnDetection }) is "kugelturn" or "vad"; got ${JSON.stringify(turnDetection)}.`,
+    );
+  }
+  if (config.sessionEndsTurn && (turnDetection !== undefined || config.turnDetectionLevel !== undefined)) {
+    const option = turnDetection !== undefined ? "turnDetection" : "turnDetectionLevel";
+    throw new KugelSttError(
+      `defineAgent({ turnTaking: { endOfTurn: "pause" } }) ends the caller's turn in Curb, so kugelaudio.stt({ ${option} }) ` +
+        'would do nothing; drop it, or use endOfTurn "auto" to let the service decide.',
     );
   }
   if (config.turnDetectionLevel !== undefined && turnDetection !== undefined && turnDetection !== "kugelturn") {
@@ -146,7 +156,9 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
     word_alternatives: false,
   };
   if (config.language?.length) frame.language = config.language.length === 1 ? config.language[0] : config.language;
-  if (turnDetection !== undefined) frame.turn_detection = SERVICE_TURN_DETECTION[turnDetection];
+  // With sessionEndsTurn the service runs in its "vad" mode (see the header).
+  if (config.sessionEndsTurn) frame.turn_detection = "vad";
+  else if (turnDetection !== undefined) frame.turn_detection = turnDetection;
   if (config.turnDetectionLevel !== undefined) frame.turn_detection_level = config.turnDetectionLevel;
   if (config.boostedPhrases?.length) frame.boosted_phrases = config.boostedPhrases;
   if (config.dictionaryIds !== undefined) frame.dictionary_ids = config.dictionaryIds;
@@ -161,7 +173,7 @@ export class KugelSTT extends stt.STT {
   constructor(config: KugelSttPluginConfig) {
     // manualFlush: LiveKit flushes the stream when its voice detector hears the caller stop,
     // and waits for the final that flush produces before it ends the turn.
-    super({ streaming: true, interimResults: true, manualFlush: config.turnDetection === "curb" });
+    super({ streaming: true, interimResults: true, manualFlush: config.sessionEndsTurn === true });
     // Fail at construction, not on the first spoken turn of a live call.
     kugelSttConfigFrame(config);
     this.config = config;
@@ -190,7 +202,7 @@ type ServerFrame = {
 };
 
 
-/** One socket and the turn state that belongs to it. With `turnDetection: "curb"` each turn
+/** One socket and the turn state that belongs to it. With `sessionEndsTurn` each turn
  * has its own, and the one before stays open until the service has sent its turn. */
 type Link = {
   ws: WebSocket;
@@ -452,7 +464,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
   }
 
   /**
-   * `turnDetection: "curb"`: the session's voice detector heard the caller stop. Ends the turn
+   * `sessionEndsTurn`: the session's voice detector heard the caller stop. Ends the turn
    * on the open socket and moves the audio to a new one, since the service closes a socket
    * after `end_of_speech`. Audio that arrives while the new socket opens waits in the input.
    */
@@ -477,7 +489,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     // LiveKit may run this again after a retryable failure: start each attempt clean.
     this.failure = null;
     this.draining = false;
-    const endsTurns = this.config.turnDetection === "curb";
+    const endsTurns = this.config.sessionEndsTurn === true;
     let pending = Buffer.alloc(0);
     try {
       this.link = await this.connect();
