@@ -133,6 +133,12 @@ describe("a project's voice pipeline", () => {
   it("starts no reply on a turn that is not over", async () => {
     const reached = new Error("the session was built");
     let built: voice.AgentSession | undefined;
+    const pipeline: VoicePipeline = {
+      onSession: ({ session }) => {
+        built = session;
+        throw reached;
+      },
+    };
     const start = startVoiceAgent({
       room: {},
       roomName: "room-1",
@@ -143,12 +149,7 @@ describe("a project's voice pipeline", () => {
       client: { bind() {} },
       providers: { stt: {}, tts: {} },
       vad: {},
-      pipeline: {
-        onSession: ({ session }) => {
-          built = session;
-          throw reached;
-        },
-      },
+      pipeline,
     } as unknown as VoiceAgentStartOptions);
 
     await expect(start).rejects.toBe(reached);
