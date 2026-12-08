@@ -8,17 +8,17 @@
 //
 // What a pull request asks for: the suites its changes can affect, except that a change inside the
 // framework (not its public surface) does not ask for the suites built on it (examples, compat, smoke,
-// browser, package), and macOS does not run. Main runs all of them, macOS included, and the release
-// runs every test again (publish.yml).
+// browser, package). Main runs all Linux suites on Node 22.12; Node 24 Linux and macOS run in
+// compat-nightly.yml on a nightly schedule and on workflow_dispatch.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
 // succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, and main reuses what the pull request proved for the same inputs. Anyone who can push a
-// branch here could write a proof by editing the workflow: the same trust as merging.
-//
-// publish.yml's verify job is not part of this: it runs every suite again before a release.
+// proved, main reuses what the pull request proved for the same inputs, and publish.yml's verify
+// job reuses the full-suite proofs from main before packing and dry-running the release tarballs.
+// Anyone who can push a branch here could write a proof by editing the workflow: the same trust as
+// merging.
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -162,21 +162,14 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
   return { shared: files.filter((file) => !isolated.has(file)), isolated: files.filter((file) => isolated.has(file)) };
 }
 
-/** The checks one kind of run asks for. A Linux job runs one group of them on one Node version
- * (test.yml's matrix): a pull request runs the engines floor, main also 24. macOS runs on main only. */
+/** The checks one kind of run asks for. test.yml runs every Linux suite in one job on the engines
+ * floor (Node 22.12); Node 24 Linux and macOS run in compat-nightly.yml. */
 export function checksFor({ event }) {
-  const pullRequest = event === "pull_request";
-  const nodes = pullRequest ? ["22.12"] : ["22.12", "24"];
-  const linux = nodes.flatMap((node) =>
-    ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", ...(node === "22.12" ? ["browser", "package"] : [])].map(
-      (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node }),
-    ),
+  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"].map(
+    (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node: "22.12" }),
   );
-  const macos = pullRequest
-    ? []
-    : ["framework", "scaffolders"].map((suite) => ({ suite, job: "macos", runsOn: "macos-latest", node: "22.12" }));
   const website = [{ suite: "website", job: "website", runsOn: "ubuntu-24.04", node: "24" }];
-  return [...linux, ...macos, ...website];
+  return [...linux, ...website];
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the

@@ -135,6 +135,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      # Reads pass-<key> proofs uploaded by test.yml for this exact commit.
+      actions: read
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -148,16 +150,108 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund
-      - run: npm run build
-      - run: npm test
-      - run: npm run check:examples
-      - run: npm run check:compat
+          node-version: '22.12'
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_NODE: '22.12'
+          CI_SUITES: framework scaffolders scripts examples compat smoke browser types
+        run: node scripts/ci-key.mjs
+      - id: modules
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - id: install
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - run: npm run check:independence
-      - run: npm run smoke:self-host
-      - run: npm run check:browser
+      - id: framework
+        if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
+        run: npm test --workspace packages/framework
+      - if: ${{ steps.framework.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_framework }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: scaffolders
+        if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
+        run: npm test --workspace packages/create-curb.js
+      - if: ${{ steps.scaffolders.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_scaffolders }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: scripts
+        if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
+        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+      - if: ${{ steps.scripts.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_scripts }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: examples
+        if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
+        run: npm run check:examples
+      - if: ${{ steps.examples.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_examples }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: compat
+        if: ${{ contains(steps.decide.outputs.checks, ' compat ') }}
+        run: npm run check:compat
+      - if: ${{ steps.compat.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_compat }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: smoke
+        if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
+        run: npm run smoke:self-host
+      - if: ${{ steps.smoke.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_smoke }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: browser
+        if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
+        run: npm run check:browser
+      - if: ${{ steps.browser.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_browser }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - id: types
+        if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
+        run: npm run build
+      - if: ${{ steps.types.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_types }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
       - name: Write the release notes
         run: |
           mkdir out

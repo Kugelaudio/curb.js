@@ -121,14 +121,15 @@ test("a check runs when affected and unproven, and is reused when proven", async
   assert.equal(by("linux", "scaffolders").run, false, "not affected");
 });
 
-test("macOS runs on main only, and always there", async () => {
+test("Node 24 Linux and macOS run in compat-nightly.yml rather than test.yml", async () => {
   const all = async () => "https://github.com/o/r/actions/runs/1";
-  assert.equal(checks.filter((c) => c.job === "macos").length, 0, "no macOS on a pull request");
+  assert.equal(checks.filter((c) => c.job === "macos").length, 0, "no macOS in test.yml on pull requests");
   const onPush = await decide({ checks: checksFor({ event: "push" }), affected: ["framework", "scaffolders"], entries: entries(), env: image, proven: all });
-  const macos = onPush.filter((c) => c.job === "macos");
-  assert.deepEqual(macos.map((c) => c.suite), ["framework", "scaffolders"]);
-  assert.ok(macos.every((c) => c.run));
+  assert.equal(onPush.filter((c) => c.job === "macos").length, 0, "no macOS in test.yml on pushes");
   assert.ok(onPush.filter((c) => c.job === "linux" && c.suite === "framework").every((c) => !c.run));
+  const nightly = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
+  assert.match(nightly, /node-version: '24'/);
+  assert.match(nightly, /runs-on: macos-latest/);
 });
 
 test("a framework-internal change asks a pull request for the framework's own suites only", () => {
@@ -171,7 +172,7 @@ test("every check has exactly one step and one proof in its job", () => {
   const jobs = Object.fromEntries(
     testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
   );
-  const jobOf = { linux: "test", macos: "test-macos", website: "website" };
+  const jobOf = { linux: "test", website: "website" };
   for (const name of Object.values(jobOf)) {
     // ready is a plain step (default success()), after the install and before every check.
     assert.match(jobs[name], /- id: ready\n {8}run: /, `${name} has its ready step`);
@@ -179,8 +180,7 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      // The macOS job reads its matrix, the others their own decision (steps.decide.outputs).
-      const from = job === "macos" ? "matrix" : "steps\\.decide\\.outputs";
+      const from = "steps\\.decide\\.outputs";
       assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
       assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
@@ -195,21 +195,20 @@ test("matrices group a job's checks per Node version, with each check's key", as
   const decided = await decide({ checks: checksFor({ event: "push" }), affected: ["framework", "website"], entries: entries(), env: image, proven: async () => null });
   const out = matrices(decided);
   const linux = JSON.parse(out.linux).include;
-  assert.deepEqual(linux.map((e) => e.node), ["22.12", "24"]);
+  assert.deepEqual(linux.map((e) => e.node), ["22.12"]);
   assert.equal(linux[0].checks, " framework types ");
   assert.match(linux[0].key_framework, /^framework-[0-9a-f]{40}$/);
   assert.equal(out["linux-runs"], "true");
-  assert.equal(JSON.parse(out.macos).include[0].checks, " framework ");
   const none = matrices(await decide({ checks, affected: ["website"], entries: entries(), env: image, proven: async () => null }));
   assert.equal(none["linux-runs"], "false");
   assert.deepEqual(JSON.parse(none.linux), { include: [] });
   assert.equal(none["website-runs"], "true");
 });
 
-test("a pull request runs the engines floor; main runs 24 too", () => {
+test("test.yml runs Linux on the engines floor (Node 22.12) in a single job without sharding", () => {
   const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
   assert.deepEqual(nodes("pull_request"), ["22.12"]);
-  assert.deepEqual(nodes("push"), ["22.12", "24"]);
+  assert.deepEqual(nodes("push"), ["22.12"]);
 });
 
 /** A fake artifacts API answering with these artifacts. */
@@ -258,23 +257,17 @@ test("a pull request runs the unit tests its change reaches, and the CLI smoke t
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
 });
 
-test("the workflow's Linux legs are the Node versions the decision asks for", () => {
+test("test.yml runs a single Node 22.12 Linux job without matrix sharding", () => {
   const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
-  const line = /node: \$\{\{ github\.event_name == 'pull_request' && fromJSON\('(\[.*?\])'\) \|\| fromJSON\('(\[.*?\])'\) \}\}/.exec(testYml);
-  assert.ok(line, "the Linux matrix names its Node versions");
-  const nodes = (event) => [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.node))];
-  assert.deepEqual(JSON.parse(line[1]), nodes("pull_request"));
-  assert.deepEqual(JSON.parse(line[2]), nodes("push"));
+  assert.match(testYml, /CI_NODE: '22\.12'/);
+  assert.doesNotMatch(testYml, /^\s*suites:/m, "no matrix suite sharding");
 });
 
-test("each Linux suite is in exactly one of the workflow's groups", () => {
-  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
-  const groups = /^ {8}suites: \[(.*)\]$/m.exec(testYml)[1].split(", ");
-  assert.match(testYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
-  for (const event of ["pull_request", "push"]) {
-    const linux = [...new Set(checksFor({ event }).filter((c) => c.job === "linux").map((c) => c.suite))];
-    assert.deepEqual(groups.flatMap((group) => group.split(" ")).sort(), linux.sort(), event);
-  }
+test("publish.yml verify reuses test.yml proofs via ci-key.mjs", () => {
+  const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
+  assert.match(publishYml, /actions: read/);
+  assert.match(publishYml, /run: node scripts\/ci-key\.mjs/);
+  assert.match(publishYml, /contains\(steps\.decide\.outputs\.checks, ' framework '\)/);
 });
 
 test("files that change shared state run isolated; the rest share modules; a path inside another goes with it", () => {

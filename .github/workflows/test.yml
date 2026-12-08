@@ -1,18 +1,17 @@
 name: test
 
-# Linux runs every suite, in a few jobs side by side per Node version. macOS runs the
-# framework and scaffolder unit tests on the engines floor, on main only. Windows is supported
-# through WSL, which is Linux, so it has no job of its own.
+# Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
+# once instead of booting parallel shard runners. Node 24 Linux and macOS run in compat-nightly.yml
+# on a nightly schedule and on workflow_dispatch. Windows is supported through WSL, which is Linux.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that a change inside the framework, not its public surface,
 # does not ask for the suites built on it (examples, compat, smoke, browser, package); main asks for
 # all of them. Of those, a check runs only when no green result exists for the hash of its inputs. A
-# check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, and the
-# Linux job's decide step summary links it. check:independence always runs, on everything.
+# check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, main
+# reuses pull request proofs, and publish.yml's verify job reuses main's full-suite proofs.
 # gate is the required check: it always reports, so a pull request whose checks are all reused or not
 # needed can merge.
-# publish.yml's verify job runs every suite before a release, reusing nothing.
 #
 # Every job runs on a GitHub-hosted runner, a fresh machine per job. A fork's pull request runs the
 # same jobs. It must run them, not skip them: gate passes a skipped job.
@@ -42,27 +41,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Linux checks, in groups of about the same length that run side by side.
+  # All Linux checks in one Node 22.12 job: one checkout, one node_modules restore, affected checks only.
   test:
-    name: test (Linux, Node ${{ matrix.node }}, ${{ matrix.suites }})
+    name: test (Linux, Node 22.12)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
       contents: read
       # Reads the proofs, the artifacts of earlier runs.
       actions: read
-    # What the macOS job runs; every leg writes the same lists.
     outputs:
-      macos: ${{ steps.decide.outputs.macos }}
-      macos-runs: ${{ steps.decide.outputs.macos-runs }}
-    strategy:
-      fail-fast: false
-      # A pull request runs the engines floor, which '22' would skip by resolving to the newest
-      # 22.x. main runs both majors the README promises.
-      matrix:
-        node: ${{ github.event_name == 'pull_request' && fromJSON('["22.12"]') || fromJSON('["22.12", "24"]') }}
-        # Each Linux suite is in exactly one group. types comes last in its job (see its step).
-        suites: [framework, examples, package browser, scripts scaffolders smoke, compat types]
+      website-runs: ${{ steps.decide.outputs.website-runs }}
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -74,17 +63,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
-      # Which checks this leg runs (scripts/ci-key.mjs), in this job rather than one of its own.
+          node-version: '22.12'
+      # Which checks this run needs (scripts/ci-key.mjs), in this job rather than one of its own.
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-          CI_NODE: ${{ matrix.node }}
-          CI_SUITES: ${{ matrix.suites }}
+          CI_NODE: '22.12'
         run: node scripts/ci-key.mjs
-      - if: ${{ matrix.node == '22.12' && matrix.suites == 'framework' }}
-        run: npm run check:independence
+      - run: npm run check:independence
       # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
       # the OS and the install's environment are the same as in main's last install; npm ci runs only
       # when they are not, so a manifest the lockfile disagrees with still fails it. The install
@@ -98,7 +85,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
@@ -111,7 +98,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
       # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
@@ -235,9 +222,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-tsc
-          key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
-            curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
+            curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
       - id: types
         name: npm run build
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
@@ -254,62 +241,14 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-tsc
-          key: curb-tsc-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
 
-  # macOS runs on main only (the release runs it too): the framework and scaffolder unit tests.
-  test-macos:
-    name: test (macOS, Node 22.12)
-    needs: test
-    if: ${{ !cancelled() && needs.test.outputs.macos-runs == 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 40
-    strategy:
-      matrix: ${{ fromJSON(needs.test.outputs.macos) }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22.12'
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
-      # looks it up by name. Every check runs even after another one failed, so each gets its answer.
-      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
-      # check runs, and none earns a proof, on a broken setup.
-      - id: ready
-        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      - id: framework
-        name: npm test --workspace packages/framework
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' framework ') }}
-        run: npm test --workspace packages/framework
-      - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ matrix.key_framework }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: scaffolders
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.checks, ' scaffolders ') }}
-        run: npm test --workspace packages/create-curb.js
-      - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ matrix.key_scaffolders }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-
-  # The site has its own lockfile and a higher Node floor, so it is not a row of test.
+  # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
+  # the website suite is affected and unproven.
   website:
     name: website (Node 24)
+    needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'failure') && needs.test.outputs.website-runs == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -322,7 +261,6 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      # The job decides for itself, with the runner's own Node, so it does not wait for the Linux job.
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -335,20 +273,32 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: website/package-lock.json
+      - id: website-modules
+        if: ${{ steps.decide.outputs.checks != ' ' }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: website/node_modules
+          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - id: website-install
+        if: ${{ steps.decide.outputs.checks != ' ' && steps.website-modules.outputs.cache-hit != 'true' }}
+        working-directory: website
+        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      - if: ${{ github.event_name != 'pull_request' && steps.website-install.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: website/node_modules
+          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
-      # looks it up by name. Every check runs even after another one failed, so each gets its answer.
-      # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
-      # check runs, and none earns a proof, on a broken setup.
+      # looks it up by name. Runs only when checkout, Node and the install succeeded.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - id: website
-        name: npm ci, test and build the site
+        name: test and build the site
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' website ') }}
         working-directory: website
         run: |
-          npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
           npm test
           npm run build
       - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
@@ -360,7 +310,7 @@ jobs:
           overwrite: true
 
   gate:
-    needs: [test, test-macos, website]
+    needs: [test, website]
     if: always()
     permissions:
       contents: read
@@ -371,14 +321,11 @@ jobs:
     steps:
       - env:
           TEST: ${{ needs.test.result }}
-          MACOS: ${{ needs.test-macos.result }}
           WEBSITE: ${{ needs.website.result }}
         run: |
-          echo "test: $TEST, macos: $MACOS, website: $WEBSITE"
-          # The Linux and website jobs always run: each decides which of its checks to run.
+          echo "test: $TEST, website: $WEBSITE"
           [ "$TEST" = success ]
-          [ "$WEBSITE" = success ]
-          [ "$MACOS" = success ] || [ "$MACOS" = skipped ]
+          [ "$WEBSITE" = success ] || [ "$WEBSITE" = skipped ]
       # Main runs the integration tests a pull request leaves out, so a failure here belongs to the
       # pull request that merged it: its author gets a comment with this run.
       - name: Tell the merged pull request's author
