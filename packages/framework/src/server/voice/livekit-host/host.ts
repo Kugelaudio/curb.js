@@ -66,7 +66,7 @@ import type {
 } from "../orchestration.js";
 import { createEndCallHangup, type SpokenReply } from "../end-call.js";
 import { ConversationClips } from "./clip-store.js";
-import { CurbLLMStub, CurbVoiceAgent } from "./curb-agent.js";
+import { CurbLLMStub, CurbVoiceAgent, NO_PREEMPTIVE_GENERATION } from "./curb-agent.js";
 import { voiceAgentClass, voiceSessionOptions } from "./pipeline.js";
 import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
@@ -429,6 +429,7 @@ async function startCascadedCall(
             minDelay: Number(env.VOICE_ENDPOINTING_MIN_MS ?? 300),
             maxDelay: Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000),
           },
+          preemptiveGeneration: NO_PREEMPTIVE_GENERATION,
         },
       },
       options.pipeline,

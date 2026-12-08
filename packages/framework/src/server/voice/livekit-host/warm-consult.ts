@@ -22,7 +22,7 @@ import type { VoiceCallRoom } from "../call-room.js";
 import { openRelayCall } from "../relay-host/relay-call-room.js";
 import { buildVoiceProviders, type VoiceProviders, type VoiceProviderSettings } from "../providers.js";
 import { isCaller, type CallParticipant } from "./call-opening.js";
-import { CurbLLMStub } from "./curb-agent.js";
+import { CurbLLMStub, NO_PREEMPTIVE_GENERATION } from "./curb-agent.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 
 /** How long joining the consultation room may take. */
@@ -174,8 +174,7 @@ export async function startConsultLeg(options: ConsultLegOptions): Promise<Consu
         minDelay: Number(env.VOICE_ENDPOINTING_MIN_MS ?? 300),
         maxDelay: Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000),
       },
-      // One turn, one decision: nothing may run on a turn that is not over.
-      preemptiveGeneration: { enabled: false },
+      preemptiveGeneration: NO_PREEMPTIVE_GENERATION,
     },
   };
   const session = options.createSession?.(sessionOptions) ?? new voice.AgentSession(sessionOptions);

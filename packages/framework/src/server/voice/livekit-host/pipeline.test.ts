@@ -126,4 +126,33 @@ describe("a project's voice pipeline", () => {
     await expect(start).rejects.toBe(reached);
     expect(steps).toEqual(["agent", "session vad", "onSession room-1"]);
   });
+
+  // LiveKit starts a reply on every STT final unless told not to, and Curb's llmNode runs the
+  // whole turn: a reply LiveKit later discards (the caller kept talking) has already run its
+  // tools and written its user message to the history, which the model then sees twice.
+  it("starts no reply on a turn that is not over", async () => {
+    const reached = new Error("the session was built");
+    let built: voice.AgentSession | undefined;
+    const start = startVoiceAgent({
+      room: {},
+      roomName: "room-1",
+      bundle: {
+        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+        session: { spanAttributes: () => ({}) },
+      },
+      client: { bind() {} },
+      providers: { stt: {}, tts: {} },
+      vad: {},
+      pipeline: {
+        onSession: ({ session }) => {
+          built = session;
+          throw reached;
+        },
+      },
+    } as unknown as VoiceAgentStartOptions);
+
+    await expect(start).rejects.toBe(reached);
+    // What LiveKit resolved and reads before each preemptive reply.
+    expect(built?.sessionOptions.turnHandling.preemptiveGeneration.enabled).toBe(false);
+  });
 });

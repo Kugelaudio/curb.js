@@ -80,6 +80,13 @@ export class CurbLLMStub extends llm.LLM {
   }
 }
 
+/** Every Curb voice session turns off LiveKit's preemptive generation: one turn, one decision,
+ * nothing may run on a turn that is not over. LiveKit would otherwise start a reply on each
+ * STT final before the turn is committed, and `CurbVoiceAgent.llmNode` runs the whole Curb
+ * turn: its tools run and its user message enters the history even when LiveKit then
+ * discards that reply because the caller kept talking. */
+export const NO_PREEMPTIVE_GENERATION = { enabled: false } as const;
+
 export type CurbAgentCallbacks = {
   /** The model chose to say nothing this turn — the host arms the check-in.
    * (Everything else the UI needs — messages, tool activity — flows from the
