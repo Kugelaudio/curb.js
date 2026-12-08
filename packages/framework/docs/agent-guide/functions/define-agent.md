@@ -18,7 +18,7 @@ function defineAgent(definition: AgentDefinition): AgentDefinition;
 | `maxTranscriptMessages` | `number` | `60` | Messages sent to the model per step. The full transcript is kept |
 | `timeZone` | `string` | `"UTC"` | An IANA time zone. Every request carries today's date and time in it |
 | `firstTurn` | `"user"`, `"agent"`, `{ say }` | `"user"` | Who opens the call ([Who speaks first](../who-speaks-first.md)) |
-| `turnTaking` | `{ endOfTurn?, pauseMs? }` | `{ endOfTurn: "auto", pauseMs: 300 }` | When a caller's turn is over in a voice call: `endOfTurn: "pause"` ends it on a pause of `pauseMs`, with any speech-to-text ([Turn-taking](../voice.md#turn-taking)) |
+| `turnTaking` | `{ endOfTurn?, pauseMs? }` | `{ endOfTurn: "auto", pauseMs: 300 }` | When a caller's turn is over in a voice call. `endOfTurn` is `"auto"`, `"pause"` (a pause of `pauseMs`, with any speech-to-text) or `kugelaudio.turn()` (KugelTurn and its level, with `kugelaudio.stt()`) ([Turn-taking](../voice.md#turn-taking)) |
 | `mcpServers` | array | | Remote MCP servers ([MCP servers](../mcp.md)) |
 | `goals` | object | | What counts as a successful call ([Goals and experiments](../goals-and-experiments.md)) |
 | `experiments` | object | | A/B experiments, by name |

@@ -252,6 +252,7 @@
 ./providers KugelaudioLlmOptions
 ./providers KugelaudioSttOptions
 ./providers KugelaudioTtsOptions
+./providers KugelaudioTurnOptions
 ./providers LlmDescriptor
 ./providers LlmProviderId
 ./providers OpenaiCompatibleOptions
@@ -265,6 +266,7 @@
 ./providers SttProviderId
 ./providers TtsDescriptor
 ./providers TtsProviderId
+./providers TurnDescriptor
 ./providers WebSearchResult
 ./providers anthropic
 ./providers azure

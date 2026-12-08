@@ -8,6 +8,7 @@ import { isTimeZone } from "./llm/localized.js";
 import type { McpServerConfig } from "./mcp/config.js";
 import type { AgentRoute } from "./routing.js";
 import type { VoicePipeline } from "./server/voice/livekit-host/pipeline.js";
+import { isTurnDescriptor, turnDescriptorIssue, type TurnDescriptor } from "./turn-descriptor.js";
 
 /** Dev-dashboard hints. Purely cosmetic — never sent to the LLM. */
 export type AgentPreviewHints = {
@@ -35,8 +36,9 @@ export type AgentTurnTaking = {
   /** Who decides that the caller has finished. `"auto"` (default): the speech-to-text, when it
    * has a model for it (KugelTurn in `kugelaudio.stt()`); with any other, the pause. `"pause"`:
    * always the pause, heard by Curb's own voice detector. The agent then answers sooner with
-   * `kugelaudio.stt()`, also after a pause in the middle of a sentence. */
-  endOfTurn?: "auto" | "pause";
+   * `kugelaudio.stt()`, also after a pause in the middle of a sentence. `kugelaudio.turn()`
+   * from `curb/providers`: KugelTurn, with its options; it needs `kugelaudio.stt()`. */
+  endOfTurn?: "auto" | "pause" | TurnDescriptor;
   /** How long the caller must be silent before the turn can end, in ms. Default 300, or
    * `VOICE_ENDPOINTING_MIN_MS`. The voice detector needs 200 ms to hear a pause, so a lower
    * value acts as 200. */
@@ -211,7 +213,7 @@ function assertTurnTaking(definition: AgentDefinition): void {
       severity: "error",
       message,
       location: { source: "src/agent/agent.tsx", component: "defineAgent" },
-      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause", pauseMs: <milliseconds> }; both are optional.',
+      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds> }; both are optional.',
     });
   if (typeof turnTaking !== "object" || turnTaking === null || Array.isArray(turnTaking)) {
     throw fail(`defineAgent({ turnTaking: ${JSON.stringify(turnTaking)} }) is not an object of turn-taking options.`);
@@ -221,8 +223,13 @@ function assertTurnTaking(definition: AgentDefinition): void {
     throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn and pauseMs.`);
   }
   const { endOfTurn, pauseMs } = turnTaking as { endOfTurn?: unknown; pauseMs?: unknown };
-  if (endOfTurn !== undefined && endOfTurn !== "auto" && endOfTurn !== "pause") {
-    throw fail(`defineAgent({ turnTaking: { endOfTurn: ${JSON.stringify(endOfTurn)} } }) is neither "auto" nor "pause".`);
+  if (isTurnDescriptor(endOfTurn)) {
+    const issue = turnDescriptorIssue(endOfTurn);
+    if (issue) throw fail(`defineAgent({ turnTaking: { endOfTurn } }): ${issue}`);
+  } else if (endOfTurn !== undefined && endOfTurn !== "auto" && endOfTurn !== "pause") {
+    throw fail(
+      `defineAgent({ turnTaking: { endOfTurn: ${JSON.stringify(endOfTurn)} } }) is neither "auto", "pause" nor kugelaudio.turn().`,
+    );
   }
   if (pauseMs !== undefined && !(typeof pauseMs === "number" && Number.isFinite(pauseMs) && pauseMs >= 0)) {
     throw fail(

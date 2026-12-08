@@ -35,7 +35,7 @@ it starts.
 | Steps per turn | `defineAgent({ maxSteps })` |
 | History the model reads | `defineAgent({ maxTranscriptMessages })` |
 | Skills open at once | `defineAgent({ maxLoadedSkills })` |
-| When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn, `kugelaudio.stt({ turnDetectionLevel })` ([Turn-taking](./voice.md#turn-taking)) |
+| When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn's level, `endOfTurn: kugelaudio.turn({ level })` ([Turn-taking](./voice.md#turn-taking)) |
 | The silence check-in | `VOICE_SILENCE_FOLLOWUP_MS` in `.env` |
 
 ## How a call opens

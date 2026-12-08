@@ -214,6 +214,33 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
     }
   });
 
+  it("runs KugelTurn with the level the agent names (endOfTurn kugelaudio.turn())", async () => {
+    const named = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: kugelaudio.turn() });
+    expect((named as KugelSTT).config.turnDetection).toBe("kugelturn");
+    expect((named as KugelSTT).config.turnDetectionLevel).toBeUndefined();
+    expect((named as KugelSTT).config.sessionEndsTurn).toBeUndefined();
+    // KugelTurn ends the turn in the service: LiveKit sends no flush.
+    expect(named.capabilities.manualFlush).toBeFalsy();
+    const careful = await buildVoiceStt({
+      descriptor: kugelaudio.stt({ language: "de" }),
+      env: ALL_KEYS,
+      endOfTurn: kugelaudio.turn({ level: "conservative" }),
+    });
+    expect((careful as KugelSTT).config).toMatchObject({ turnDetection: "kugelturn", turnDetectionLevel: "conservative" });
+  });
+
+  it("refuses KugelTurn for a speech-to-text that has none, before it asks for a key", async () => {
+    for (const descriptor of [deepgram.stt(), azure.stt(), openai.stt(), elevenlabs.stt()]) {
+      const refused = buildVoiceStt({ descriptor, env: {}, endOfTurn: kugelaudio.turn() });
+      await expect(refused).rejects.toBeInstanceOf(VoiceProviderError);
+      await expect(refused).rejects.toThrow(`needs kugelaudio.stt(): KugelTurn runs inside Kugel's speech-to-text and cannot decide for ${descriptor.provider}.stt()`);
+    }
+    // Set on both the agent and the speech-to-text, it would be two settings for one thing.
+    await expect(
+      buildVoiceStt({ descriptor: kugelaudio.stt({ turnDetectionLevel: "responsive" }), env: ALL_KEYS, endOfTurn: kugelaudio.turn() }),
+    ).rejects.toThrow("drop it from kugelaudio.stt()");
+  });
+
   it("passes the agent's endOfTurn to the speech-to-text it builds", async () => {
     const { loadModule } = recordingPlugin();
     const built = await buildVoiceProviders({
