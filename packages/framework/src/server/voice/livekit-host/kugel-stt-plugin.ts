@@ -468,14 +468,8 @@ export class KugelSpeechStream extends stt.SpeechStream {
       ended.ws.terminate();
     }, DRAIN_TIMEOUT_MS);
     this.link = null;
-    try {
-      this.link = await this.connect();
-    } catch (error) {
-      // The attempt ends here and LiveKit retries it; the ended turn is still the caller's, so
-      // let its socket deliver it first (it closes by itself, or by the timer above).
-      await ended.closed;
-      throw error;
-    }
+    // If this connect fails, the attempt ends and `run()` lets the ended turn be delivered first.
+    this.link = await this.connect();
     logInfo("voice", `stt turn ended by the voice detector; next socket open after ${Math.round(performance.now() - at)} ms`);
   }
 
@@ -507,16 +501,35 @@ export class KugelSpeechStream extends stt.SpeechStream {
       if (pending.length > 0) this.send(pending);
       await this.drain();
     } finally {
+      // Any other way out (a failed socket, a failed connect, a throw): the turns that already
+      // ended are still the caller's, so the sockets delivering them get the drain window first.
+      if (!this.draining) await this.awaitDelivery();
       const links = [...this.links];
       this.links.clear();
       this.link = null;
       for (const link of links) {
         this.stopTimers(link);
-        if (link.pendingFinal) clearTimeout(link.pendingFinal.timer);
-        link.pendingFinal = null;
+        // A final that arrived is the caller's turn even without its revision: it stands.
+        if (link.pendingFinal) this.settle(link, link.pendingFinal.text);
         link.ws.close();
       }
     }
+  }
+
+  /** Waits, at most the drain window, for every socket that is delivering an ended turn to close. */
+  private async awaitDelivery(): Promise<void> {
+    const delivering = [...this.links].filter((link) => link.ending);
+    if (delivering.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(delivering.map((link) => link.closed)),
+      new Promise<void>((resolve) => {
+        // KEEP-JUSTIFIED: a server that does not close within the drain window only costs that
+        // turn's revision; its fast final is settled by the cleanup, which closes the socket.
+        timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   /** End of the call: end the last turn and let the server send its final before closing. */
@@ -526,19 +539,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     // No audio, no turn: end_of_speech on an empty stream is refused (close 1008). A call
     // nobody joined ends here; the socket is closed normally by the cleanup.
     if (last && last.audioSent && last.ws.readyState === WebSocket.OPEN) this.sendEndOfSpeech(last);
-    const delivering = [...this.links].filter((link) => link.ending);
-    if (delivering.length === 0) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      Promise.all(delivering.map((link) => link.closed)),
-      new Promise<void>((resolve) => {
-        // KEEP-JUSTIFIED: the call is over; a server that does not close within the drain
-        // window only costs the last turn's transcript, and the socket is closed by the cleanup.
-        timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
-      }),
-    ]);
-    clearTimeout(timer);
-    // A final arrived but its revision did not before the close: it stands.
-    for (const link of this.links) if (link.pendingFinal) this.settle(link, link.pendingFinal.text);
+    // A final whose revision did not come before the close stands: the cleanup settles it.
+    await this.awaitDelivery();
   }
 }

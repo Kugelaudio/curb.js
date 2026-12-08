@@ -366,6 +366,19 @@ describe("kugel stt plugin", () => {
     );
   });
 
+  it("keeps a final still waiting for its revision when the stream fails, and retries", async () => {
+    const call = open({ revisionWaitMs: 60_000 }, 1);
+    await server.send(final("Meine Nummer ist 0171"));
+    await server.send({ error: "ASR stream failed", error_code: "INTERNAL_ERROR", code: 500 });
+    await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT));
+    await server.until(() => server.connections === 2);
+    await call.close();
+    expect(call.errors).toEqual([]);
+    expect(call.events.find((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)?.alternatives?.[0]?.text).toBe(
+      "Meine Nummer ist 0171",
+    );
+  });
+
   it("does not retry a refused request (a 4xx error frame)", async () => {
     const call = open({}, 1);
     await server.send({ error: "Unsupported language", error_code: "VALIDATION_ERROR", code: 422 });
@@ -512,6 +525,28 @@ describe("kugel stt plugin", () => {
       await server.until(() => server.connections === 3);
       server.onEndOfSpeech = (socket) => socket.close(1000);
       await call.close();
+      expect(call.errors).toEqual([]);
+    });
+
+    it("still takes the ended turn when the next socket fails while it is delivered, then retries", async () => {
+      // The fast final comes at once; the revision and the close only after the new socket failed.
+      server.onEndOfSpeech = (socket) => {
+        socket.send(JSON.stringify(final("meine Nummer", "client_end_of_speech")));
+        setTimeout(() => {
+          socket.send(JSON.stringify(revision("Meine Nummer ist 0171.")));
+          socket.close(1000);
+        }, 300);
+      };
+      const call = open({ turnDetection: "curb", revisionWaitMs: 60_000 }, 1);
+      await server.until(() => server.received.some((f) => f.type === "audio_chunk"));
+      call.stream.flush();
+      await server.until(() => server.connections === 2 && (server.receivedBy[1]?.length ?? 0) >= 1);
+      server.onEndOfSpeech = (socket) => socket.close(1000);
+      server.sockets[1]!.close(1012);
+      await server.until(() => finals(call.events).length === 1);
+      await server.until(() => server.connections === 3);
+      await call.close();
+      expect(finals(call.events)).toEqual(["Meine Nummer ist 0171."]);
       expect(call.errors).toEqual([]);
     });
 
