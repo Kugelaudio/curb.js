@@ -119,11 +119,11 @@ const gateJob = testYml.slice(testYml.indexOf("\n  gate:\n"));
 /** Runs gate's own script, the way a GitHub step does, with these job results. */
 function gate(results) {
   const script = /run: \|\n((?:          .*\n)+)/.exec(gateJob)[1];
-  return spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, MACOS: "success", ...results } }).status;
+  return spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, ...results } }).status;
 }
 
 test("gate reports on every run, and waits for every job", () => {
-  assert.match(gateJob, /needs: \[test, test-macos, website\]/);
+  assert.match(gateJob, /needs: \[test, website\]/);
   assert.match(gateJob, /if: always\(\)/);
   assert.match(gateJob, /TEST: \$\{\{ needs\.test\.result \}\}/);
   assert.match(gateJob, /WEBSITE: \$\{\{ needs\.website\.result \}\}/);
@@ -143,26 +143,15 @@ test("gate fails when the Linux job fails, and when it is cancelled", () => {
   }
 });
 
-test("gate fails when the macOS suite fails, and when it is cancelled", () => {
-  assert.match(gateJob, /MACOS: \$\{\{ needs\.test-macos\.result \}\}/);
-  for (const result of ["failure", "cancelled"]) {
-    for (const key of ["MACOS"]) {
-      assert.equal(gate({ TEST: "success", WEBSITE: "success", [key]: result }), 1, `${key} ${result}`);
-    }
-  }
-});
-
 test("gate fails when the Linux job fails, whatever the website suite did", () => {
   assert.equal(gate({ TEST: "failure", WEBSITE: "success" }), 1);
-  assert.equal(gate({ TEST: "failure", MACOS: "skipped", WEBSITE: "skipped" }), 1);
+  assert.equal(gate({ TEST: "failure", WEBSITE: "skipped" }), 1);
 });
 
-test("gate passes a macOS suite that was not needed, and needs the Linux and website jobs, which decide", () => {
-  for (const MACOS of ["success", "skipped"]) {
-    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "success" }), 0, `macOS ${MACOS}`);
-    assert.equal(gate({ TEST: "success", MACOS, WEBSITE: "skipped" }), 1, "the website job decides; skipped is no answer");
-    assert.equal(gate({ TEST: "skipped", MACOS, WEBSITE: "success" }), 1, "the Linux job decides; skipped is no answer");
-  }
+test("gate passes a website suite that was not needed, and needs the Linux job, which decides", () => {
+  assert.equal(gate({ TEST: "success", WEBSITE: "success" }), 0);
+  assert.equal(gate({ TEST: "success", WEBSITE: "skipped" }), 0, "website is skipped when test's decide step says no website check is needed");
+  assert.equal(gate({ TEST: "skipped", WEBSITE: "success" }), 1, "the Linux job decides; skipped is no answer");
 });
 
 test("a change only the website suite covers installs nothing in the Linux job", () => {
