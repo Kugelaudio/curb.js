@@ -199,9 +199,13 @@ function start(
   return { outcome, events, lines };
 }
 
+/** Fast polling waitFor: Vitest's default 50 ms interval adds ~3 s across this file. */
+const waitFor = <T,>(callback: () => T | Promise<T>, options?: Parameters<typeof vi.waitFor>[1]): Promise<T> =>
+  vi.waitFor(callback, typeof options === "number" ? { interval: 2, timeout: options } : { interval: 2, ...options });
+
 /** Wait until the consultation room is joined. */
 async function untilJoined(fake: ReturnType<typeof fakeHost>) {
-  await vi.waitFor(() => expect(fake.log.some((line) => line.startsWith("join "))).toBe(true));
+  await waitFor(() => expect(fake.log.some((line) => line.startsWith("join "))).toBe(true));
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
@@ -219,9 +223,9 @@ describe("warm transfer", () => {
     expect(JSON.stringify(call.sent[0]!.payload)).not.toContain("parcel");
     fake.joined();
     fake.says("Sales, hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Sure, go ahead.");
-    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    await waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     // The model read the whole consultation, with the one decision tool.
     expect(isConsultDecisionRequest(fake.requests[0]!)).toBe(true);
     expect(fake.requests[0]!.stateSnapshot).toEqual(["person: Sales, hello?", `you: ${BRIEF}`, "person: Sure, go ahead."]);
@@ -264,7 +268,7 @@ describe("warm transfer", () => {
     const { outcome } = start(call, fake);
     await untilJoined(fake);
     fake.joined();
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.callerLeaves();
     await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("hung up") });
   });
@@ -281,9 +285,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("What is it about?");
-    await vi.waitFor(() => expect(fake.log).toContain("say It is about a damaged parcel. Can you take the call now?"));
+    await waitFor(() => expect(fake.log).toContain("say It is about a damaged parcel. Can you take the call now?"));
     fake.says("Hmm, well, maybe later.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined", targetReply: "Hello? What is it about? Hmm, well, maybe later." });
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
@@ -306,9 +310,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hallo?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Ja, hallo.");
-    await vi.waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
+    await waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
     fake.says("Ja, hallo.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(events.at(-1)).toMatchObject({ decision: "decline", reason: "unclear_twice" });
@@ -336,12 +340,12 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hallo?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Ja, hallo.");
-    await vi.waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
+    await waitFor(() => expect(fake.log).toContain("say Können Sie das Gespräch jetzt übernehmen?"));
     expect(fake.log.filter((line) => line.includes("verbinde ich Sie jetzt"))).toEqual([]);
     fake.says("Ja, gerne.");
-    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    await waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     fake.handOff();
     await expect(outcome).resolves.toMatchObject({ outcome: "answered" });
   });
@@ -353,9 +357,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Hm.");
-    await vi.waitFor(() => expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2));
+    await waitFor(() => expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2));
     expect(fake.log.filter((line) => line.includes("putting the caller through"))).toEqual([]);
     fake.says("No.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
@@ -370,7 +374,7 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hallo?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Nein, gerade nicht.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(fake.log.slice(-4)).toEqual(["say Verstanden, danke und auf Wiederhören.", "leave consultation", "hold stopped", "resume"]);
@@ -384,7 +388,7 @@ describe("warm transfer", () => {
       await untilJoined(fake);
       fake.joined();
       fake.says("Hello?");
-      await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+      await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
       fake.says("No.");
       await outcome;
       expect(fake.log).not.toContain("leave call");
@@ -418,9 +422,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Hm?");
-    await vi.waitFor(() => expect(fake.log).toContain("say Can you take the call now?"));
+    await waitFor(() => expect(fake.log).toContain("say Can you take the call now?"));
     fake.says("Hm.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(fake.log.filter((line) => line.includes("putting the caller through"))).toEqual([]);
@@ -434,10 +438,10 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Who?");
     // No line from the model: the brief is the question asked again.
-    await vi.waitFor(() => expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2));
+    await waitFor(() => expect(fake.log.filter((line) => line === `say ${BRIEF}`)).toHaveLength(2));
     fake.says("Not now, sorry.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "decline" }]);
@@ -857,7 +861,7 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("No, not now.");
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
     expect(lines.some((line) => line.includes("read the reply as no (reply answer, no greeting) in "))).toBe(true);
@@ -958,7 +962,7 @@ describe("warm transfer", () => {
     fake.joined();
     await call.result({ transferId: "t-1", outcome: "answered" });
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("No, not now.");
     // The consultation went on, and the caller is back with the agent.
     await expect(outcome).resolves.toMatchObject({ outcome: "declined" });
@@ -1014,9 +1018,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Yes.");
-    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    await waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     await call.result({ transferId: "t-1", outcome: "answered" });
     await expect(outcome).resolves.toMatchObject({ outcome: "answered", transferId: "t-1" });
     // Handed off: the agent has left the consultation, and then the call.
@@ -1064,9 +1068,9 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Yes.");
-    await vi.waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
+    await waitFor(() => expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "connect" }]));
     await call.result({ transferId: "t-1", outcome: "no_answer" });
     await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("did not put them through") });
     expect(fake.log.at(-1)).toBe("resume");
@@ -1079,7 +1083,7 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("You have reached the mailbox of the sales team. Leave a message after the tone.");
     await expect(outcome).resolves.toMatchObject({ outcome: "no_answer" });
     expect(call.decisions()).toEqual([{ transferId: "t-1", decision: "no_answer" }]);
@@ -1112,7 +1116,7 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Yes?");
     await expect(outcome).resolves.toMatchObject({ outcome: "failed" });
     expect(second.decisions()).toEqual([{ transferId: "t-1", decision: "failed" }]);
@@ -1125,7 +1129,7 @@ describe("warm transfer", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`));
     fake.says("Yes, put them through.");
     await expect(outcome).resolves.toMatchObject({ outcome: "failed", message: expect.stringContaining("did not put them through") });
     expect(fake.log.at(-1)).toBe("resume");
@@ -1205,7 +1209,7 @@ describe("<TransferCallTool warm>", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`), { timeout: 4_000 });
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`), { timeout: 4_000 });
     fake.says("I am in a meeting, sorry.");
     const { result } = await pending;
     expect(result.message).toContain("cannot take the call now");
@@ -1241,7 +1245,7 @@ describe("<TransferCallTool warm>", () => {
     await untilJoined(fake);
     fake.joined();
     fake.says("Hello?");
-    await vi.waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`), { timeout: 4_000 });
+    await waitFor(() => expect(fake.log).toContain(`say ${BRIEF}`), { timeout: 4_000 });
     fake.says("No.");
     await expect(pending).resolves.toMatchObject({ outcome: "declined" });
     expect(lines.filter((line) => line.includes("onEnded is not used by a warm transfer"))).toHaveLength(1);

@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { resolveAgentDir, resolveProjectRoot } from "../project.node.js";
 import type { StoredProjectKey } from "./cloud/credentials.js";
 import { keepHostModelKeyFresh, useHostModelKey } from "./cloud/host-model-key.js";
@@ -34,6 +35,15 @@ export function prepareProject(): PreparedProject {
   }
   store[PREPARED] = { projectRoot, loginKey };
   return store[PREPARED];
+}
+
+/** Load `projectRoot/.env` into `env` without overriding variables already set, matching `process.loadEnvFile`. */
+export function applyProjectDotEnv(projectRoot: string, env: NodeJS.ProcessEnv): void {
+  const envFile = join(projectRoot, ".env");
+  if (!existsSync(envFile)) return;
+  for (const [key, value] of Object.entries(parseEnv(readFileSync(envFile, "utf8")))) {
+    if (env[key] === undefined) env[key] = value;
+  }
 }
 
 /** The project this process prepared, preparing it first when nothing has: a test runner or a

@@ -1,7 +1,56 @@
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+import { needsIsolation } from "../../scripts/ci-graph.mjs";
+
+/** Schedule the heaviest integration/build/CLI/voice files first across both projects so all
+ * workers start on the critical path immediately on fresh CI runners (which have no Vitest
+ * duration cache) instead of leaving workers idle behind a late-starting slow file. */
+const HEAVY_FILES = [
+  "src/bundler/layered-build.test.ts",
+  "src/cli/dev.test.ts",
+  "src/cli/build-your-own.test.ts",
+  "src/bundler/determinism.test.ts",
+  "src/server/voice/s2s/s2s-call.test.tsx",
+  "src/cli/check.test.ts",
+  "src/bundler/keep-alive-artifact.test.ts",
+  "src/cli/test.test.ts",
+  "src/cli/typecheck.test.ts",
+  "src/cli/test-host.test.ts",
+  "src/public-api.test.ts",
+  "src/cli/run.test.ts",
+  "src/tts-stream-lifecycle.test.tsx",
+  "src/bundler/verify.test.ts",
+  "src/cli/cli-and-call-cleanup.test.ts",
+  "src/llm/keep-alive-fetch.test.ts",
+  "src/cli/info.test.ts",
+  "src/voice-host-rate-limit.test.ts",
+  "src/server/main.test.ts",
+  "src/bundler/declarations.test.ts",
+  "src/cli/cloud/auth.test.ts",
+  "src/server/voice/kugel-tts.test.ts",
+  "src/server/voice/livekit-host/leave-call-session.test.tsx",
+  "src/server/voice/livekit-host/kugel-stt-plugin.test.ts",
+  "src/server/voice/livekit-host/warm-consult-session.test.ts",
+  "src/cli/mcp-stalled-agent.test.ts",
+];
+const HEAVY_RANK = new Map(HEAVY_FILES.map((file, index) => [file, index]));
+
+class SlowestFirstSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const base = await super.sort(files);
+    // Longest-processing-time-first across both projects so the critical-path files start at t=0
+    // instead of waiting behind an isolated-project drain barrier.
+    const rankOf = (spec: TestSpecification) => {
+      const rel = relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/");
+      return HEAVY_RANK.get(rel) ?? HEAVY_FILES.length;
+    };
+    return base.sort((a, b) => rankOf(a) - rankOf(b));
+  }
+}
 
 /** Tests run against the bundled fixture project (a copy of the insurance
  * example) so the package suite stays hermetic: the same AGENT_PROJECT_DIR
@@ -9,17 +58,26 @@ import { defineConfig } from "vitest/config";
  * package. */
 const fixtureProject = resolve(import.meta.dirname, "src/test-fixtures/project");
 
-/** The suite's areas. `npm test` runs them all; `npx vitest run --project cli` runs one.
- * `core` takes whatever no area names, so a new test can never fall out of the suite. */
-const TESTS = "**/*.test.{ts,tsx}";
-const areas: Record<string, string[]> = {
-  api: ["src/public-api.test.ts"],
-  cli: [`src/cli/${TESTS}`],
-  build: [`src/bundler/${TESTS}`],
-  server: [`src/server/${TESTS}`],
-  protocol: [`src/hosted/${TESTS}`, `src/client/${TESTS}`],
-  preview: [`src/preview/${TESTS}`, `src/vite/${TESTS}`, `src/browser/${TESTS}`],
-};
+/** Collect every test file under `src/` that changes shared state and must run isolated. */
+function collectIsolatedTests(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectIsolatedTests(full, out);
+    else if (/\.test\.tsx?$/.test(entry.name)) {
+      const rel = relative(import.meta.dirname, full).replaceAll("\\", "/");
+      if (needsIsolation(`packages/framework/${rel}`)) out.push(rel);
+    }
+  }
+  return out;
+}
+
+const isolatedTests = collectIsolatedTests(resolve(import.meta.dirname, "src"));
+
+/** Files that change no shared state share one module cache per worker (`isolate: false`);
+ * files that mock modules or mutate globals/env run in the `isolated` project (`isolate: true`).
+ * Kept as two projects rather than per-area projects so Vitest schedules the slowest files across
+ * all workers instead of draining workers at project boundaries. */
+const TESTS = "src/**/*.test.{ts,tsx}";
 
 export default defineConfig({
   plugins: [react()],
@@ -32,9 +90,15 @@ export default defineConfig({
   },
   test: {
     exclude: ["dist/**", "node_modules/**"],
+    // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
+    // explicit VITEST_MAX_WORKERS limits on constrained hosts.
+    maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
+    maxConcurrency: 20,
+    sequence: {
+      sequencer: SlowestFirstSequencer,
+    },
     // Every test leaves no spy, stubbed variable, stubbed global or fake timer behind, so test
-    // files that share a worker's modules (pull requests run most with --no-isolate) cannot see
-    // each other's changes.
+    // files that share a worker's modules cannot see each other's changes.
     restoreMocks: true,
     unstubEnvs: true,
     unstubGlobals: true,
@@ -45,8 +109,19 @@ export default defineConfig({
       CURB_REPLY_STORE_DIR: join(tmpdir(), `curb-test-replies-${process.pid}`),
     },
     projects: [
-      ...Object.entries(areas).map(([name, include]) => ({ extends: true, test: { name, include } })),
-      { extends: true, test: { name: "core", include: [`src/${TESTS}`], exclude: Object.values(areas).flat() } },
+      {
+        extends: true,
+        test: {
+          name: "shared",
+          include: [TESTS],
+          exclude: ["dist/**", "node_modules/**", ...isolatedTests],
+          isolate: false,
+        },
+      },
+      {
+        extends: true,
+        test: { name: "isolated", include: isolatedTests, isolate: true },
+      },
     ],
   },
 });

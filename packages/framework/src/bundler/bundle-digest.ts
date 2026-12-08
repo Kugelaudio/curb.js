@@ -125,7 +125,7 @@ export function treeDigest(files: readonly BundleFile[]): `sha256:${string}` {
  * that does not include the file that is wrong.
  */
 export async function collectBundleFiles(outDir: string): Promise<BundleFile[]> {
-  const files: BundleFile[] = [];
+  const candidates: Array<{ path: string; absolute: string }> = [];
 
   async function walk(directory: string, prefix: string): Promise<void> {
     let entries;
@@ -166,12 +166,24 @@ export async function collectBundleFiles(outDir: string): Promise<BundleFile[]> 
       // The manifest cannot be inside its own digest. Only at the ROOT: a dependency that
       // happens to ship a file of that name deeper in the tree is ordinary content.
       if (path === MANIFEST_FILENAME) continue;
+      candidates.push({ path, absolute });
+    }
+  }
 
+  await walk(outDir, "");
+
+  const files: BundleFile[] = new Array(candidates.length);
+  const CONCURRENCY = 32;
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next++;
+      if (index >= candidates.length) return;
+      const { path, absolute } = candidates[index]!;
       let contents: Buffer;
       let mode: number;
       try {
-        contents = await readFile(absolute);
-        mode = (await stat(absolute)).mode;
+        [contents, { mode }] = await Promise.all([readFile(absolute), stat(absolute)]);
       } catch (error) {
         throw new Error(
           `curb build: cannot digest ${path}: ` +
@@ -180,17 +192,16 @@ export async function collectBundleFiles(outDir: string): Promise<BundleFile[]> 
             `build cannot read must fail the build, never be silently left out of the list.`,
         );
       }
-
-      files.push({
+      files[index] = {
         path,
         digest: `sha256:${createHash("sha256").update(contents).digest("hex")}`,
         size: contents.byteLength,
         // 0o100 is the owner-execute bit. See the mode rule in canonicalStream.
         mode: (mode & 0o100) !== 0 ? "755" : "644",
-      });
+      };
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, worker));
 
-  await walk(outDir, "");
   return files.sort((left, right) => compareBytes(left.path, right.path));
 }

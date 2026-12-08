@@ -1,68 +1,347 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import * as nodeModule from "node:module";
 import { createRequire } from "node:module";
-import { dirname, join, relative, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MANIFEST_FILENAME } from "./bundle-digest.js";
-import { runCurbBuild } from "./index.js";
+import { MANIFEST_FILENAME, treeDigest } from "./bundle-digest.js";
+import { runCurbBuild, type BuildResult } from "./index.js";
 import {
   AGENT,
+  DECLARED,
   MCP_SERVERS,
   buildInputs,
   byBytes,
   createLayeredProject,
+  declaredIn,
   emitLayers,
   emitManifestPath,
   emitted,
   frameworkRoot,
   isApp,
   layout,
+  listFiles,
   manifest,
   outRoot,
   projectRoot,
-  removeLayeredProject,
+  runCliAsync,
   sha256,
   toPosix,
+  writeTree,
+  type Manifest,
 } from "./layered-build.fixture.js";
 
 /**
- * Layered `curb build`, end to end over a real project, the emit side: `--emit-layers`
- * records the split and the build inputs and writes the same artifact as a plain build.
- * The `--dependency-layer` side is layered-build.dependency-layer.test.ts, its own file so
- * vitest runs it in a second worker. Both full builds trace and copy the runtime tree and
- * skip verify.
+ * Layered `curb build`, end to end over a real project: both the `--emit-layers` side and the
+ * `--dependency-layer` hit/escape side share ONE `--emit-layers` build so the full trace + copy +
+ * esbuild runs once instead of twice across two files.
  */
 
-const spy = vi.hoisted(() => ({ reads: [] as string[] }));
+const spy = vi.hoisted(() => ({ recording: false, reads: [] as string[] }));
 
-// Records every async readFile, to prove the copy stage stopped re-reading traced files.
+// Records every async readFile during emitLayers(), to prove the copy stage stopped re-reading traced files.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const original = actual.readFile as (...args: unknown[]) => Promise<unknown>;
   const readFile = ((...args: unknown[]) => {
-    spy.reads.push(String(args[0]));
+    if (spy.recording) spy.reads.push(String(args[0]));
     return original(...args);
   }) as typeof actual.readFile;
   return { ...actual, readFile, default: { ...actual, readFile } };
 });
 
+/**
+ * A module-resolution hook that appends every `@vercel/nft` resolution to $CURB_NFT_PROBE.
+ * A real process and a real loader, so "never loads the tracer" does not depend on how a
+ * test runner caches mocked modules.
+ */
+const NFT_PROBE_HOOKS = `import { appendFileSync } from "node:fs";
+export async function resolve(specifier, context, next) {
+  if (specifier === "@vercel/nft" || specifier.startsWith("@vercel/nft/")) {
+    appendFileSync(process.env.CURB_NFT_PROBE, specifier + "\\n");
+  }
+  return next(specifier, context);
+}
+`;
+const NFT_PROBE_REGISTER = `import { register } from "node:module";
+register(new URL("./hooks.mjs", import.meta.url));
+`;
+
+/** Whether this Node can stand in for a package a dependency layer lacks (22.15 and later). */
+const hasStandIns = "registerHooks" in nodeModule;
+
+/** The one JSON line an escape prints on stderr. */
+const escapeLines = (stderr: string): unknown[] =>
+  stderr
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as unknown);
+
+function runNodeAsync(
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.on("error", rejectPromise);
+    child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
+  });
+}
+
+/** Hardlink when on the same filesystem, falling back to cpSync otherwise. */
+function linkOrCopy(source: string, target: string): void {
+  try {
+    linkSync(realpathSync(source), target);
+  } catch {
+    cpSync(source, target, { dereference: true });
+  }
+}
+
+/** Fast directory copy that hardlinks files under node_modules and copies source files normally. */
+function clonePrunedProject(sourceRoot: string, targetRoot: string): void {
+  const dirs = new Set<string>();
+  const ensureDir = (dir: string) => {
+    if (dirs.has(dir)) return;
+    mkdirSync(dir, { recursive: true });
+    dirs.add(dir);
+  };
+  for (const file of listFiles(sourceRoot)) {
+    const rel = relative(sourceRoot, file);
+    const first = rel.split(sep)[0];
+    if (first === ".curb") continue;
+    const dst = join(targetRoot, rel);
+    ensureDir(dirname(dst));
+    if (first === "node_modules") linkOrCopy(file, dst);
+    else cpSync(file, dst, { dereference: true });
+  }
+}
+
+/** Apply an edit to `root`, returning the function that undoes it. */
+const edit = (root: string, path: string, next: (current: string) => string): (() => void) => {
+  const absolute = join(root, path);
+  const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
+  mkdirSync(dirname(absolute), { recursive: true });
+  writeFileSync(absolute, next(before ?? ""));
+  return () => (before === undefined ? rmSync(absolute) : writeFileSync(absolute, before));
+};
+
 let plainManifest: Buffer;
 let plainTraced: { files: number; bytes: number };
 let emitReads: string[];
+let managedRunnerOutput: Promise<string>;
+let descriptorPath: string;
+let materializedPromise: Promise<void>;
+const deferredRemovals: Promise<void>[] = [];
+const removeInBackground = (dir: string): void => {
+  deferredRemovals.push(rm(dir, { recursive: true, force: true }).catch(() => {}));
+};
+
+async function runManagedVoiceRunner(): Promise<string> {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    TMPDIR: process.env.TMPDIR,
+    SystemRoot: process.env.SystemRoot,
+    APPDATA: process.env.APPDATA,
+    CURB_MANAGEMENT_ADDR: "127.0.0.1:0",
+    CURB_MANAGEMENT_TOKEN: "layered-build-test-token",
+    // A runner refuses to start without the key its agent's LLM needs. Warming never
+    // calls the model, so a placeholder is enough here.
+    KUGELAUDIO_API_KEY: "placeholder-for-warmup",
+    // The placeholder is no key a provider accepts, and the test stays offline.
+    CURB_STARTUP_CHECK: "off",
+  };
+  const child = spawn(process.execPath, [join(emitted.outDir, manifest().entrypoint)], {
+    cwd: emitted.outDir,
+    env,
+  });
+  let output = "";
+  try {
+    await new Promise<void>((resolveReady, rejectReady) => {
+      const timeout = setTimeout(
+        () => rejectReady(new Error(`managed runner did not become ready:\n${output}`)),
+        15_000,
+      );
+      const collect = (chunk: Buffer): void => {
+        output += chunk.toString();
+        if (!output.includes('curb-hosted {"event":"ready"')) return;
+        clearTimeout(timeout);
+        resolveReady();
+      };
+      child.stdout.on("data", collect);
+      child.stderr.on("data", collect);
+      child.once("error", (error) => {
+        clearTimeout(timeout);
+        rejectReady(error);
+      });
+      child.once("exit", (code, signal) => {
+        clearTimeout(timeout);
+        rejectReady(new Error(`managed runner exited ${code ?? signal} before ready:\n${output}`));
+      });
+    });
+    return output;
+  } finally {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
+      child.kill("SIGTERM");
+      const forceKill = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      await exited;
+      clearTimeout(forceKill);
+    }
+  }
+}
+
+async function runMaterializedBuild(): Promise<void> {
+  const { traceBase } = layout();
+  const inputs = buildInputs().inputs;
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "curb-inputs-")));
+  const mirror = (absolute: string) => join(root, relative(traceBase, absolute));
+  const materializedProject = mirror(projectRoot);
+  const createdDirs = new Set<string>();
+  const ensureDir = (dir: string) => {
+    if (createdDirs.has(dir)) return;
+    mkdirSync(dir, { recursive: true });
+    createdDirs.add(dir);
+  };
+  try {
+    for (const input of inputs) {
+      const target = resolve(materializedProject, input);
+      expect(target.startsWith(root + sep), input).toBe(true);
+      ensureDir(dirname(target));
+      linkOrCopy(resolve(projectRoot, input), target);
+    }
+    // The project's own source, which a builder has from the revision, not from the inputs.
+    cpSync(projectRoot, materializedProject, {
+      recursive: true,
+      filter: (source) => {
+        const first = relative(projectRoot, source).split(sep)[0];
+        return first !== "node_modules" && first !== ".curb";
+      },
+    });
+    // The trace base is the outermost directory that HAS a node_modules. In this workspace
+    // that one holds nothing any build reads, so no input creates it; the empty directory
+    // is layout, not content, and a hosted build (trace base = project) never needs it.
+    if (existsSync(join(traceBase, "node_modules"))) mkdirSync(join(root, "node_modules"), { recursive: true });
+
+    const recorded = new Set(inputs.map((input) => resolve(materializedProject, input)));
+    const unrecorded = listFiles(root).filter(
+      (file) => file.split(sep).includes("node_modules") && !recorded.has(file),
+    );
+    expect(unrecorded).toEqual([]);
+    // The natives the agent imports are externals, so no recorded input holds them: reading
+    // the agent's declarations has to do without them, as a hosted cache hit does.
+    const natives = listFiles(root).filter((file) =>
+      /[\\/]node_modules[\\/](sharp|@livekit[\\/]rtc-ffi-bindings[^\\/]*)[\\/]/.test(file),
+    );
+    expect(natives).toEqual([]);
+
+    const probe = join(outRoot, "probe");
+    writeTree(probe, { "hooks.mjs": NFT_PROBE_HOOKS, "register.mjs": NFT_PROBE_REGISTER });
+    const register = pathToFileURL(join(probe, "register.mjs")).href;
+    const control = join(probe, "control.txt");
+    const loads = join(probe, "hit.txt");
+    const outDir = join(outRoot, "materialized-hit");
+    const started = Date.now();
+
+    // Run the @vercel/nft probe control alongside the materialized CLI build (with an active
+    // timer on agent import) so one CLI build verifies strict materialization, app-only output,
+    // manifest byte-identity, no @vercel/nft load, and clean timer exit together.
+    const [loaded, child] = await Promise.all([
+      runNodeAsync(["--import", register, "-e", 'await import("@vercel/nft")'], {
+        cwd: frameworkRoot,
+        env: { ...process.env, CURB_NFT_PROBE: control },
+      }),
+      runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
+        cwd: materializedProject,
+        bin: mirror(join(frameworkRoot, "bin", "curb.js")),
+        nodeArgs: ["--import", register],
+        env: { CURB_NFT_PROBE: loads, CURB_TEST_LEAVE_TIMER: "1" },
+      }),
+    ]);
+    expect(loaded.status, loaded.stderr).toBe(0);
+    expect(readFileSync(control, "utf8")).toContain("@vercel/nft");
+    expect(Date.now() - started).toBeLessThan(60_000);
+    expect(existsSync(loads) ? readFileSync(loads, "utf8") : "").toBe("");
+
+    if (!hasStandIns) {
+      // Nothing stands in for the natives, so this is the escape, and the build the builder
+      // falls back to is the full one beforeAll ran, which holds the declarations.
+      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
+      expect(escapeLines(child.stderr)).toEqual([{ code: "layer_escape", reason: "unresolved_import", path: "sharp" }]);
+      expect(existsSync(outDir)).toBe(false);
+      expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
+      return;
+    }
+    // 0, not 75: the declarations were read without a fallback to a full install.
+    // (Stand-in link-error escapes are covered by declarations.test.ts + the CLI exit-75 test below.)
+    expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(0);
+    const written = listFiles(outDir).map((file) => toPosix(relative(outDir, file)));
+    expect(written).toContain(MANIFEST_FILENAME);
+    expect(written).toContain(layout().mcpServers);
+    expect(written.filter((path) => !isApp(path))).toEqual([]);
+
+    const built = readFileSync(join(outDir, MANIFEST_FILENAME), "utf8");
+    expect(built).toBe(readFileSync(emitManifestPath(), "utf8"));
+    expect((JSON.parse(built) as Manifest).treeDigest).toBe(emitted.treeDigest);
+    expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
+    expect(declaredIn(join(outDir, MANIFEST_FILENAME))).toEqual(DECLARED);
+    expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
+  } finally {
+    removeInBackground(root);
+  }
+}
 
 beforeAll(async () => {
   createLayeredProject();
+  spy.reads.length = 0;
+  spy.recording = true;
+  await emitLayers();
+  spy.recording = false;
+  emitReads = [...spy.reads];
+
+  const descriptor = {
+    format: 1,
+    files: manifest().files.filter((file) => !isApp(file.path)),
+    externals: manifest().externals,
+    buildInputs: buildInputs(),
+  };
+  descriptorPath = join(outRoot, "descriptor.json");
+  writeFileSync(descriptorPath, JSON.stringify(descriptor));
+
+  // Warm the emitted artifact and run the materialized CLI build in parallel with the plain
+  // comparison build; runMaterializedBuild's sync hardlink/copy phase finishes before pruning.
+  managedRunnerOutput = runManagedVoiceRunner();
+  managedRunnerOutput.catch(() => {});
+  materializedPromise = runMaterializedBuild();
+  materializedPromise.catch(() => {});
+
   const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true });
   plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
   plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
-  rmSync(plain.outDir, { recursive: true, force: true });
+  removeInBackground(plain.outDir);
 
-  spy.reads.length = 0;
-  await emitLayers();
-  emitReads = [...spy.reads];
+  // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests.
+  const keep = new Set(descriptor.buildInputs.inputs);
+  for (const file of listFiles(join(projectRoot, "node_modules"))) {
+    if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
+  }
 }, 600_000);
 
-afterAll(removeLayeredProject);
+afterAll(async () => {
+  await Promise.allSettled([managedRunnerOutput, materializedPromise]);
+  await Promise.allSettled([
+    ...deferredRemovals,
+    rm(projectRoot, { recursive: true, force: true }),
+    rm(outRoot, { recursive: true, force: true }),
+  ]);
+});
 
 describe("curb build --emit-layers", () => {
   it("writes today's artifact byte for byte", () => {
@@ -122,58 +401,8 @@ describe("curb build --emit-layers", () => {
   });
 
   it("warms the real managed voice runner before announcing ready", async () => {
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      TMPDIR: process.env.TMPDIR,
-      SystemRoot: process.env.SystemRoot,
-      APPDATA: process.env.APPDATA,
-      CURB_MANAGEMENT_ADDR: "127.0.0.1:0",
-      CURB_MANAGEMENT_TOKEN: "layered-build-test-token",
-      // A runner refuses to start without the key its agent's LLM needs. Warming never
-      // calls the model, so a placeholder is enough here.
-      KUGELAUDIO_API_KEY: "placeholder-for-warmup",
-      // The placeholder is no key a provider accepts, and the test stays offline.
-      CURB_STARTUP_CHECK: "off",
-    };
-    const child = spawn(process.execPath, [join(emitted.outDir, manifest().entrypoint)], {
-      cwd: emitted.outDir,
-      env,
-    });
-    let output = "";
-    try {
-      await new Promise<void>((resolveReady, rejectReady) => {
-        const timeout = setTimeout(
-          () => rejectReady(new Error(`managed runner did not become ready:\n${output}`)),
-          10_000,
-        );
-        const collect = (chunk: Buffer): void => {
-          output += chunk.toString();
-          if (!output.includes('curb-hosted {"event":"ready"')) return;
-          clearTimeout(timeout);
-          resolveReady();
-        };
-        child.stdout.on("data", collect);
-        child.stderr.on("data", collect);
-        child.once("error", (error) => {
-          clearTimeout(timeout);
-          rejectReady(error);
-        });
-        child.once("exit", (code, signal) => {
-          clearTimeout(timeout);
-          rejectReady(new Error(`managed runner exited ${code ?? signal} before ready:\n${output}`));
-        });
-      });
-      expect(output).toContain('curb-hosted {"event":"ready"');
-    } finally {
-      if (child.pid && child.exitCode === null && child.signalCode === null) {
-        const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
-        child.kill("SIGTERM");
-        const forceKill = setTimeout(() => child.kill("SIGKILL"), 2_000);
-        await exited;
-        clearTimeout(forceKill);
-      }
-    }
+    const output = await managedRunnerOutput;
+    expect(output).toContain('curb-hosted {"event":"ready"');
   }, 15_000);
 
   it("records esbuild's node_modules reads, their package.json files, the curb package and the bare edges", () => {
@@ -243,4 +472,75 @@ describe("curb build --emit-layers", () => {
     expect(reread.length, reread.slice(0, 3).join("\n")).toBe(0);
     expect(emitted.tracedBytes).toBeGreaterThan(0);
   });
+});
+
+describe("curb build --dependency-layer", () => {
+  it.concurrent("runs against a project node_modules pruned to the recorded build inputs", () => {
+    expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
+    expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
+    expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
+  });
+
+  it.concurrent("treats a changed mcp.servers.json as app content, not an escape, writing only app-layer files", async () => {
+    const changed = '{"servers":[{"id":"changed","url":"https://example.invalid/mcp"}]}\n';
+    const undo = edit(projectRoot, "mcp.servers.json", () => changed);
+    try {
+      const hitOut = join(outRoot, "hit-mcp");
+      const hit: BuildResult = await runCurbBuild({ projectRoot, outDir: hitOut, dependencyLayer: descriptorPath });
+      const written = listFiles(hitOut).map((file) => toPosix(relative(hitOut, file)));
+      expect(written).toContain(MANIFEST_FILENAME);
+      expect(written).toContain(layout().mcpServers);
+      expect(written.filter((path) => !isApp(path))).toEqual([]);
+      expect(hit.layers).toEqual({
+        mode: "hit",
+        dependencyFiles: manifest().files.filter((file) => !isApp(file.path)).length,
+        buildInputs: buildInputs().inputs.length,
+      });
+
+      // The emitted manifest with only that entry, and therefore treeDigest, changed.
+      const expected = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest;
+      const entry = expected.files.find((file) => file.path === layout().mcpServers);
+      expect(entry).toBeDefined();
+      entry!.digest = sha256(Buffer.from(changed));
+      entry!.size = Buffer.byteLength(changed);
+      expected.treeDigest = treeDigest(expected.files);
+
+      const built = readFileSync(join(hitOut, MANIFEST_FILENAME), "utf8");
+      expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
+      expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
+    } finally {
+      undo();
+    }
+  }, 120_000);
+
+  // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the
+  // CLI's exit-75 escape contract end to end in a hardlinked sibling copy so it runs concurrently.
+  it.concurrent("exits 75 from the CLI with one stderr JSON line and leaves --out untouched", async () => {
+    const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
+    clonePrunedProject(projectRoot, escapeProject);
+    edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
+    const outDir = join(outRoot, "cli-out");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "sentinel"), "left alone\n");
+    try {
+      const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
+        cwd: escapeProject,
+      });
+      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
+      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toEqual({
+        code: "layer_escape",
+        reason: "unresolved_import",
+        path: "layer-unused",
+      });
+      expect(readdirSync(outDir)).toEqual(["sentinel"]);
+    } finally {
+      removeInBackground(escapeProject);
+    }
+  }, 180_000);
+
+  it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs", async () => {
+    await materializedPromise;
+  }, 300_000);
 });

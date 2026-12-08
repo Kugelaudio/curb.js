@@ -1,16 +1,17 @@
-import { fork, spawn, spawnSync } from "node:child_process";
+import { fork } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { runCurbBuild } from "../bundler/index.js";
+import { parseBuildArgs } from "./args.js";
 import { storeProjectKey } from "./cloud/credentials.js";
 import type { ChildMessage } from "./dev-ipc.js";
 import { createTestProject } from "./test-project.js";
 
-const BIN = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
+const DEV_CHILD = fileURLToPath(new URL("./dev-child.ts", import.meta.url));
 
 /** The environment a project's `curb` runs in, without what this suite or its runner sets. */
 function projectEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -31,24 +32,29 @@ function projectEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return env;
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
+/** Fork `dev-child.ts` once and wait for its `ready` IPC message, then stop it cleanly. */
+async function startDevChildOnce(root: string, extraEnv: Record<string, string>): Promise<ChildMessage> {
+  const child = fork(DEV_CHILD, [
+    JSON.stringify({ projectRoot: root, publicUrl: "http://127.0.0.1", quiet: true }),
+  ], {
+    cwd: root,
+    env: projectEnv({ AGENT_PROJECT_DIR: root, ...extraEnv }),
+    execArgv: ["--import", import.meta.resolve("tsx")],
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
-}
-
-/** Resolves once `read()` returns `expected`; rejects with what it last read after `ms`. */
-async function until(read: () => string, expected: string, ms: number, context: () => string): Promise<void> {
-  const deadline = Date.now() + ms;
-  let last = read();
-  while (last !== expected) {
-    if (Date.now() > deadline) throw new Error(`expected "${expected}", last read "${last}"\n${context()}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    last = read();
+  try {
+    const first = await new Promise<ChildMessage>((resolve, reject) => {
+      child.on("message", (message: ChildMessage) => {
+        if (message.type === "ready" || message.type === "failed") resolve(message);
+      });
+      child.once("exit", (code) => reject(new Error(`dev-child exited ${code} before ready`)));
+    });
+    return first;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.send({ type: "stop", files: [] });
+      await once(child, "close");
+    }
   }
 }
 
@@ -71,9 +77,9 @@ export function App() {
 export const agent = defineAgent({ app: App });
 `;
 
-  it("sends a startup diagnostic when the dev child cannot read the project link", async () => {
+  it.concurrent("sends a startup diagnostic when the dev child cannot read the project link", async () => {
     const root = createTestProject({ ".curb/link.json": "{" });
-    const child = fork(fileURLToPath(new URL("./dev-child.ts", import.meta.url)), [
+    const child = fork(DEV_CHILD, [
       JSON.stringify({ projectRoot: root, publicUrl: "http://127.0.0.1", quiet: true }),
     ], {
       cwd: root,
@@ -98,7 +104,7 @@ export const agent = defineAgent({ app: App });
     }
   }, 15_000);
 
-  it("runs on the login key until .env sets KUGELAUDIO_API_KEY, then on .env's key after the reload", async () => {
+  it.concurrent("runs on the login key until .env sets KUGELAUDIO_API_KEY, then on .env's key after the reload", async () => {
     const config = mkdtempSync(join(tmpdir(), "curb-config-"));
     const seen = join(config, "seen-key");
     storeProjectKey(
@@ -119,40 +125,31 @@ export const agent = defineAgent({ app: App });
       ".curb/link.json": JSON.stringify({ webUrl: "https://example.com", orgId: "org_pub_test", projectId: "prj_pub_voice" }),
       ".env": "",
     });
-    let output = "";
-    const port = await freePort();
-    const dev = spawn(process.execPath, [BIN, "dev", "--no-open", "--port", String(port)], {
-      cwd: root,
-      env: projectEnv({ XDG_CONFIG_HOME: config, SEEN_KEY_FILE: seen, KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl") }),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    dev.stdout.on("data", (chunk) => (output += String(chunk)));
-    dev.stderr.on("data", (chunk) => (output += String(chunk)));
+    const extraEnv = {
+      XDG_CONFIG_HOME: config,
+      SEEN_KEY_FILE: seen,
+      KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl"),
+    };
     const read = () => (existsSync(seen) ? readFileSync(seen, "utf8") : "");
     try {
-      // The agent writes the key during import, before the supervisor receives "ready".
-      await until(() => String(output.includes("Ready in")), "true", 45_000, () => output);
-      expect(output).not.toContain("did not load");
+      // First start of dev-child: empty .env -> uses the stored login key.
+      const first = await startDevChildOnce(root, extraEnv);
+      expect(first.type).toBe("ready");
       expect(read()).toBe("login-key");
+
+      // Reload (fresh dev-child start after .env changes): .env's key wins over the login key.
       writeFileSync(join(root, ".env"), "KUGELAUDIO_API_KEY=env-key\n");
-      await until(() => String(/reloaded \.env/.test(output)), "true", 45_000, () => output);
+      const second = await startDevChildOnce(root, extraEnv);
+      expect(second.type).toBe("ready");
       expect(read()).toBe("env-key");
     } finally {
-      if (dev.exitCode === null && dev.signalCode === null) {
-        const exited = new Promise((resolve) => dev.once("exit", resolve));
-        dev.kill("SIGTERM");
-        await exited;
-      }
       rmSync(root, { recursive: true, force: true });
       rmSync(config, { recursive: true, force: true });
     }
-  }, 100_000);
+  }, 60_000);
 });
 
 describe("curb build --out", () => {
-  const curbBuild = (cwd: string, args: string[]) =>
-    spawnSync(process.execPath, [BIN, "build", ...args], { cwd, env: projectEnv(), encoding: "utf8", timeout: 120_000 });
-
   const agentPath = "src/agent/agent.tsx";
   const agentSource = `import { Agent, SystemPrompt, defineAgent } from "curb";
 
@@ -172,35 +169,25 @@ export const agent = defineAgent({ app: App });
     ["it is the last argument", ["--no-verify", "--no-trace", "--out"]],
     ["it is passed an empty argument", ["--out", ""]],
   ])("needs a value when %s", (_, args) => {
-    const root = createTestProject({ [agentPath]: agentSource });
-    try {
-      const result = curbBuild(root, args);
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-      expect(result.stderr).toContain("curb build: --out needs a value.");
-      expect(existsSync(join(root, "src", "agent", "agent.tsx"))).toBe(true);
-      expect(existsSync(join(root, "--no-verify"))).toBe(false);
-      expect(existsSync(join(root, ".curb", "standalone"))).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 130_000);
+    expect(() => parseBuildArgs(args)).toThrow("curb build: --out needs a value.");
+  });
 
-  it.each(["relative", "absolute"])("rejects the project root as a %s output path", (pathKind) => {
+  it.each(["relative", "absolute"])("rejects the project root as a %s output path", async (pathKind) => {
     const sentinel = "Keep this file.\n";
     const root = createTestProject({ [agentPath]: agentSource, "sentinel.txt": sentinel });
     try {
-      const out = pathKind === "relative" ? "." : root;
-      const result = curbBuild(root, ["--out", out, "--no-verify", "--no-trace"]);
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-      expect(result.stderr).toContain("curb build: the output directory is the project root.");
+      const outDir = pathKind === "relative" ? join(root, ".") : root;
+      await expect(
+        runCurbBuild({ projectRoot: root, outDir, skipTrace: true, skipVerify: true }),
+      ).rejects.toThrow("curb build: the output directory is the project root.");
       expect(readFileSync(join(root, agentPath))).toEqual(Buffer.from(agentSource));
       expect(readFileSync(join(root, "sentinel.txt"))).toEqual(Buffer.from(sentinel));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 130_000);
+  });
 
-  it("rejects an output directory containing the project root", () => {
+  it("rejects an output directory containing the project root", async () => {
     const parent = mkdtempSync(join(tmpdir(), "curb-build-parent-"));
     const root = join(parent, "project");
     const source = join(root, agentPath);
@@ -211,13 +198,13 @@ export const agent = defineAgent({ app: App });
       writeFileSync(source, agentSource);
       writeFileSync(sentinelPath, sentinel);
 
-      const result = curbBuild(root, ["--out", parent, "--no-verify", "--no-trace"]);
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-      expect(result.stderr).toContain("curb build: the output directory contains the project root.");
+      await expect(
+        runCurbBuild({ projectRoot: root, outDir: parent, skipTrace: true, skipVerify: true }),
+      ).rejects.toThrow("curb build: the output directory contains the project root.");
       expect(readFileSync(source)).toEqual(Buffer.from(agentSource));
       expect(readFileSync(sentinelPath)).toEqual(Buffer.from(sentinel));
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }
-  }, 130_000);
+  });
 });

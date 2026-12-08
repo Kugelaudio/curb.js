@@ -3,7 +3,7 @@ import { DECLARATIONS_COMMAND, runDeclarationsChild } from "../bundler/declarati
 import { isLayerEscapeError, LAYER_ESCAPE_EXIT_CODE, layerEscapeLine } from "../bundler/layer-escape.js";
 import { resolveAgentDir, resolveProjectRoot } from "../project.node.js";
 import { curbVersion } from "../version.js";
-import { applyPortFlag, wantsHelp } from "./args.js";
+import { applyPortFlag, parseBuildArgs, wantsHelp } from "./args.js";
 import { prepareProject } from "./prepare-project.js";
 import { runUpgrade } from "./upgrade.js";
 
@@ -254,23 +254,14 @@ async function start(): Promise<void> {
 async function build(): Promise<void> {
   const { runCurbBuild } = await import("../bundler/index.js");
   const args = process.argv.slice(3);
-  const valueOf = (flag: string): string | undefined => {
-    const index = args.indexOf(flag);
-    if (index < 0) return undefined;
-    const value = args[index + 1];
-    if (!value || value.startsWith("--")) {
-      throw new Error(`curb build: ${flag} needs a value.`);
-    }
-    return value;
-  };
-  const emitLayers = valueOf("--emit-layers");
-  const dependencyLayer = valueOf("--dependency-layer");
+  const parsed = parseBuildArgs(args);
+  const { emitLayers, dependencyLayer } = parsed;
 
   const result = await runCurbBuild({
     projectRoot: process.cwd(),
-    outDir: valueOf("--out"),
-    skipTrace: args.includes("--no-trace"),
-    skipVerify: args.includes("--no-verify"),
+    outDir: parsed.outDir,
+    skipTrace: parsed.skipTrace,
+    skipVerify: parsed.skipVerify,
     emitLayers,
     dependencyLayer,
   });

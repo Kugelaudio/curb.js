@@ -124,6 +124,21 @@ export class Throttle {
     return () => void this.slowDown.delete(listener);
   }
 
+  /** Clear accumulated spacing, wait counters and timeout state between independent test runs. */
+  reset(): void {
+    this.until = 0;
+    this.spacingMs = 0;
+    this.nextStartAt = 0;
+    this.sent = 0;
+    this.sentAtSlowDown = 0;
+    this.waits = 0;
+    this.waitedMs = 0;
+    this.timeoutRounds = 0;
+    this.sentAtTimeout = 0;
+    this.notAnswering = null;
+    this.slowDown.clear();
+  }
+
   /** No request is sent for `ms` from now: the backoff after an error that is no rate limit. */
   pause(ms: number): void {
     this.until = Math.max(this.until, this.now() + ms);

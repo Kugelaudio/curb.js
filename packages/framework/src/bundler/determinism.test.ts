@@ -137,4 +137,24 @@ describe("the bundle's assets tree", () => {
     expect(manifest.assets.length).toBeGreaterThan(0);
     for (const asset of manifest.assets) expect(listed.has(asset.path)).toBe(true);
   });
+
+  it("carries every context file the project declares, in the RUNNABLE entry", () => {
+    const declared = projectContextFiles(fixtureProject);
+    expect(declared.length).toBeGreaterThan(0);
+
+    const worker = readFileSync(join(first.outDir, manifestOf(first.outDir).entrypoint), "utf8");
+    for (const src of declared) {
+      const distinctive = readFileSync(join(fixtureProject, "context", src), "utf8")
+        .split("\n")
+        .filter((line) => line.trim().length > 20)[0]!;
+      expect(worker).toContain(distinctive);
+    }
+  });
+
+  it("writes the agent's goals, experiments and hooks into the manifest even with verify skipped, [] when none", () => {
+    const manifest = JSON.parse(readFileSync(join(first.outDir, "curb.bundle.json"), "utf8")) as Record<string, unknown>;
+    expect(manifest.goals).toEqual([]);
+    expect(manifest.experiments).toEqual([]);
+    expect(manifest.hooks).toEqual([]);
+  });
 });

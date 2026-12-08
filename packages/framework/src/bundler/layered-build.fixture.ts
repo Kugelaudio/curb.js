@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,6 +124,28 @@ export function runCli(
   });
 }
 
+export function runCliAsync(
+  cliArgs: string[],
+  options: { nodeArgs?: string[]; env?: Record<string, string>; cwd?: string; bin?: string } = {},
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+  delete env.AGENT_PROJECT_DIR;
+  const bin = options.bin ?? join(frameworkRoot, "bin", "curb.js");
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [...(options.nodeArgs ?? []), bin, ...cliArgs], {
+      cwd: options.cwd ?? projectRoot,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.on("error", rejectPromise);
+    child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
+  });
+}
+
 /** Copy the fixture into a fresh project with its own packages, MCP list and declarations. */
 export function createLayeredProject(): void {
   // Beside the fixture, so `../../../../index.js` from src/agent still reaches the framework.
@@ -157,6 +179,7 @@ export function createLayeredProject(): void {
       'import sharp from "sharp";',
       'import { createVoiceAgentBundle } from "../../../../orchestration.js";',
       "export const nativeProbe = [typeof sharp, typeof createVoiceAgentBundle];",
+      'if (process.env.CURB_TEST_LEAVE_TIMER === "1") setInterval(() => {}, 60_000);',
       readFileSync(agent, "utf8").replace(
         "defineAgent({",
         `defineAgent({\n  goals: ${JSON.stringify(GOALS)},\n  experiments: ${JSON.stringify(EXPERIMENTS)},`,

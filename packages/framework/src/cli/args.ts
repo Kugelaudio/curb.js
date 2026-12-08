@@ -110,3 +110,31 @@ export function applyPortFlag(
   }
   return port;
 }
+
+export type BuildCliArgs = {
+  outDir: string | undefined;
+  skipTrace: boolean;
+  skipVerify: boolean;
+  emitLayers: string | undefined;
+  dependencyLayer: string | undefined;
+};
+
+/** Parse `curb build` CLI arguments (everything after `build`). */
+export function parseBuildArgs(args: readonly string[]): BuildCliArgs {
+  const valueOf = (flag: string): string | undefined => {
+    const index = args.indexOf(flag);
+    if (index < 0) return undefined;
+    const value = args[index + 1];
+    if (!value || value.startsWith("--")) {
+      throw new Error(`curb build: ${flag} needs a value.`);
+    }
+    return value;
+  };
+  return {
+    outDir: valueOf("--out"),
+    skipTrace: args.includes("--no-trace"),
+    skipVerify: args.includes("--no-verify"),
+    emitLayers: valueOf("--emit-layers"),
+    dependencyLayer: valueOf("--dependency-layer"),
+  };
+}

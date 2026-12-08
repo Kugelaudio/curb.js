@@ -39,7 +39,15 @@ async function helloEndpoint() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { origin: `http://127.0.0.1:${port}`, requests: () => requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    requests: () => requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      }),
+  };
 }
 
 const AGENT = `import { Agent, SystemPrompt, defineAgent } from "curb";
@@ -98,22 +106,18 @@ function curb(cwd: string, args: string[], env: Record<string, string>, program 
 }
 
 describe("curb run", () => {
-  const roots: string[] = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-  });
-
-  it("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
+  it.concurrent("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
     const endpoint = await helloEndpoint();
+    const root = createTestProject({
+      "src/agent/agent.tsx": AGENT,
+      "scripts/greets.tsx": SCRIPT,
+      ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
+    });
     try {
-      const root = createTestProject({
-        "src/agent/agent.tsx": AGENT,
-        "scripts/greets.tsx": SCRIPT,
-        ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
-      });
-      roots.push(root);
-
-      const passed = await curb(root, ["run", "scripts/greets.tsx", "0", "--help"], {});
+      const [passed, failed] = await Promise.all([
+        curb(root, ["run", "scripts/greets.tsx", "0", "--help"], {}),
+        curb(root, ["run", "scripts/greets.tsx", "3"], {}),
+      ]);
       expect(passed.status, passed.stderr).toBe(0);
       const [first, ...rest] = passed.stdout.split("\n");
       expect(JSON.parse(first!)).toEqual({ reply: "Hello there.", argv: ["0", "--help"], note: "jsx" });
@@ -121,19 +125,18 @@ describe("curb run", () => {
       expect(endpoint.requests()).toBeGreaterThan(0);
 
       // The script's exit code is the command's.
-      const failed = await curb(root, ["run", "scripts/greets.tsx", "3"], {});
       expect(failed.status).toBe(3);
     } finally {
       await endpoint.close();
+      rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
 
-  it("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
+  it.concurrent("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
     const endpoint = await helloEndpoint();
-    try {
-      const root = createTestProject({
-        "src/agent/agent.tsx": DESK,
-        "src/agent/desk.test.ts": `import { startCall } from "curb/testing";
+    const root = createTestProject({
+      "src/agent/agent.tsx": DESK,
+      "src/agent/desk.test.ts": `import { startCall } from "curb/testing";
 import { expect, it } from "vitest";
 
 it("books through a call", async () => {
@@ -143,33 +146,38 @@ it("books through a call", async () => {
   expect(call.state("desk")).toEqual({ booked: ["Alex"] });
 });
 `,
-        ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
-      });
-      roots.push(root);
+      ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
+    });
+    try {
       const vitest = fileURLToPath(new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url));
 
-      const result = await curb(root, ["run", "--root", root], {}, vitest);
+      const result = await curb(root, ["run", "--no-isolate", "--maxWorkers=1", "--root", root], {}, vitest);
 
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(result.stdout).toContain("1 passed");
     } finally {
       await endpoint.close();
+      rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
 
-  it("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
+  it.concurrent("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
     const root = createTestProject({ "src/agent/agent.tsx": AGENT, "boom.ts": `throw new Error("the harness broke");\n` });
-    roots.push(root);
+    try {
+      const [thrown, missing, usage] = await Promise.all([
+        curb(root, ["run", "boom.ts"], {}),
+        curb(root, ["run", "nope.ts"], {}),
+        curb(root, ["run", "--help"], {}),
+      ]);
+      expect(thrown.status).toBe(1);
+      expect(thrown.stderr).toContain("Error: the harness broke");
 
-    const thrown = await curb(root, ["run", "boom.ts"], {});
-    expect(thrown.status).toBe(1);
-    expect(thrown.stderr).toContain("Error: the harness broke");
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
 
-    const missing = await curb(root, ["run", "nope.ts"], {});
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
-
-    const usage = await curb(root, ["run", "--help"], {});
-    expect(usage.stdout).toContain("Usage: curb run <script> [args...]");
+      expect(usage.stdout).toContain("Usage: curb run <script> [args...]");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 120_000);
 });

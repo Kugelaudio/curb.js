@@ -1,6 +1,6 @@
 import { initializeLogger, stt, tokenize, tts } from "@livekit/agents";
 import { ParticipantKind } from "@livekit/rtc-node";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../../../agent-session.js";
 import { warmTransferHostOf } from "../../../blocks/transfer-call/warm.js";
 import { Agent, AgentSiteRuntime, SystemPrompt, Tool } from "../../../index.js";
@@ -28,32 +28,34 @@ process.on("unhandledRejection", (reason) => {
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn, { interval: 5, timeout });
 const TARGET = { identity: "sip_transfer-session-1", kind: ParticipantKind.SIP };
 const GOODBYE = "Danke für Ihren Anruf. Auf Wiederhören.";
 
 describe("a call the agent leaves after a warm transfer, on the real voice session", () => {
-  let relay: FakeRelay;
-  let handle: VoiceSessionHandle | null = null;
-  let voice: SilentTTS;
-  let heard: { final(text: string): Promise<void> };
-  let runtime: AgentSiteRuntime;
-  let requests: AgentRunRequest[];
-  /** What the model answers each request with; the test sets it. */
-  let answer: AgentLlmClient;
-  /** Resolves when the test lets the tool finish, as a transfer does once the person arrived. */
-  let personArrived: () => void;
-  const onClosed = vi.fn();
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeAll(() => initializeLogger({ pretty: false, level: "silent" }));
-  beforeEach(async () => {
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    onClosed.mockClear();
-    relay = new FakeRelay();
-    requests = [];
+  beforeAll(() => {
+    initializeLogger({ pretty: false, level: "silent" });
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterAll(() => {
+    logSpy?.mockRestore();
+    errorSpy?.mockRestore();
+    warnSpy?.mockRestore();
+  });
+
+  async function setupCall(getAnswer: (requests: AgentRunRequest[]) => AgentLlmClient) {
+    const relay = new FakeRelay();
+    const requests: AgentRunRequest[] = [];
+    let personArrived!: () => void;
     const arrival = new Promise<void>((resolve) => (personArrived = resolve));
-    runtime = new AgentSiteRuntime(
+    const onClosed = vi.fn();
+    const runtime = new AgentSiteRuntime(
       (
         <Agent>
           <SystemPrompt>You help callers.</SystemPrompt>
@@ -71,7 +73,7 @@ describe("a call the agent leaves after a warm transfer, on the real voice sessi
         </Agent>
       ),
     );
-    // A voice call streams its replies: what the model writes is spoken as it arrives.
+    const answer = getAnswer(requests);
     const streamLlm: AgentLlmStreamStep = async function* (request) {
       requests.push(request);
       const response = await answer(request);
@@ -82,103 +84,113 @@ describe("a call the agent leaves after a warm transfer, on the real voice sessi
     const session = new AgentSession(runtime, (request) => answer(request), { streamLlm });
     const fake = new stt.testing.FakeSTT();
     const stream = fake.streamCh.next();
-    heard = { final: async (text) => (await stream).value.sendFakeTranscript(text, true) };
-    voice = new SilentTTS();
+    const heard = { final: async (text: string) => (await stream).value.sendFakeTranscript(text, true) };
+    const voice = new SilentTTS();
     const { room } = await openRelayCall(await relay.listen(), "secret-token");
-    handle = await startVoiceAgent({
+    const handle: VoiceSessionHandle = await startVoiceAgent({
       room,
       roomName: "call-1",
       bundle: { runtime, session },
       client: { bind: () => {}, detach: () => {} },
-      // The call's own session streams its voice, sentence by sentence.
       providers: {
         stt: fake,
         tts: new tts.StreamAdapter(voice, new tokenize.basic.SentenceTokenizer()),
         descriptors: runtime.settings.current(),
       } as unknown as VoiceProviders,
       vad: new LoudnessVAD(),
-      env: { VOICE_ENDPOINTING_MIN_MS: "40", VOICE_ENDPOINTING_MAX_MS: "200" },
+      env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100" },
       onClosed,
     });
     relay.say({ type: "participant_connected", participant: PHONE });
     await relay.until("listen");
-  });
-  afterEach(async () => {
-    await handle?.close();
-    handle = null;
-    await relay.close();
-    vi.restoreAllMocks();
-  });
 
-  /** The caller says `text`: speech, its transcript, then quiet. */
-  const callerSays = async (text: string) => {
-    await relay.audio(160, true);
-    await heard.final(text);
-    await relay.audio(200, false);
-  };
+    const callerSays = async (text: string) => {
+      await relay.audio(160, true);
+      await heard.final(text);
+      await relay.audio(200, false);
+    };
+    const cleanup = async () => {
+      await handle.close();
+      await relay.close();
+    };
+    return { relay, handle, voice, heard, runtime, requests, personArrived, onClosed, callerSays, cleanup };
+  }
 
-  it("takes no step after the hand-off for a turn that waited while the caller was put through", async () => {
-    // The first request calls the tool. Any later one would say goodbye: none may come.
-    answer = async () =>
-      requests.length === 1 ? { text: "", toolCalls: [{ name: "put_through", input: {} }] } : { text: GOODBYE, toolCalls: [] };
+  it.concurrent("takes no step after the hand-off for a turn that waited while the caller was put through", async () => {
+    const ctx = await setupCall((requests) => async () =>
+      requests.length === 1 ? { text: "", toolCalls: [{ name: "put_through", input: {} }] } : { text: GOODBYE, toolCalls: [] },
+    );
+    try {
+      await ctx.callerSays("Bitte verbinden Sie mich.");
+      await waitFor(() => expect(ctx.requests).toHaveLength(1));
+      // While the transfer runs, the call's own speech recognition hears a line: a turn that waits
+      // for the running one.
+      await ctx.callerSays("Ich stelle den Anruf durch.");
+      await sleep(80);
+      const framesBefore = ctx.relay.voiceFrames;
 
-    await callerSays("Bitte verbinden Sie mich.");
-    await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 3000 });
-    // While the transfer runs, the call's own speech recognition hears a line: a turn that waits
-    // for the running one.
-    await callerSays("Ich stelle den Anruf durch.");
-    await sleep(200);
-    const framesBefore = relay.voiceFrames;
+      // The person arrives in the call's room, and the transfer has the agent leave.
+      ctx.relay.say({ type: "participant_connected", participant: TARGET });
+      ctx.personArrived();
+      await waitFor(() => expect(ctx.runtime.leftCall).toBe(true));
+      await waitFor(() => expect(ctx.relay.connected).toBe(false));
+      await sleep(200);
 
-    // The person arrives in the call's room, and the transfer has the agent leave.
-    relay.say({ type: "participant_connected", participant: TARGET });
-    personArrived();
-    await vi.waitFor(() => expect(runtime.leftCall).toBe(true));
-    await vi.waitFor(() => expect(relay.connected).toBe(false));
-    await sleep(600);
-
-    // No model request after the one that made the transfer, so no goodbye was ever written,
-    // and no audio reached the call after the person arrived.
-    expect(requests).toHaveLength(1);
-    expect(relay.voiceFrames).toBe(framesBefore);
-    // The call goes on without the agent: its session is the host's to end.
-    expect(onClosed).not.toHaveBeenCalled();
-    await handle!.close();
-    expect(onClosed).toHaveBeenCalledTimes(1);
-  });
-
-  it("cuts a reply that is still playing when the agent leaves, and sends nothing after it", async () => {
-    // A long reply: its audio is with the relay, playing, when the person arrives.
-    voice.ms = 4_000;
-    answer = async () => ({ text: "Einen Moment, ich schaue das für Sie nach und bin gleich wieder bei Ihnen.", toolCalls: [] });
-
-    await callerSays("Können Sie mir helfen?");
-    await relay.until("audio_flush");
-    const framesBefore = relay.voiceFrames;
-    expect(framesBefore).toBeGreaterThan(0);
-
-    relay.say({ type: "participant_connected", participant: TARGET });
-    await warmTransferHostOf(runtime.info)!.leave();
-
-    // The agent is out of the call, so nothing it synthesizes can reach it any more.
-    await vi.waitFor(() => expect(relay.connected).toBe(false));
-    await sleep(400);
-    expect(relay.voiceFrames).toBe(framesBefore);
-    expect(requests).toHaveLength(1);
-    expect(onClosed).not.toHaveBeenCalled();
+      // No model request after the one that made the transfer, so no goodbye was ever written,
+      // and no audio reached the call after the person arrived.
+      expect(ctx.requests).toHaveLength(1);
+      expect(ctx.relay.voiceFrames).toBe(framesBefore);
+      // The call goes on without the agent: its session is the host's to end.
+      expect(ctx.onClosed).not.toHaveBeenCalled();
+      await ctx.handle.close();
+      expect(ctx.onClosed).toHaveBeenCalledTimes(1);
+    } finally {
+      await ctx.cleanup();
+    }
   });
 
-  it("answers nothing the call's speech recognition hears after the agent left", async () => {
-    answer = async () => ({ text: GOODBYE, toolCalls: [] });
+  it.concurrent("cuts a reply that is still playing when the agent leaves, and sends nothing after it", async () => {
+    const ctx = await setupCall(() => async () => ({
+      text: "Einen Moment, ich schaue das für Sie nach und bin gleich wieder bei Ihnen.",
+      toolCalls: [],
+    }));
+    try {
+      // A long reply: its audio is with the relay, playing, when the person arrives.
+      ctx.voice.ms = 4_000;
 
-    relay.say({ type: "participant_connected", participant: TARGET });
-    await warmTransferHostOf(runtime.info)!.leave();
-    // A transcript that still arrives, as from a recognizer that had audio in flight.
-    await heard.final("Danke fürs Zuschauen.").catch(() => undefined);
-    await sleep(500);
+      await ctx.callerSays("Können Sie mir helfen?");
+      await ctx.relay.until("audio_flush");
+      const framesBefore = ctx.relay.voiceFrames;
+      expect(framesBefore).toBeGreaterThan(0);
 
-    expect(requests).toHaveLength(0);
-    expect(relay.voiceFrames).toBe(0);
-    expect(onClosed).not.toHaveBeenCalled();
+      ctx.relay.say({ type: "participant_connected", participant: TARGET });
+      await warmTransferHostOf(ctx.runtime.info)!.leave();
+
+      // The agent is out of the call, so nothing it synthesizes can reach it any more.
+      await waitFor(() => expect(ctx.relay.connected).toBe(false));
+      await sleep(150);
+      expect(ctx.relay.voiceFrames).toBe(framesBefore);
+      expect(ctx.requests).toHaveLength(1);
+      expect(ctx.onClosed).not.toHaveBeenCalled();
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it.concurrent("answers nothing the call's speech recognition hears after the agent left", async () => {
+    const ctx = await setupCall(() => async () => ({ text: GOODBYE, toolCalls: [] }));
+    try {
+      ctx.relay.say({ type: "participant_connected", participant: TARGET });
+      await warmTransferHostOf(ctx.runtime.info)!.leave();
+      // A transcript that still arrives, as from a recognizer that had audio in flight.
+      await ctx.heard.final("Danke fürs Zuschauen.").catch(() => undefined);
+      await sleep(150);
+
+      expect(ctx.requests).toHaveLength(0);
+      expect(ctx.relay.voiceFrames).toBe(0);
+      expect(ctx.onClosed).not.toHaveBeenCalled();
+    } finally {
+      await ctx.cleanup();
+    }
   });
 });

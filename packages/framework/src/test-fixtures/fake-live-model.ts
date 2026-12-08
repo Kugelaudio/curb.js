@@ -31,7 +31,7 @@ export async function startFakeLiveModel(options: { greeting?: string; drops?: b
     send({ type, delta, start_ms: clockMs, end_ms: clockMs + ms });
     clockMs += ms;
   };
-  const say = async (text: string, wordMs = 30) => {
+  const say = async (text: string, wordMs = 5) => {
     // A pause longer than LiveKit's 800 ms: this is a new line, not the last one going on.
     clockMs += 1000;
     for (const word of text.split(" ")) {
