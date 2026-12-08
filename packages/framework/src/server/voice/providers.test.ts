@@ -195,6 +195,10 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
     });
     const plain = await buildVoiceStt({ descriptor: kugelaudio.stt(), env: { ...ALL_KEYS, KUGELAUDIO_API_BASE: undefined } });
     expect((plain as KugelSTT).config).toEqual({ apiBase: "https://api.kugelaudio.com", apiKey: "kugel-key" });
+    expect(plain.capabilities.manualFlush).toBeFalsy();
+    const curbEnded = await buildVoiceStt({ descriptor: kugelaudio.stt({ turnDetection: "curb" }), env: ALL_KEYS });
+    expect((curbEnded as KugelSTT).config.turnDetection).toBe("curb");
+    expect(curbEnded.capabilities.manualFlush).toBe(true);
   });
 
   it("refuses a Kugel Ear language it does not transcribe, before any call", async () => {

@@ -104,8 +104,8 @@ Kugel Ear 1.
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `language` | `string` | detects German or English | `"de"`, or `"de,fr"` to detect among several, expecting the first. Supported: de, en, fr, it, es, pt, nl, pl, ro |
-| `turnDetection` | `"kugelturn"`, `"vad"` | `"kugelturn"` | What ends a caller's turn: KugelTurn hears when the speaker finished; `vad` waits for a second of pause |
-| `turnDetectionLevel` | `"responsive"`, `"conservative"` | `"responsive"` | `conservative` holds longer through a pause mid-thought |
+| `turnDetection` | `"kugelturn"`, `"vad"`, `"curb"` | `"kugelturn"` | What ends a caller's turn: KugelTurn hears when the speaker finished; `vad` is the service waiting for a second of pause; `curb` is Curb's own voice detector and the pause of `VOICE_ENDPOINTING_MIN_MS`, which answers sooner but also after a pause mid-sentence ([Turn-taking](../voice.md#turn-taking)) |
+| `turnDetectionLevel` | `"responsive"`, `"conservative"` | `"responsive"` | `conservative` holds longer through a pause mid-thought. Only with `turnDetection: "kugelturn"` |
 | `boostedPhrases` | `string[]` | | Names and terms to spell the way you write them ([Pronunciation](../pronunciation.md)) |
 | `dictionaryIds` | `number[]` | every active dictionary | Dictionaries used as vocabulary; `[]` for none |
 | `projectId` | `number` | the key's project | The project whose dictionaries apply |
@@ -131,6 +131,7 @@ Kugel Ear 1.
 
 | Version | Changes |
 |---|---|
+| Unreleased | `kugelaudio.stt()` takes `turnDetection: "curb"` |
 | Unreleased | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
 | Unreleased | `kugelaudio.search()` added |
 | Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
