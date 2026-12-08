@@ -84,10 +84,9 @@ export class CurbLLMStub extends llm.LLM {
  * nothing may run on a turn that is not over. LiveKit would otherwise start a reply on each
  * STT final before the turn is committed, and `CurbVoiceAgent.llmNode` runs the whole Curb
  * turn: its tools run and its user message enters the history even when LiveKit then
- * discards that reply because the caller kept talking. */
-// Frozen: every session of the process shares it, so a `pipeline.session` hook that writes to it
-// must not change it for every later call.
-export const NO_PREEMPTIVE_GENERATION = Object.freeze({ enabled: false } as const);
+ * discards that reply because the caller kept talking. A fresh object per session: a
+ * `pipeline.session` hook may edit the one it is given, and no other call sees that edit. */
+export const noPreemptiveGeneration = (): { enabled: boolean } => ({ enabled: false });
 
 export type CurbAgentCallbacks = {
   /** The model chose to say nothing this turn — the host arms the check-in.
