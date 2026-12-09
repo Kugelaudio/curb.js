@@ -170,12 +170,14 @@ export type OpenaiCompatibleOptions = {
   body?: Record<string, JsonValue | undefined>;
 };
 
+/** A text-to-speech choice, as a `.tts()` factory returns it and the `tts` prop takes it. */
 export type TtsDescriptor =
   | { provider: "kugelaudio"; kind: "tts"; options: KugelaudioTtsOptions }
   | { provider: "elevenlabs"; kind: "tts"; options: ElevenlabsTtsOptions }
   | { provider: "cartesia"; kind: "tts"; options: CartesiaTtsOptions }
   | { provider: "openai"; kind: "tts"; options: OpenaiTtsOptions };
 
+/** A speech-to-text choice, as a `.stt()` factory returns it and the `stt` prop takes it. */
 export type SttDescriptor =
   | { provider: "kugelaudio"; kind: "stt"; options: KugelaudioSttOptions }
   | { provider: "azure"; kind: "stt"; options: AzureSttOptions }
@@ -183,6 +185,7 @@ export type SttDescriptor =
   | { provider: "elevenlabs"; kind: "stt"; options: ElevenlabsSttOptions }
   | { provider: "openai"; kind: "stt"; options: OpenaiSttOptions };
 
+/** A language model choice, as the `llm` prop takes it. */
 export type LlmDescriptor =
   | { provider: "kugelaudio"; kind: "llm"; options: KugelaudioLlmOptions & { model: KugelaudioLlmModel } }
   | { provider: "anthropic"; kind: "llm"; options: { model: string } }
@@ -237,8 +240,11 @@ export type OpenaiS2sOptions = {
 /** Which wire a model speaks decides how it hands work to Curb; the agent never sees the difference. */
 export type S2sDescriptor = { provider: "openai"; kind: "s2s"; protocol: "live" | "realtime"; options: OpenaiS2sOptions };
 
+/** The providers a {@link TtsDescriptor} can name. */
 export type TtsProviderId = TtsDescriptor["provider"];
+/** The providers a {@link SttDescriptor} can name. */
 export type SttProviderId = SttDescriptor["provider"];
+/** The providers a {@link LlmDescriptor} can name. */
 export type LlmProviderId = LlmDescriptor["provider"];
 
 /** The provider props `<Agent>` and `<Skill>` accept. */
