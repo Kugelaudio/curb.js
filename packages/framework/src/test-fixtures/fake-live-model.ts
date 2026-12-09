@@ -31,6 +31,7 @@ export async function startFakeLiveModel(options: { greeting?: string; drops?: b
     send({ type, delta, start_ms: clockMs, end_ms: clockMs + ms });
     clockMs += ms;
   };
+  const SILENCE_800MS = Buffer.alloc(24 * 2 * 800).toString("base64");
   const say = async (text: string, wordMs = 5) => {
     // A pause longer than LiveKit's 800 ms: this is a new line, not the last one going on.
     clockMs += 1000;
@@ -39,8 +40,10 @@ export async function startFakeLiveModel(options: { greeting?: string; drops?: b
       const samples = new Int16Array(24 * wordMs);
       samples.fill(4000);
       send({ type: "session.output_audio.delta", delta: Buffer.from(samples.buffer).toString("base64") });
-      await new Promise((resolve) => setTimeout(resolve, wordMs));
+      await new Promise((resolve) => setTimeout(resolve, 1));
     }
+    // 800 ms of silent PCM closes LiveKit's FixedGate immediately instead of waiting on AUDIO_TIMEOUT.
+    send({ type: "session.output_audio.delta", delta: SILENCE_800MS });
   };
 
   /** Connections the model refused at the handshake (`refuses`: the HTTP status it answers with). */

@@ -1,4 +1,4 @@
-import { Agent, fetch as undiciFetch, getGlobalDispatcher } from "undici";
+import type { Agent, fetch as UndiciFetch } from "undici";
 
 /**
  * How long an idle connection to the model provider is kept for the next request.
@@ -12,16 +12,25 @@ import { Agent, fetch as undiciFetch, getGlobalDispatcher } from "undici";
  */
 export const LLM_KEEP_ALIVE_MS = 30_000;
 
-/** Where `bin/dispatcher-snapshot.js` records Node's own default dispatcher. */
+/** Where Node's fetch/undici stores its global dispatcher, and where `bin/dispatcher-snapshot.js`
+ * records Node's own default dispatcher before any project code runs. */
+const GLOBAL_DISPATCHER = Symbol.for("undici.globalDispatcher.1");
 const NODE_DEFAULT_DISPATCHER = Symbol.for("curb.nodeDefaultDispatcher");
+
+type UndiciModule = { Agent: typeof Agent; fetch: typeof UndiciFetch };
+let undiciPromise: Promise<UndiciModule> | undefined;
+function loadUndici(): Promise<UndiciModule> {
+  return (undiciPromise ??= import("undici"));
+}
 
 /** Whether requests would go out over Node's default dispatcher, by identity: the one recorded
  * before any project code ran. Any other global dispatcher is the application's transport and
  * is kept; so is every dispatcher when none was recorded (Curb used without its CLI, a proxy from
  * `NODE_USE_ENV_PROXY`, a preload that installed one). */
 export function usesDefaultTransport(): boolean {
-  const nodeDefault = (globalThis as Record<symbol, unknown>)[NODE_DEFAULT_DISPATCHER];
-  return nodeDefault !== undefined && getGlobalDispatcher() === nodeDefault;
+  const store = globalThis as Record<symbol, unknown>;
+  const nodeDefault = store[NODE_DEFAULT_DISPATCHER];
+  return nodeDefault !== undefined && store[GLOBAL_DISPATCHER] === nodeDefault;
 }
 
 /**
@@ -35,15 +44,16 @@ export function usesDefaultTransport(): boolean {
  */
 export function createKeepAliveFetch(idleMs: number): typeof globalThis.fetch {
   let dispatcher: Agent | undefined;
-  return (input, init) => {
+  return async (input, init) => {
     if (!usesDefaultTransport()) return globalThis.fetch(input, init);
-    dispatcher ??= new Agent({ keepAliveTimeout: idleMs, keepAliveMaxTimeout: idleMs });
+    const { Agent: UndiciAgent, fetch: undiciFetch } = await loadUndici();
+    dispatcher ??= new UndiciAgent({ keepAliveTimeout: idleMs, keepAliveMaxTimeout: idleMs });
     // undici's Request and Response are the classes Node's own fetch is built from; the DOM
     // lib types them separately.
-    return undiciFetch(
+    return (await undiciFetch(
       input as Parameters<typeof undiciFetch>[0],
       { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher },
-    ) as unknown as Promise<Response>;
+    )) as unknown as Response;
   };
 }
 

@@ -294,17 +294,19 @@ async function callOn(s2s: S2sDescriptor, options: CallOptions, started: () => b
     ...(options.firstTurn ? { firstTurn: options.firstTurn } : {}),
     ...(options.agentTrack?.tts ? { providers: { tts: options.agentTrack.tts } as never } : {}),
     s2sTimings: {
-      answerWindowMs: 300,
-      goodbyeStoppedMs: 150,
-      connOptions: { maxRetry: 1, retryIntervalMs: 50, timeoutMs: 2_000 },
+      answerWindowMs: 150,
+      goodbyeStoppedMs: 80,
+      connOptions: { maxRetry: 1, retryIntervalMs: 30, timeoutMs: 2_000 },
     },
   });
   await until(started, "the session started");
-  // A live microphone: LiveKit ends a caller's line after 800 ms of it with no new words.
+  // A live microphone: LiveKit ends a caller's line after 800 ms of audio silence (measured by
+  // frame sample duration, not wall clock), so pushing 100 ms frames every 15 ms triggers the same
+  // 800 ms gate in ~120 ms instead of waiting a real 800 ms per line.
   // `speaking` puts the caller's voice on it, with no transcript: OpenAI Live allows a session to
   // send the caller's transcript only once their line is done, and to send no speech-start event.
   const mic = { speaking: false };
-  const microphone = setInterval(() => page.input?.push(mic.speaking ? SPEECH : Buffer.alloc(3200)), 100);
+  const microphone = setInterval(() => page.input?.push(mic.speaking ? SPEECH : Buffer.alloc(3200)), 15);
   const said = (role: "user" | "assistant") => session.messages.filter((m) => m.role === role && m.content && !("kind" in m && m.kind)).map((m) => m.content);
   scope().open.push(async () => {
     clearInterval(microphone);
@@ -422,7 +424,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     const { model, said, llm } = await call();
     await until(() => model.appendedBytes() > 0, "audio reached the model");
     model.callerSays("Hello there.");
-    await sleep(50);
+    await sleep(25);
     await model.say("Hi, how can I help?");
     await until(() => said("user").length >= 1 && said("assistant").length >= 1, "the lines were recorded");
     model.callerSays("Just checking.");
@@ -501,7 +503,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("joins a line a pause cut in two", async () => {
     const { model, said } = await call();
     model.callerSays("My number is P");
-    await sleep(1000);
+    await until(() => said("user").includes("My number is P"), "the first part was recorded", 3000);
     model.callerSays("1234.");
     await until(() => said("user").join(" ").includes("1234."), "the second part was recorded", 3000);
     expect(said("user")).toEqual(["My number is P 1234."]);
@@ -509,7 +511,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
 
   callIt("asks llm after a quiet spell, so a goodbye the model answered alone still ends the call", async () => {
     const { model, closed, llm, said } = await call({
-      quietMs: 200,
+      quietMs: 100,
       steps: [{ calls: [{ name: "end_call", input: { goodbye: "Thanks, bye." } }] }],
     });
     model.callerSays("That's all, bye.");
@@ -522,27 +524,27 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   });
 
   callIt("stays on the call and says nothing when llm finds it is not over", async () => {
-    const { model, closed, llm, said } = await call({ quietMs: 150, steps: [{ text: "Waiting." }] });
+    const { model, closed, llm, said } = await call({ quietMs: 80, steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
     await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
     await model.say("Take your time.");
     await until(() => said("assistant").includes("Take your time."), "the model answered alone");
     await until(() => llm.mock.calls.length === 1, "llm was asked", 8000);
-    await sleep(150);
+    await sleep(100);
     expect(closed).not.toHaveBeenCalled();
     expect(model.commentary()).toEqual([]);
   });
 
   callIt("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
-    const { model, llm, said, mic } = await call({ quietMs: 250, steps: [{ text: "How many people is the table for?" }] });
+    const { model, llm, said, mic } = await call({ quietMs: 120, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me find it.");
     await until(() => said("user").includes("Let me find it."), "the caller line was recorded", 8_000);
     await model.say("Sure, take your time.");
     await until(() => said("assistant").includes("Sure, take your time."), "the model answered alone");
     mic.speaking = true;
-    await sleep(400);
+    await sleep(200);
     mic.speaking = false;
-    await sleep(400);
+    await sleep(200);
     // The caller spoke after that line: the model answers them, so nothing checks in for it.
     expect(llm).not.toHaveBeenCalled();
     expect(model.commentary()).toEqual([]);
@@ -552,24 +554,24 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   });
 
   callIt("checks in once per line of the model's, however long the quiet lasts", async () => {
-    const { model, llm, said } = await call({ quietMs: 150, steps: [{ text: "Waiting." }] });
-    model.callerSays("Let me think.");
-    await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
-    await model.say("Take your time.");
-    await until(() => said("assistant").includes("Take your time."), "the model answered alone");
-    await until(() => llm.mock.calls.length === 1, "llm was asked");
-    await sleep(250);
-    expect(llm).toHaveBeenCalledTimes(1);
-  });
-
-  callIt("gives the model nothing to say from a check-in that did not end the call", async () => {
-    const { model, llm, said, closed, record } = await call({ quietMs: 150, steps: [{ text: "How many people is the table for?" }] });
+    const { model, llm, said } = await call({ quietMs: 80, steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
     await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
     await model.say("Take your time.");
     await until(() => said("assistant").includes("Take your time."), "the model answered alone");
     await until(() => llm.mock.calls.length === 1, "llm was asked");
     await sleep(150);
+    expect(llm).toHaveBeenCalledTimes(1);
+  });
+
+  callIt("gives the model nothing to say from a check-in that did not end the call", async () => {
+    const { model, llm, said, closed, record } = await call({ quietMs: 80, steps: [{ text: "How many people is the table for?" }] });
+    model.callerSays("Let me think.");
+    await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
+    await model.say("Take your time.");
+    await until(() => said("assistant").includes("Take your time."), "the model answered alone");
+    await until(() => llm.mock.calls.length === 1, "llm was asked");
+    await sleep(100);
     expect(model.commentary()).toEqual([]);
     expect(closed).not.toHaveBeenCalled();
     expect(said("assistant")).toEqual(["Take your time."]);
@@ -598,7 +600,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     await until(() => closed.mock.calls.length === 1, "the call ended");
     const starts = model.received.filter((event) => event.type === "session.start").length;
     expect(starts).toBeLessThanOrEqual(6);
-    await sleep(150);
+    await sleep(100);
     expect(model.received.filter((event) => event.type === "session.start").length).toBe(starts);
   });
 
@@ -610,7 +612,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     // The fake model says the whole commentary: that is its opening line.
     await until(() => spoken.length === 1, "the model's opening was transcribed");
     model.callerSays("Hi.");
-    await sleep(100);
+    await sleep(50);
     expect(said("assistant")).toEqual(["Hello, this is the claims line."]);
     expect(record.turns.filter((turn) => turn.speaker === "agent").map((turn) => turn.text)).toEqual(["Hello, this is the claims line."]);
     expect(model.commentary()).toHaveLength(1);
