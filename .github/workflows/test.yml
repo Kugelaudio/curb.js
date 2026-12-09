@@ -164,7 +164,8 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
-          - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' }}
+          # Not when both keys are the same: two steps uploading one name at once fail the job.
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' && steps.decide.outputs.key_framework_unit != steps.decide.outputs.key_framework }}
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_framework_unit }}
