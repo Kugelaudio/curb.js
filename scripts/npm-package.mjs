@@ -180,7 +180,9 @@ export function verifyPackedTarball(tarball, directory, expectedName) {
     const entries = readdirSync(packed).sort();
     const expectedEntries = SHIPPED[directory];
     if (!expectedEntries) throw new Error(`unknown package directory: ${directory}`);
-    if (entries.join("\n") !== expectedEntries.join("\n")) {
+    // Release builds invoked with --notes also stamp RELEASE_NOTES.md at the package root.
+    const entriesWithoutNotes = entries.filter((entry) => entry !== NOTES);
+    if (entriesWithoutNotes.join("\n") !== expectedEntries.join("\n")) {
       throw new Error(`${expectedName} top-level files [${entries.join(", ")}] did not match expected [${expectedEntries.join(", ")}]`);
     }
     const manifest = JSON.parse(readFileSync(join(packed, MANIFEST), "utf8"));

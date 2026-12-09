@@ -294,7 +294,7 @@ async function callOn(s2s: S2sDescriptor, options: CallOptions, started: () => b
     ...(options.firstTurn ? { firstTurn: options.firstTurn } : {}),
     ...(options.agentTrack?.tts ? { providers: { tts: options.agentTrack.tts } as never } : {}),
     s2sTimings: {
-      answerWindowMs: 150,
+      answerWindowMs: 400,
       goodbyeStoppedMs: 80,
       connOptions: { maxRetry: 1, retryIntervalMs: 30, timeoutMs: 2_000 },
     },
