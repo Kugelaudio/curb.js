@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { discoverAgent } from "../agent.node.js";
 import { formatAuthoringDiagnostic } from "../authoring.js";
 import { anthropic, azure, elevenlabs, kugelaudio, openai, openaiCompatible } from "../providers.js";
@@ -171,39 +171,34 @@ describe("what the agent's providers need", () => {
   });
 
   it("lists the key a <WebSearch provider> declares, set or missing, without asking the network", () => {
-    const fetch = globalThis.fetch;
     let asked = 0;
-    globalThis.fetch = (async () => {
+    vi.stubGlobal("fetch", async () => {
       asked += 1;
       return new Response("{}");
-    }) as typeof fetch;
-    try {
-      const search = async () => [];
-      const runtime = new AgentSiteRuntime(
-        <Agent>
-          <WebSearch provider={{ id: "intranet", key: "INTRANET_TOKEN", search }} />
-          <WebSearch name="news" provider={{ id: "keyless", search }} />
-        </Agent>,
-      );
-      const uses = [{ where: "", settings: { llm: kugelaudio.llm() }, ...searchesOf(runtime) }];
-      expect(uses[0]!.search).toEqual([{ provider: "intranet", key: "INTRANET_TOKEN" }]);
-      expect(providerKeys(uses, { KUGELAUDIO_API_KEY: "k" })).toEqual([
-        { name: "KUGELAUDIO_API_KEY", set: true, neededBy: "llm kugelaudio", optional: false },
-        { name: "INTRANET_TOKEN", set: false, neededBy: "search intranet", optional: false },
-      ]);
-      // Plain <WebSearch /> declares KugelAudio's key, which the llm already lists.
-      const plain = new AgentSiteRuntime(
-        <Agent>
-          <WebSearch />
-        </Agent>,
-      );
-      expect(providerKeys([{ where: "/news", settings: {}, ...searchesOf(plain) }], {})).toEqual([
-        { name: "KUGELAUDIO_API_KEY", set: false, neededBy: "search kugelaudio in /news", optional: false },
-      ]);
-      expect(asked).toBe(0);
-    } finally {
-      globalThis.fetch = fetch;
-    }
+    });
+    const search = async () => [];
+    const runtime = new AgentSiteRuntime(
+      <Agent>
+        <WebSearch provider={{ id: "intranet", key: "INTRANET_TOKEN", search }} />
+        <WebSearch name="news" provider={{ id: "keyless", search }} />
+      </Agent>,
+    );
+    const uses = [{ where: "", settings: { llm: kugelaudio.llm() }, ...searchesOf(runtime) }];
+    expect(uses[0]!.search).toEqual([{ provider: "intranet", key: "INTRANET_TOKEN" }]);
+    expect(providerKeys(uses, { KUGELAUDIO_API_KEY: "k" })).toEqual([
+      { name: "KUGELAUDIO_API_KEY", set: true, neededBy: "llm kugelaudio", optional: false },
+      { name: "INTRANET_TOKEN", set: false, neededBy: "search intranet", optional: false },
+    ]);
+    // Plain <WebSearch /> declares KugelAudio's key, which the llm already lists.
+    const plain = new AgentSiteRuntime(
+      <Agent>
+        <WebSearch />
+      </Agent>,
+    );
+    expect(providerKeys([{ where: "/news", settings: {}, ...searchesOf(plain) }], {})).toEqual([
+      { name: "KUGELAUDIO_API_KEY", set: false, neededBy: "search kugelaudio in /news", optional: false },
+    ]);
+    expect(asked).toBe(0);
   });
 
   it("reads the providers from the rendered agent", async () => {

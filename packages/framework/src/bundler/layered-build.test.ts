@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as nodeModule from "node:module";
@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, treeDigest } from "./bundle-digest.js";
 import { runCurbBuild, type BuildResult } from "./index.js";
@@ -141,9 +142,25 @@ let descriptorPath: string;
 let materializedPromise: Promise<void>;
 let cliEscapePromise: Promise<void>;
 let hitMcpPromise: Promise<void>;
+const execFileAsync = promisify(execFile);
+
+/** Native `rm -rf` on POSIX avoids walking tens of thousands of hardlinked node_modules entries
+ * through Node's 4-thread libuv pool (~0.2 s vs ~9 s); falls back to `fs/promises.rm` elsewhere. */
+async function fastRm(target: string): Promise<void> {
+  if (process.platform !== "win32") {
+    try {
+      await execFileAsync("rm", ["-rf", target]);
+      return;
+    } catch {
+      // Fall back to Node's recursive rm below.
+    }
+  }
+  await rm(target, { recursive: true, force: true });
+}
+
 const deferredRemovals: Promise<void>[] = [];
 const removeInBackground = (dir: string): void => {
-  deferredRemovals.push(rm(dir, { recursive: true, force: true }).catch(() => {}));
+  deferredRemovals.push(fastRm(dir).catch(() => {}));
 };
 
 async function runManagedVoiceRunner(): Promise<string> {
@@ -305,9 +322,17 @@ beforeAll(async () => {
   createLayeredProject();
   spy.reads.length = 0;
   spy.recording = true;
-  await emitLayers();
+  // Run the --emit-layers build and the plain comparison build concurrently (generated files
+  // under .curb/build/ are written atomically); neither build re-reads traced node_modules files.
+  const [, plain] = await Promise.all([
+    emitLayers(),
+    runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true }),
+  ]);
   spy.recording = false;
   emitReads = [...spy.reads];
+  plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
+  plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
+  removeInBackground(plain.outDir);
 
   const descriptor = {
     format: 1,
@@ -319,7 +344,7 @@ beforeAll(async () => {
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
   // Warm the emitted artifact, run the materialized CLI build, and run the exit-75 CLI escape
-  // check in parallel with the plain comparison build; sync hardlink/copy phases finish before pruning.
+  // check in parallel; sync hardlink/copy phases finish before pruning projectRoot's node_modules.
   const keep = new Set(descriptor.buildInputs.inputs);
   managedRunnerOutput = runManagedVoiceRunner().then((out) => {
     // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
@@ -354,11 +379,6 @@ beforeAll(async () => {
     }
   })();
   cliEscapePromise.catch(() => {});
-
-  const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true });
-  plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
-  plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
-  removeInBackground(plain.outDir);
 
   // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests,
   // and kick off the changed-mcp dependency-layer hit build right away while tests begin.
@@ -402,8 +422,8 @@ afterAll(async () => {
   await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise, hitMcpPromise]);
   await Promise.allSettled([
     ...deferredRemovals,
-    rm(projectRoot, { recursive: true, force: true }),
-    rm(outRoot, { recursive: true, force: true }),
+    fastRm(projectRoot),
+    fastRm(outRoot),
   ]);
 });
 

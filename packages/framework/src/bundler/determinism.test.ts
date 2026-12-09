@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCurbBuild } from "./index.js";
 import { projectContextFiles } from "./context-registry.js";
+import { dispatcherSnapshotImport } from "./generated-entries.js";
 
 /**
  * Reproducibility, as a test: the same revision, framework version, and target produce
@@ -26,6 +27,7 @@ import { projectContextFiles } from "./context-registry.js";
  */
 
 const fixtureProject = resolve(import.meta.dirname, "..", "test-fixtures", "project");
+const frameworkRoot = resolve(import.meta.dirname, "..", "..");
 
 let root: string;
 let first: Awaited<ReturnType<typeof runCurbBuild>>;
@@ -33,18 +35,20 @@ let second: Awaited<ReturnType<typeof runCurbBuild>>;
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "curb-determinism-"));
-  first = await runCurbBuild({
-    projectRoot: fixtureProject,
-    outDir: join(root, "a"),
-    skipTrace: true,
-    skipVerify: true,
-  });
-  second = await runCurbBuild({
-    projectRoot: fixtureProject,
-    outDir: join(root, "b"),
-    skipTrace: true,
-    skipVerify: true,
-  });
+  [first, second] = await Promise.all([
+    runCurbBuild({
+      projectRoot: fixtureProject,
+      outDir: join(root, "a"),
+      skipTrace: true,
+      skipVerify: true,
+    }),
+    runCurbBuild({
+      projectRoot: fixtureProject,
+      outDir: join(root, "b"),
+      skipTrace: true,
+      skipVerify: true,
+    }),
+  ]);
 }, 240_000);
 
 afterAll(() => {
@@ -149,6 +153,14 @@ describe("the bundle's assets tree", () => {
         .filter((line) => line.trim().length > 20)[0]!;
       expect(worker).toContain(distinctive);
     }
+  });
+
+  it("starts the emitted worker entry with the dispatcher snapshot banner", () => {
+    const worker = readFileSync(join(first.outDir, manifestOf(first.outDir).entrypoint), "utf8");
+    const expectedBanner = dispatcherSnapshotImport(
+      readFileSync(join(frameworkRoot, "bin", "dispatcher-snapshot.js"), "utf8"),
+    );
+    expect(worker.startsWith(expectedBanner)).toBe(true);
   });
 
   it("writes the agent's goals, experiments and hooks into the manifest even with verify skipped, [] when none", () => {

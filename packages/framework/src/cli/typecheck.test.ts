@@ -53,6 +53,47 @@ describe("typeCheckProject", () => {
       }),
     ]);
   });
+
+  it("ignores legacy src/agent/skill.tsx and initialPath without reporting AGENT_TYPE_ERROR", async () => {
+    const legacy = createTestProject({
+      "src/agent/agent.tsx": [
+        'import { Agent, Skill, Skills, SystemPrompt, defineAgent } from "curb";',
+        "",
+        "export function App() {",
+        "  return (",
+        "    <Agent>",
+        "      <SystemPrompt>{`You plan the caller's day.`}</SystemPrompt>",
+        "      <Skills>",
+        '        <Skill path="/">Today</Skill>',
+        "      </Skills>",
+        "    </Agent>",
+        "  );",
+        "}",
+        "",
+        'export const agent = defineAgent({ app: App, initialPath: "/" });',
+        "",
+      ].join("\n"),
+      "src/agent/skill.tsx": [
+        'import { Instruction, type SkillMeta } from "curb";',
+        'export const meta: SkillMeta = { title: "Today", description: "Return to today." };',
+        "export default function Today() { return <Instruction>{`Plan the day.`}</Instruction>; }",
+        "",
+      ].join("\n"),
+      "src/agent/notes/skill.tsx": [
+        'import { Text, type SkillMeta } from "curb";',
+        'export const meta: SkillMeta = { title: "Notes", description: "Use for notes." };',
+        "export default function Notes() { return <Text>No notes yet.</Text>; }",
+        "",
+      ].join("\n"),
+    });
+    try {
+      const result = await typeCheckProject(legacy, "agent");
+      expect(result.diagnostics).toEqual([]);
+      expect(result.checkedFiles).toBe(2);
+    } finally {
+      rmSync(legacy, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe("Node's types in the type check", () => {

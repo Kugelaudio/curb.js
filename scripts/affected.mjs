@@ -31,6 +31,9 @@ const RULES = [
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],
   [/^packages\/framework\/package\.json$/, ["framework", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
   [/^packages\/create-curb\.js\/package\.json$/, ["scaffolders", "scripts", "package", "website"]],
+  // Framework test files and Vitest config are never shipped or read by examples, compat, smoke,
+  // browser, or tarball packaging (`tsconfig.dist.json` excludes them).
+  [/^packages\/framework\/(?:src\/.*\.test\.tsx?|vitest\.config\.ts)$/, ["framework"]],
   [/^packages\/framework\//, ["framework", "examples", "compat", "smoke", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],

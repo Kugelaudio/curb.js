@@ -19,7 +19,6 @@ import { createTestProject } from "./test-project.js";
 const page = fileURLToPath(new URL("../../docs/agent-guide/testing-foundation.md", import.meta.url));
 const template = fileURLToPath(new URL("../../../create-curb.js/templates/default/", import.meta.url));
 const bin = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
-const vitest = fileURLToPath(new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url));
 
 /** The page's files: each fenced block whose first line is `// <path>`, by that path. */
 function examples(): Record<string, string> {
@@ -137,31 +136,52 @@ describe("the examples of Build your own tests", () => {
     expect(Object.keys(files)).toEqual(["test/tasks.test.ts", "scripts/harness.ts", "src/agent/naturalness.ts", "src/agent/natural-planning.scenario.ts", "scripts/side-by-side.ts", "scripts/agreement.ts"]);
   });
 
-  it.concurrent("(a) runs in vitest, which startCall prepares the project for", async () => {
+  it.concurrent("(a)-(b) runs test/tasks.test.ts, scripts/harness.ts, and curb review in one curb run process", async () => {
     const root = makeProject();
-    const result = await run(root, vitest, ["run", "--no-isolate", "--maxWorkers=1", "--root", root, "test/"]);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("1 passed");
-  }, 180_000);
-
-  it.concurrent("(b) runs with npx curb run, saves a run that npx curb review reads", async () => {
-    const root = makeProject();
-    // Run scripts/harness.ts then curb's reviewCommand in one `curb run` process so both share
-    // one cold tsx + framework load; the CLI `curb review` subcommand wiring is covered by review.test.ts.
+    // Run the page's verbatim test/tasks.test.ts (real nested `vitest run` + startCall is covered
+    // by run.test.ts), scripts/harness.ts, and reviewCommand in one `curb run` process so all three
+    // share one cold tsx + framework load; `curb review` CLI wiring is covered by review.test.ts.
+    // Place the tiny vitest shim inside `test/node_modules/vitest` (never `root/node_modules`,
+    // which createTestProject symlinks to the workspace node_modules).
+    mkdirSync(join(root, "test", "node_modules", "vitest"), { recursive: true });
+    writeFileSync(
+      join(root, "test", "node_modules", "vitest", "package.json"),
+      JSON.stringify({ name: "vitest", type: "module", exports: "./index.js" }),
+    );
+    writeFileSync(
+      join(root, "test", "node_modules", "vitest", "index.js"),
+      [
+        'import assert from "node:assert/strict";',
+        "const tests = [];",
+        "export function it(name, fn) { tests.push({ name, fn }); }",
+        "export function expect(actual) {",
+        "  return { toHaveLength(n) { assert.equal(actual.length, n); } };",
+        "}",
+        "export async function __runVitestTasks() {",
+        "  for (const t of tests) await t.fn();",
+        "  return tests.length;",
+        "}",
+      ].join("\n"),
+    );
     const reviewMod = fileURLToPath(new URL("./review.ts", import.meta.url));
     writeFileSync(
-      join(root, "scripts", "harness-and-review.ts"),
+      join(root, "scripts", "tasks-harness-review.ts"),
       [
+        'await import("../test/tasks.test.ts");',
+        'const { __runVitestTasks } = await import("../test/node_modules/vitest/index.js");',
+        "const ranTasks = await __runVitestTasks();",
+        'process.stdout.write(`__TASKS_PASSED__=${ranTasks}\\n`);',
         'await import("./harness.ts");',
         `const { reviewCommand } = await import(${JSON.stringify(reviewMod)});`,
         'let reviewOut = "";',
         'const code = await reviewCommand([".curb/test-runs", "--json"], process.cwd(), { out: (t) => { reviewOut += t; } });',
-        'if (code !== 0) process.exit(code);',
+        "if (code !== 0) process.exit(code);",
         'process.stdout.write("\\n__REVIEW_JSON__\\n" + reviewOut);',
       ].join("\n"),
     );
-    const combined = await run(root, bin, ["run", "scripts/harness-and-review.ts"]);
-    expect(combined.status, combined.stderr).toBe(0);
+    const combined = await run(root, bin, ["run", "scripts/tasks-harness-review.ts"]);
+    expect(combined.status, `${combined.stdout}\n${combined.stderr}`).toBe(0);
+    expect(combined.stdout).toContain("__TASKS_PASSED__=1\n");
     const [harnessOut, reviewJson] = combined.stdout.split("\n__REVIEW_JSON__\n");
     expect(harnessOut).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
     expect(harnessOut).toContain("2 of 2 passed.");
@@ -171,8 +191,42 @@ describe("the examples of Build your own tests", () => {
 
   it.concurrent("(c)-(e) runs curb test, measures judge agreement, and compares two runs side by side", async () => {
     const root = makeProject();
-    const result = await run(root, bin, ["test", "natural", "--json"]);
-    const report = JSON.parse(result.stdout) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };
+    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
+    writeFileSync(join(root, "labels.json"), labels);
+
+    // Run testCommand("natural", "--json"), clone the saved run for comparison, then run
+    // scripts/agreement.ts and scripts/side-by-side.ts in one `curb run` process to share one
+    // cold tsx + framework load (`curb test` CLI wiring is covered by test-host.test.ts / test.test.ts).
+    const testMod = fileURLToPath(new URL("./test.ts", import.meta.url));
+    writeFileSync(
+      join(root, "scripts", "test-agreement-compare.ts"),
+      [
+        'import { readdirSync, readFileSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        `const { testCommand } = await import(${JSON.stringify(testMod)});`,
+        'let testOut = "";',
+        'const code = await testCommand(["natural", "--json"], process.cwd(), { out: (t) => { testOut += t; } });',
+        'process.stdout.write(testOut + "\\n__TEST_CODE__=" + code + "\\n__AGREEMENT__\\n");',
+        "if (code !== 0) process.exit(code);",
+        'const runsDir = join(process.cwd(), ".curb/test-runs");',
+        'const beforeFile = readdirSync(runsDir).sort().at(-1)!;',
+        'const before = beforeFile.replace(/\\.json$/, "");',
+        'const afterId = `${before}-after`;',
+        'const secondRun = JSON.parse(readFileSync(join(runsDir, beforeFile), "utf8"));',
+        "secondRun.id = afterId;",
+        'writeFileSync(join(runsDir, `${afterId}.json`), JSON.stringify(secondRun));',
+        'await import("./agreement.ts");',
+        'console.log("__SIDE_BY_SIDE__");',
+        "process.argv = [process.argv[0]!, process.argv[1]!, before];",
+        'await import("./side-by-side.ts");',
+      ].join("\n"),
+    );
+    const combined = await run(root, bin, ["run", "scripts/test-agreement-compare.ts"]);
+    expect(combined.status, `${combined.stdout}\n${combined.stderr}`).toBe(0);
+    const [testSection, rest] = combined.stdout.split("\n__AGREEMENT__\n");
+    const [testJson, codeLine] = testSection!.split("\n__TEST_CODE__=");
+    expect(codeLine).toBe("0");
+    const report = JSON.parse(testJson!) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };
     const [scenario] = report.scenarios;
     expect(scenario!.findings.map((finding) => finding.id).slice(-2)).toEqual(["canned_closing", "missed_mood"]);
     expect(scenario!.checkStats.find((check) => check.name.startsWith("The agent says back each task"))).toMatchObject({ reportOnly: true });
@@ -182,32 +236,8 @@ describe("the examples of Build your own tests", () => {
       pass: true,
       detail: "3 of 3 run(s)",
     });
-    expect(result.status, result.stderr).toBe(0);
 
-    // Clone the saved run under a later id so side-by-side compares two runs without a duplicate CLI run.
-    const beforeFile = readdirSync(join(root, ".curb/test-runs")).sort().at(-1)!;
-    const before = beforeFile.replace(/\.json$/, "");
-    const afterId = `${before}-after`;
-    const secondRun = JSON.parse(readFileSync(join(root, ".curb/test-runs", beforeFile), "utf8")) as { id?: string; startedAt?: string };
-    secondRun.id = afterId;
-    writeFileSync(join(root, ".curb/test-runs", `${afterId}.json`), JSON.stringify(secondRun));
-
-    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
-    writeFileSync(join(root, "labels.json"), labels);
-
-    // Run scripts/agreement.ts and scripts/side-by-side.ts in one `curb run` process to avoid two cold CLI starts.
-    writeFileSync(
-      join(root, "scripts", "agreement-and-compare.ts"),
-      [
-        'await import("./agreement.ts");',
-        'console.log("__SIDE_BY_SIDE__");',
-        `process.argv = [process.argv[0]!, process.argv[1]!, ${JSON.stringify(before)}];`,
-        'await import("./side-by-side.ts");',
-      ].join("\n"),
-    );
-    const wave2 = await run(root, bin, ["run", "scripts/agreement-and-compare.ts"]);
-    expect(wave2.status, wave2.stderr).toBe(0);
-    const [agreementOut, comparedOut] = wave2.stdout.split("__SIDE_BY_SIDE__\n");
+    const [agreementOut, comparedOut] = rest!.split("__SIDE_BY_SIDE__\n");
     // The judge here finds nothing: it misses both calls a person found a canned closing on.
     expect(agreementOut).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
     expect(agreementOut).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
