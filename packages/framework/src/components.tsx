@@ -78,10 +78,13 @@ export function Skills({ children }: SkillsProps) {
   return <agent-skills>{children}</agent-skills>;
 }
 
+/** Tools placed here exist in every skill. Place it inside `<Agent>`. */
 export function GlobalTools({ children }: GlobalToolsProps) {
   return <agent-global-tools>{children}</agent-global-tools>;
 }
 
+/** Behavioral guidance for the model ("ask for the policy number, then look it up"). Plain
+ * text and `<Text>` are factual content; keep the two apart. */
 export function Instruction({ children }: InstructionProps) {
   return <agent-instruction>{children}</agent-instruction>;
 }
@@ -178,8 +181,9 @@ export function defineTool(config: ToolProps): ToolProps {
   return config;
 }
 
-// Inline props (great for showcasing a tool right where it lives) OR a single
-// `def` object built with `defineTool` — both compile to the same tool.
+/** An action the model can call, offered wherever the element is rendered: in the skill that
+ * renders it, or in every skill inside `<GlobalTools>`. Give the props inline, or pass a tool
+ * built with `defineTool` as `def`. */
 export function Tool(props: ToolActionProps): ReactNode;
 export function Tool<TSchema extends ZodObjectSchema>(
   props: ToolPropsWithSchema<TSchema> & ToolConfirmProps<z.infer<TSchema>>,
@@ -325,10 +329,13 @@ function InputTool(props: InputToolProps) {
   );
 }
 
+/** One input of a `<Tool>` with `onSubmit` and no `schema`: the fields are its parameters. */
 export function Field(props: FieldProps) {
   return <agent-field {...props} />;
 }
 
+/** Something that went wrong which the model should know about, kept apart from instructions
+ * and facts in what it reads. */
 export function ErrorMessage({ source, children }: ErrorMessageProps) {
   return <agent-error source={source}>{children}</agent-error>;
 }
