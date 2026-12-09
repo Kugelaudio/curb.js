@@ -29,12 +29,12 @@ const RULES = [
   // scripts/pages-workflow.test.mjs and scripts/workflow-safety.test.mjs read it, so an edit can fail them.
   [/^\.github\/workflows\/pages\.yml$/, ["scripts", "website"]],
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],
-  [/^packages\/framework\/package\.json$/, ["framework", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
+  [/^packages\/framework\/package\.json$/, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
   [/^packages\/create-curb\.js\/package\.json$/, ["scaffolders", "scripts", "package", "website"]],
   // Framework test files, test fixtures, and Vitest config are never shipped or read by examples,
   // compat, smoke, browser, or tarball packaging (`tsconfig.dist.json` excludes them).
   [/^packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$/, ["framework"]],
-  [/^packages\/framework\//, ["framework", "examples", "compat", "smoke", "browser", "package"]],
+  [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],
   [/^examples\/insurance-agent\//, ["examples", "smoke"]],

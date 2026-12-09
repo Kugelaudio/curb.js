@@ -22,17 +22,20 @@
  * Usage: node --import tsx scripts/build-dist.ts
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { builtinModules, createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import * as esbuild from "esbuild";
 import { build as viteBuild } from "vite";
 import { packageSideEffectsPlugin } from "../src/bundler/package-side-effects-plugin.js";
 import { DIST_ENTRIES } from "../src/layout.js";
 import { createPreviewConfig } from "../src/vite/preview-config.js";
+
+const execFileAsync = promisify(execFile);
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = join(root, "dist");
@@ -75,85 +78,89 @@ const requireBundled: esbuild.Plugin = {
 
 rmSync(dist, { recursive: true, force: true });
 
-// 1. The Node entries, in one build so they share one copy of every module (chunks).
-const node = await esbuild.build({
-  absWorkingDir: root,
-  entryPoints: Object.fromEntries(
-    Object.entries(DIST_ENTRIES).filter(([name]) => name !== "client").map(([name, source]) => [name, join(root, "src", source)]),
-  ),
-  outdir: dist,
-  // Flat: every module's `import.meta.url` sits in dist/, one level below the package root,
-  // as the source sits in src/ (`src/layout.ts`).
-  entryNames: "[name]",
-  chunkNames: "chunk-[hash]",
-  bundle: true,
-  splitting: true,
-  platform: "node",
-  format: "esm",
-  target: "node22.12",
-  jsx: "automatic",
-  // The framework reads component names in its authoring diagnostics.
-  keepNames: true,
-  external,
-  plugins: [requireBundled, packageSideEffectsPlugin()],
-  // node-pre-gyp lists its nw.js page among its modules; the bundle carries it as text.
-  loader: { ".html": "text" },
-  metafile: true,
-  // Each file's map carries the TypeScript it came from, so a stack trace names src/ lines
-  // once Node reads maps (`bin/curb.js` turns that on before it loads dist/).
-  sourcemap: true,
-  logLevel: "warning",
-  legalComments: "none",
-  define: { "process.env.CURB_COMPILED": JSON.stringify("1") },
-  banner: {
-    // Bundled CommonJS calls `require`, `__filename` and `__dirname`, which ESM output lacks.
-    // `curb build` bundles these files again under a banner of its own that declares the same
-    // three names (src/bundler/index.ts): `var` on both sides, and imports named apart.
-    js: [
-      `import { createRequire as __curbDistCreateRequire } from "node:module";`,
-      `import { fileURLToPath as __curbDistFileURLToPath } from "node:url";`,
-      `import { dirname as __curbDistDirname } from "node:path";`,
-      `var require = __curbDistCreateRequire(import.meta.url);`,
-      `var __filename = __curbDistFileURLToPath(import.meta.url);`,
-      `var __dirname = __curbDistDirname(__filename);`,
-    ].join("\n"),
-  },
-});
-
-// 2. `curb/client`, for a browser app's own bundler.
-const client = await esbuild.build({
-  absWorkingDir: root,
-  entryPoints: { client: join(root, "src", DIST_ENTRIES.client) },
-  outdir: dist,
-  bundle: true,
-  platform: "browser",
-  format: "esm",
-  target: "es2022",
-  jsx: "automatic",
-  external: installed,
-  metafile: true,
-  sourcemap: true,
-  logLevel: "warning",
-  legalComments: "none",
-});
-
-// 3. The declarations, one per source module (the tests and fixtures excluded).
-execFileSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.dist.json")], {
-  stdio: "inherit",
-});
-
-// 4. The preview page, built once instead of on every `curb dev`.
+// 1-4. Run the four independent build targets in parallel: Node entries (dist/*.js), browser
+// client (dist/client.js), type declarations (dist/types/), and the built preview (dist/preview/).
 const previewConfig = createPreviewConfig({ projectRoot: root, attachTo: createServer() });
-await viteBuild({
-  ...previewConfig,
-  server: undefined,
-  // The context markdown is the project's; `curb dev` serves it beside the built page.
-  publicDir: false,
-  cacheDir: join(root, "node_modules", ".vite-dist"),
-  logLevel: "warn",
-  plugins: (previewConfig.plugins ?? []).filter((plugin) => (plugin as { name?: string }).name !== "framework:context-index"),
-  build: { outDir: join(dist, "preview"), emptyOutDir: true, rollupOptions: { shimMissingExports: true } },
-});
+const [node, client] = await Promise.all([
+  // 1. The Node entries, in one build so they share one copy of every module (chunks).
+  esbuild.build({
+    absWorkingDir: root,
+    entryPoints: Object.fromEntries(
+      Object.entries(DIST_ENTRIES).filter(([name]) => name !== "client").map(([name, source]) => [name, join(root, "src", source)]),
+    ),
+    outdir: dist,
+    // Flat: every module's `import.meta.url` sits in dist/, one level below the package root,
+    // as the source sits in src/ (`src/layout.ts`).
+    entryNames: "[name]",
+    chunkNames: "chunk-[hash]",
+    bundle: true,
+    splitting: true,
+    platform: "node",
+    format: "esm",
+    target: "node22.12",
+    jsx: "automatic",
+    // The framework reads component names in its authoring diagnostics.
+    keepNames: true,
+    external,
+    plugins: [requireBundled, packageSideEffectsPlugin(external)],
+    // node-pre-gyp lists its nw.js page among its modules; the bundle carries it as text.
+    loader: { ".html": "text" },
+    metafile: true,
+    // Each file's map carries the TypeScript it came from, so a stack trace names src/ lines
+    // once Node reads maps (`bin/curb.js` turns that on before it loads dist/).
+    sourcemap: true,
+    logLevel: "warning",
+    legalComments: "none",
+    define: { "process.env.CURB_COMPILED": JSON.stringify("1") },
+    banner: {
+      // Bundled CommonJS calls `require`, `__filename` and `__dirname`, which ESM output lacks.
+      // `curb build` bundles these files again under a banner of its own that declares the same
+      // three names (src/bundler/index.ts): `var` on both sides, and imports named apart.
+      js: [
+        `import { createRequire as __curbDistCreateRequire } from "node:module";`,
+        `import { fileURLToPath as __curbDistFileURLToPath } from "node:url";`,
+        `import { dirname as __curbDistDirname } from "node:path";`,
+        `var require = __curbDistCreateRequire(import.meta.url);`,
+        `var __filename = __curbDistFileURLToPath(import.meta.url);`,
+        `var __dirname = __curbDistDirname(__filename);`,
+      ].join("\n"),
+    },
+  }),
+  // 2. `curb/client`, for a browser app's own bundler.
+  esbuild.build({
+    absWorkingDir: root,
+    entryPoints: { client: join(root, "src", DIST_ENTRIES.client) },
+    outdir: dist,
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    jsx: "automatic",
+    external: installed,
+    metafile: true,
+    sourcemap: true,
+    logLevel: "warning",
+    legalComments: "none",
+  }),
+  // 3. The declarations, one per source module (the tests and fixtures excluded).
+  execFileAsync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.dist.json")], {
+    maxBuffer: 16 * 1024 * 1024,
+  }).then(({ stdout, stderr }) => {
+    if (stdout) process.stdout.write(stdout);
+    if (stderr) process.stderr.write(stderr);
+  }),
+  // 4. The preview page, built once instead of on every `curb dev`.
+  viteBuild({
+    ...previewConfig,
+    server: undefined,
+    // The context markdown is the project's; `curb dev` serves it beside the built page.
+    publicDir: false,
+    cacheDir: join(root, "node_modules", ".vite-dist"),
+    logLevel: "warn",
+    plugins: (previewConfig.plugins ?? []).filter((plugin) => (plugin as { name?: string }).name !== "framework:context-index"),
+    build: { outDir: join(dist, "preview"), emptyOutDir: true, rollupOptions: { shimMissingExports: true } },
+  }),
+]);
 
 // 4b. The host protocol a host in another language implements: the schema and its fixtures.
 for (const name of ["protocol.schema.json", "protocol-fixtures"]) {

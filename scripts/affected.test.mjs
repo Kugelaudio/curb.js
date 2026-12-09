@@ -40,6 +40,8 @@ test("the manifests the site checks run the website suite with their own suites"
 test("framework code runs what is built on it", () => {
   assert.deepEqual(affectedSuites(["packages/framework/src/index.ts"]), [
     "framework",
+    "scaffolders",
+    "scripts",
     "examples",
     "compat",
     "smoke",

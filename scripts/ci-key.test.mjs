@@ -157,7 +157,9 @@ test("a framework-internal change asks a pull request for the framework's own su
     "packages/framework/src/vite/preview-config.ts",
     "packages/framework/NOTICE",
   ]) {
-    assert.ok(pullRequestSuites([file]).includes("browser"), `${file} asks for browser`);
+    for (const suite of ["scaffolders", "scripts", "browser"]) {
+      assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
+    }
     // Source waits for main for the suites that build or pack whole projects; what builds or ships
     // the tarball beside it does not.
     const waits = /^packages\/framework\/(src|bin)\//.test(file);
@@ -327,11 +329,47 @@ test("the three files that failed when sharing modules run isolated", () => {
   }
 });
 
-test("the framework step runs everything isolated without a list, and both halves of a list", () => {
+test("the framework step runs everything without a list, and the listed files in one Vitest pass via vitest.config.ts projects", () => {
   const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
   assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
-  assert.match(testYml, /--no-isolate \$SHARED \|\| failed=1/);
-  assert.match(testYml, /npm test --workspace packages\/framework -- \$ISOLATED \|\| failed=1/);
+  assert.match(testYml, /exec npm test --workspace packages\/framework -- \$FILES/);
+  assert.match(testYml, /name: pass-\$\{\{ steps\.decide\.outputs\.key_framework_unit \}\}/);
+});
+
+test("main reuses a PR's full unit-test proof and runs only the remaining integration files while uploading the full proof", async () => {
+  const unitFiles = ["src/a.test.ts", "src/b.test.ts"];
+  const integrationFiles = ["src/cli/dev.test.ts"];
+  const prDecided = await decide({
+    checks,
+    affected: ["framework"],
+    entries: entries(),
+    env: image,
+    proven: async () => null,
+    frameworkFiles: [...unitFiles, "src/cli/args.test.ts"],
+    frameworkUnitFiles: unitFiles,
+    frameworkIntegrationFiles: integrationFiles,
+  });
+  const prFramework = prDecided.find((c) => c.suite === "framework");
+  const expectedUnitKey = checkKey({ ...framework, files: unitFiles }, entries(), image);
+  assert.equal(prFramework.unitKey, expectedUnitKey);
+  assert.equal(JSON.parse(matrices(prDecided).linux).include[0].key_framework_unit, expectedUnitKey);
+
+  // On main (push), when the full suite is unproven but the unit proof exists, run only integration
+  // files while keeping the full suite key so uploading it proves the complete suite.
+  const mainDecided = await decide({
+    checks: checksFor({ event: "push" }),
+    affected: ["framework"],
+    entries: entries(),
+    env: image,
+    proven: async (k) => (k === expectedUnitKey ? "https://github.com/o/r/actions/runs/99" : null),
+    frameworkUnitFiles: unitFiles,
+    frameworkIntegrationFiles: integrationFiles,
+  });
+  const mainFramework = mainDecided.find((c) => c.suite === "framework");
+  assert.equal(mainFramework.run, true);
+  assert.deepEqual(mainFramework.files, integrationFiles);
+  assert.equal(mainFramework.key, checkKey(framework, entries(), image));
+  assert.match(mainFramework.why, /reused unit proof https:\/\/github\.com\/o\/r\/actions\/runs\/99; running 1 integration files/);
 });
 
 test("a listed file whose name an unlisted, isolated file contains runs isolated, since vitest would run both", () => {

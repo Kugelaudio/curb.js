@@ -1,10 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { OnResolveResult, Plugin } from "esbuild";
 
 const RESOLVING = "curb:package-side-effects";
 const NODE_BUILTINS = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)]);
+const NODE_MODULES_SEG = `${sep}node_modules${sep}`;
+const NODE_MODULES_END = `${sep}node_modules`;
 
 function packageNameOf(specifier: string): string {
   const parts = specifier.split("/");
@@ -101,9 +103,14 @@ export function packageSideEffectsPlugin(externals: readonly string[] = []): Plu
         }
 
         const hasWith = args.with && Object.keys(args.with).length > 0;
+        // Importers inside node_modules never use project tsconfig `paths` aliases, so two files
+        // that resolve the bare package to the same `pkgDir` resolve any subpath identically.
+        const inNodeModules =
+          args.resolveDir.includes(NODE_MODULES_SEG) || args.resolveDir.endsWith(NODE_MODULES_END);
+        const scopeKey = pkgDir && inNodeModules ? `pkg:${pkgDir}` : args.resolveDir;
         const cacheKey =
           args.resolveDir && !hasWith
-            ? `${args.kind}\0${args.namespace}\0${args.resolveDir}\0${args.path}`
+            ? `${args.kind}\0${args.namespace}\0${scopeKey}\0${args.path}`
             : null;
         if (cacheKey !== null) {
           const syncHit = resolvedSync.get(cacheKey);
