@@ -122,7 +122,8 @@ jobs:
           key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
           restore-keys: |
             curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
-      # What most pull requests run, side by side.
+      # What most pull requests run, side by side, so the job takes about as long as its slowest one.
+      # Not with them: package, which builds packages/framework/dist while the scripts suite reads it.
       - parallel:
           - id: framework
             name: npm test --workspace packages/framework
@@ -141,6 +142,16 @@ jobs:
             name: npm run build
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
             run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+          - id: scaffolders
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
+            run: npm test --workspace packages/create-curb.js
+          # A test that hangs fails with its name after two minutes instead of using up the job.
+          - id: scripts
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
+            run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+          - id: browser
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
+            run: npm run check:browser
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,45 +174,34 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
+          - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scaffolders }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scripts }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_browser }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
       - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-tsc
           key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
-      - id: scaffolders
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
-        run: npm test --workspace packages/create-curb.js
-      - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_scaffolders }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      # A test that hangs fails with its name after two minutes instead of using up the job.
-      - id: scripts
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
-        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-      - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_scripts }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: browser
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
-        run: npm run check:browser
-      - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_browser }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      # The long ones, side by side. Not with them: scripts (its npm pack test builds the same dist/
-      # as package) and smoke (it builds the same example as examples).
+      # The long ones, side by side. Not with them: smoke (it builds the same example as examples).
       - parallel:
           - id: examples
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
