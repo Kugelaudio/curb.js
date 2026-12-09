@@ -7,9 +7,10 @@ name: test
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
 # or package, and a change inside the framework, not its public surface, not for browser either; main
-# asks for all of them, and publish.yml tags only a commit on which each of them is green. Of those, a check runs only when no green result exists for the hash of its inputs. A
-# check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, main
-# reuses pull request proofs, and publish.yml's verify job reuses main's full-suite proofs.
+# asks for all of them, and publish.yml tags only a commit on which each of them is green. Of those,
+# a check runs only when no green result exists for the hash of its inputs. A check that passes
+# uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
+# proofs, and publish.yml's verify job reuses main's full-suite proofs.
 # gate is the required check: it always reports, so a pull request whose checks are all reused or not
 # needed can merge.
 #
