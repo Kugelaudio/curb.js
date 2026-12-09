@@ -136,6 +136,36 @@ describe("checkProviders", () => {
     expect(await checkProviders({ providers: { ...kugel, search }, env: { KUGELAUDIO_API_KEY: KEY, INTRANET_TOKEN: "t" }, fetch })).toEqual([]);
   });
 
+  it("fails kugelaudio.turn() with a speech-to-text that has no KugelTurn, and asks the network nothing about it", async () => {
+    const env = { KUGELAUDIO_API_KEY: KEY, DEEPGRAM_API_KEY: KEY };
+    const other = { ...kugel, stt: deepgram.stt() };
+    const problems = await checkProviders({ providers: { ...other, endOfTurn: kugelaudio.turn() }, env, fetch: network() });
+    expect(problems).toEqual([
+      expect.objectContaining({ setting: "turnTaking.endOfTurn", reason: "invalid_agent" }),
+    ]);
+    expect(problems[0]!.message).toMatch(/needs kugelaudio\.stt\(\)/);
+    // A runner that receives its keys later is refused all the same: no key repairs it.
+    expect(
+      await checkProviders({ providers: { ...other, endOfTurn: kugelaudio.turn() }, env: {}, fetch: network(), missingKeys: "skip" }),
+    ).toHaveLength(1);
+    // What every speech-to-text runs with, and KugelTurn where it lives.
+    for (const endOfTurn of [undefined, "auto", "pause"] as const) {
+      expect(await checkProviders({ providers: { ...other, endOfTurn }, env, fetch: network() })).toEqual([]);
+    }
+    expect(await checkProviders({ providers: { ...kugel, endOfTurn: kugelaudio.turn() }, env, fetch: network() })).toEqual([]);
+    expect(await checkProviders({ providers: { ...kugel, endOfTurn: "pause" }, env, fetch: network() })).toEqual([]);
+  });
+
+  it("fails a pause beside a Kugel turn setting, which would do nothing", async () => {
+    const env = { KUGELAUDIO_API_KEY: KEY };
+    for (const stt of [kugelaudio.stt({ turnDetection: "kugelturn" }), kugelaudio.stt({ turnDetectionLevel: "conservative" })]) {
+      const problems = await checkProviders({ providers: { ...kugel, stt, endOfTurn: "pause" }, env, fetch: network() });
+      expect(problems).toEqual([expect.objectContaining({ setting: "turnTaking.endOfTurn", reason: "invalid_agent" })]);
+      expect(problems[0]!.message).toMatch(/would do nothing; drop it/);
+      expect(await checkProviders({ providers: { ...kugel, stt, endOfTurn: "auto" }, env, fetch: network() })).toEqual([]);
+    }
+  });
+
   it("fails a voice the speech service does not have", async () => {
     const problems = await checkProviders({
       providers: kugel,

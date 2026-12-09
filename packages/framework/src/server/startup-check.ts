@@ -20,6 +20,7 @@ import {
   type SttDescriptor,
   type TtsDescriptor,
 } from "../providers.js";
+import { turnTakingIssue, type EndOfTurn } from "./voice/turn-taking.js";
 
 /**
  * The startup check: can this agent work at all, asked before it reports ready.
@@ -75,6 +76,8 @@ export type StartupProviders = {
   /** The keys the agent level's `<WebSearch provider>`s declare. Only their presence is
    * checked: a search is asked only when the model searches. */
   search?: readonly { provider: string; key: string }[];
+  /** The agent's `turnTaking.endOfTurn`: a speech-to-text that cannot run with it is a problem. */
+  endOfTurn?: EndOfTurn;
 };
 
 export type StartupFetch = (
@@ -436,6 +439,10 @@ export async function checkProviders(
   for (const { key } of input.providers.search ?? []) required.push(searchKey(key));
 
   const problems: StartupProblem[] = [];
+  // No request answers this one: `kugelaudio.turn()` with a speech-to-text that has no
+  // KugelTurn would fail every call when its providers are built.
+  const turnIssue = !s2s && stt ? turnTakingIssue(stt, input.providers.endOfTurn) : null;
+  if (turnIssue) problems.push({ setting: "turnTaking.endOfTurn", reason: "invalid_agent", message: turnIssue });
   const missing = new Map<string, ProviderVariable>();
   const runs: Promise<StartupProblem | null>[] = [];
   for (const variable of required) if (!(await readKey(variable, env))) missing.set(variable.name, variable);
@@ -488,7 +495,14 @@ export async function checkAgentStartup(
     const { runtime } = await createAgentRuntime(hosted.id);
     const { llm, stt, tts } = runtime.settings.current();
     const search = webSearchKeys(runtime);
-    providers = { llm, stt, tts, s2s: runtime.settings.s2s() ?? null, ...(search.length > 0 ? { search } : {}) };
+    providers = {
+      llm,
+      stt,
+      tts,
+      s2s: runtime.settings.s2s() ?? null,
+      endOfTurn: hosted.definition.turnTaking?.endOfTurn,
+      ...(search.length > 0 ? { search } : {}),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { problems: [{ setting: "src/agent", reason: "invalid_agent", message: message.replace(/\s*\n\s*/g, " ") }] };

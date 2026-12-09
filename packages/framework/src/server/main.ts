@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { AgentAuthoringError, type AuthoringDiagnostic } from "../authoring.js";
+import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import { getMcpManager, setMcpOAuthCallbackUrl, setMcpOAuthSignInUrl } from "../mcp/manager.js";
 import { createAgentRuntime, ensureHostPrerequisites, getHostedAgent, listAgentIds } from "./bootstrap.js";
 import {
@@ -43,6 +43,8 @@ import {
 import { s2sCredentialDiagnostic } from "../s2s-diagnostics.js";
 import type { AgentSiteRuntime } from "../runtime.js";
 import { describeMissingVoiceEnv, VoiceProviderError } from "./voice/providers.js";
+import { turnTakingIssue } from "./voice/turn-taking.js";
+import type { AgentTurnTaking } from "../config.js";
 import type { ProviderSettings } from "../session-settings.js";
 import type { VoiceCallRoom } from "./voice/call-room.js";
 import type { ClientMessageBridge } from "./voice/livekit-host/messages.js";
@@ -215,9 +217,21 @@ const NO_CLIENT_APP: ClientMessageBridge = { bind: () => undefined, detach: () =
 /** The agent's side of a LiveKit room `ticket` names, joined. */
 /** Why no call can start on these settings: an `<Agent s2s>` needs its model, any other agent
  * its speech providers. */
-function callEnvIssue(settings: Pick<AgentSiteRuntime["settings"], "current" | "s2s">): string | null {
+function callEnvIssue(
+  settings: Pick<AgentSiteRuntime["settings"], "current" | "s2s">,
+  agent: { definition: { turnTaking?: AgentTurnTaking }; diagnostics: readonly AuthoringDiagnostic[] },
+): string | null {
   const s2s = settings.s2s();
-  if (!s2s) return describeMissingVoiceEnv(settings.current());
+  // A speech-to-speech model decides the end of a turn itself: `turnTaking` is not its setting.
+  if (!s2s) {
+    // A skill's stt is built only when the call opens that skill: its conflict is refused now.
+    const conflict = agent.diagnostics.find((diagnostic) => diagnostic.code === AUTHORING_DIAGNOSTIC_CODES.turnTakingConflict);
+    return (
+      describeMissingVoiceEnv(settings.current()) ??
+      turnTakingIssue(settings.current().stt, agent.definition.turnTaking?.endOfTurn) ??
+      (conflict ? `${conflict.message} ${conflict.fix}` : null)
+    );
+  }
   const issue = s2sCredentialDiagnostic(s2s, process.env);
   return issue && `${issue.message} ${issue.fix}`;
 }
@@ -283,15 +297,15 @@ const createVoiceHostAdapter = (options: {
     // `curb dev` shows an agent whose LLM has no key; a call on it could only apologise.
     const llmIssue = llmCredentialDiagnostic(bundle.runtime.settings.current().llm);
     if (llmIssue) throw new Error(`${llmIssue.message} ${llmIssue.fix}`);
-    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings);
+    const hosted = await getHostedAgent(agentId);
+    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings, hosted);
     if (voiceEnvIssue) throw new Error(voiceEnvIssue);
     // Counted before the room exists: a reload must not cut a call that is still opening.
     const callKey = randomUUID();
     options.activity.callStarted(callKey);
     try {
-      const [ticket, hosted, { startVoiceAgent }] = await Promise.all([
+      const [ticket, { startVoiceAgent }] = await Promise.all([
         options.openRoom(),
-        getHostedAgent(agentId),
         import("./voice/livekit-host/host.js"),
       ]);
       const browserCall = ticket ? await joinLivekitRoom(ticket) : openLocalCall(await options.getLocalCalls());
@@ -306,6 +320,7 @@ const createVoiceHostAdapter = (options: {
             bundle,
             firstTurn: hosted.definition.firstTurn,
             pipeline: hosted.definition.pipeline,
+            turnTaking: hosted.definition.turnTaking,
             client,
             ...(call.reporter === undefined ? {} : { reporter: call.reporter }),
             // Keep clips reachable for a while after hangup — the transcript stays
@@ -467,7 +482,7 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
   let defaultCallIssue: string | null = null;
   const defaultSettings: ProviderSettings | Error = await createAgentRuntime().then(
     ({ runtime }) => {
-      defaultCallIssue = callEnvIssue(runtime.settings);
+      defaultCallIssue = callEnvIssue(runtime.settings, defaultAgent);
       return runtime.settings.current();
     },
     (error: unknown) => (error instanceof Error ? error : new Error(String(error))),

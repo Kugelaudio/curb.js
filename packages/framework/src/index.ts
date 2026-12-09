@@ -51,6 +51,7 @@ export type {
   AgentDefinition,
   AgentFirstTurn,
   AgentPreviewHints,
+  AgentTurnTaking,
 } from "./config.js";
 export type { AgentGoal, AgentGoals, AgentJudgeGoal, AgentToolGoal } from "./goals.js";
 export type { AgentExperiment, AgentExperiments } from "./experiments.js";

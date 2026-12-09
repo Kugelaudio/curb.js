@@ -13,6 +13,9 @@
 
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
 import { kugelaudioSearch } from "./kugelaudio-search.js";
+import { kugelTurnOptionsIssue, type KugelaudioTurnOptions, type TurnDescriptor } from "./turn-descriptor.js";
+
+export type { KugelaudioTurnOptions, TurnDescriptor } from "./turn-descriptor.js";
 
 /** The speech language when a provider's `language` option is not set. */
 export const DEFAULT_VOICE_LANGUAGE = "en";
@@ -107,11 +110,14 @@ export type KugelaudioSttOptions = {
    * the first. Unset: the service detects German or English. Supported: de, en, fr, it, es, pt,
    * nl, pl, ro. */
   language?: string;
-  /** Who ends a caller's turn: "kugelturn" (default, KugelTurn hears when the speaker
-   * finished) or "vad" (after one second of pause). */
+  /** How the service ends a caller's turn: "kugelturn" (default, KugelTurn hears when the
+   * speaker finished) or "vad" (after one second of pause). `defineAgent({ turnTaking })` is
+   * the one place that sets who ends a turn, with this or any other speech-to-text; this
+   * option stays for the service's fixed one-second pause. */
   turnDetection?: "kugelturn" | "vad";
   /** How readily KugelTurn ends a turn: "responsive" (default) or "conservative" (holds
-   * longer through a pause mid-thought). Only with turnDetection "kugelturn". */
+   * longer through a pause mid-thought). Only with turnDetection "kugelturn". The same
+   * setting as `kugelaudio.turn({ level })` in `defineAgent({ turnTaking })`; set one of them. */
   turnDetectionLevel?: "responsive" | "conservative";
   /** Names, brands and domain terms the recognizer should spell the way you write them. */
   boostedPhrases?: string[];
@@ -384,6 +390,20 @@ export const kugelaudio = {
     kind: "stt",
     options: defined(options),
   }),
+  /** KugelTurn, the model that hears when a caller has finished, for
+   * `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } })`. It runs inside
+   * `kugelaudio.stt()`, so it needs that speech-to-text. */
+  turn: (options?: KugelaudioTurnOptions): TurnDescriptor => {
+    const issue = kugelTurnOptionsIssue(options);
+    if (issue) {
+      refuseOption(
+        issue,
+        'Use kugelaudio.turn(), or kugelaudio.turn({ level: "responsive" | "conservative" }).',
+        "kugelaudio.turn",
+      );
+    }
+    return { provider: "kugelaudio", kind: "turn", options: defined(options) };
+  },
 };
 
 export const azure = {

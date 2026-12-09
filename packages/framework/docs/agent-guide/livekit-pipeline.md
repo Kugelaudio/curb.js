@@ -53,7 +53,8 @@ export const pipeline: VoicePipeline = {
 
 Spread `defaults` so the rest stays. Leave `llm` as it is: it keeps LiveKit calling `llmNode`, and
 that is where Curb answers. This applies to voice calls and overrides
-`VOICE_ENDPOINTING_MIN_MS` and `VOICE_ENDPOINTING_MAX_MS`.
+`defineAgent({ turnTaking: { pauseMs } })`, `VOICE_ENDPOINTING_MIN_MS` and
+`VOICE_ENDPOINTING_MAX_MS`.
 
 ### Replace a step
 

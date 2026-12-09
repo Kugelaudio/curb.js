@@ -15,7 +15,7 @@ authored:
 |---|---|
 | LLM, speech-to-text, text-to-speech | `<Agent llm stt tts>`, overridden by the active `<Skill>` (see [Agents and skills](./agents-and-skills.md)) |
 | Who speaks first | `defineAgent({ firstTurn })`: `"user"` (the default), `"agent"`, or `{ say }` for exact words |
-| Endpointing and the silence check-in | `VOICE_ENDPOINTING_MIN_MS` (300), `VOICE_ENDPOINTING_MAX_MS` (3000), `VOICE_SILENCE_FOLLOWUP_MS` (6000) in `.env` |
+| Endpointing and the silence check-in | `defineAgent({ turnTaking })`, or `VOICE_ENDPOINTING_MIN_MS` (300) in `.env`; `VOICE_ENDPOINTING_MAX_MS` (3000), `VOICE_SILENCE_FOLLOWUP_MS` (6000) in `.env` |
 | Azure segmentation silence | `azure.stt({ segmentationMs })` |
 | Anything else in the LiveKit session | `defineAgent({ pipeline })` ([Override the LiveKit pipeline](./livekit-pipeline.md)) |
 
@@ -35,7 +35,7 @@ it starts.
 | Steps per turn | `defineAgent({ maxSteps })` |
 | History the model reads | `defineAgent({ maxTranscriptMessages })` |
 | Skills open at once | `defineAgent({ maxLoadedSkills })` |
-| When a turn is over | `VOICE_ENDPOINTING_MIN_MS`, `VOICE_ENDPOINTING_MAX_MS` in `.env` |
+| When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn's level, `endOfTurn: kugelaudio.turn({ level })` ([Turn-taking](./voice.md#turn-taking)) |
 | The silence check-in | `VOICE_SILENCE_FOLLOWUP_MS` in `.env` |
 
 ## How a call opens
