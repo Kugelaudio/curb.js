@@ -157,9 +157,9 @@ test("gate passes a website suite that was not needed, and needs the Linux job, 
 });
 
 test("a change only the website suite covers installs nothing in the Linux job", () => {
-  // Neither the node_modules restore nor the install runs for a leg with no check.
-  assert.match(testYml, /- id: modules\n +if: \$\{\{ steps\.decide\.outputs\.checks != ' ' \}\}/);
-  assert.match(testYml, /- id: install\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: npm ci/);
+  // The node_modules restore runs beside the decide step, so it cannot wait for the answer; the install does.
+  assert.match(testYml, /- id: decide\n(?: {12,}.*\n)+(?: {10}- .*\n(?: {12,}.*\n)+)*? {10}- id: modules\n/, "decide and the restore, side by side");
+  assert.match(testYml, /- id: install\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: \|\n {10}npm ci/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });
 
