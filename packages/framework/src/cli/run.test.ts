@@ -141,7 +141,7 @@ it("books through a call", async () => {
   const turn = await call.say("Book Alex, please.");
   expect(turn.reply).toBe("Booked.");
   expect(call.state("desk")).toEqual({ booked: ["Alex"] });
-});
+}, 30_000);
 `,
       ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
     });

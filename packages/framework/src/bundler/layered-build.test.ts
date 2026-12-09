@@ -9,6 +9,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, treeDigest } from "./bundle-digest.js";
+import { projectContextFiles } from "./context-registry.js";
+import { dispatcherSnapshotImport } from "./generated-entries.js";
 import { runCurbBuild } from "./index.js";
 import {
   AGENT,
@@ -410,6 +412,59 @@ describe("curb build --emit-layers", () => {
     expect(readFileSync(emitManifestPath()).equals(plainManifest)).toBe(true);
     expect((JSON.parse(plainManifest.toString("utf8")) as Manifest).files).toEqual(manifest().files);
     expect({ files: emitted.tracedFiles, bytes: emitted.tracedBytes }).toEqual(plainTraced);
+  });
+
+  it("enforces content-addressed manifest, asset, banner, and no-host-path invariants on the emitted artifact", () => {
+    const m = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest & {
+      assets: Array<{ path: string; kind: string }>;
+      hooks: string[];
+    };
+    expect(m.treeDigest).toBe(emitted.treeDigest);
+    expect(m.files.length).toBe(emitted.manifestFiles);
+    expect(m.files.some((f) => f.path === MANIFEST_FILENAME)).toBe(false);
+    expect(m.files.some((f) => f.path === m.entrypoint)).toBe(true);
+    for (const entry of m.files) {
+      expect(entry.path).not.toMatch(/^[./]|\\|^\/|\/$/);
+      expect(entry.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(entry.size).toBeGreaterThanOrEqual(0);
+    }
+    expect([...m.files].map((f) => f.path).sort()).toEqual(m.files.map((f) => f.path));
+
+    // Context markdown and agent/skill sources are embedded byte-identically and listed in files[].
+    const declaredContext = projectContextFiles(projectRoot);
+    expect(declaredContext.length).toBeGreaterThan(0);
+    for (const src of declaredContext) {
+      expect(readFileSync(join(emitted.outDir, "assets", "context", src))).toEqual(
+        readFileSync(join(projectRoot, "context", src)),
+      );
+    }
+    const agentAssets = m.assets.filter((a) => a.kind === "agent-source");
+    expect(agentAssets.some((a) => a.path === "assets/agent-source/agent.tsx")).toBe(true);
+    expect(agentAssets.length).toBeGreaterThan(1);
+    for (const asset of agentAssets) {
+      const rel = asset.path.slice("assets/agent-source/".length);
+      expect(readFileSync(join(emitted.outDir, asset.path))).toEqual(
+        readFileSync(join(projectRoot, "src", "agent", rel)),
+      );
+    }
+    const listed = new Set(m.files.map((f) => f.path));
+    for (const asset of m.assets) expect(listed.has(asset.path)).toBe(true);
+
+    // Emitted worker carries no build-machine path, embeds context text, and starts with the dispatcher snapshot banner.
+    const worker = readFileSync(join(emitted.outDir, m.entrypoint), "utf8");
+    expect(worker).not.toContain(projectRoot);
+    expect(worker).not.toContain(resolve(projectRoot, "..", "..", ".."));
+    for (const src of declaredContext) {
+      const distinctive = readFileSync(join(projectRoot, "context", src), "utf8")
+        .split("\n")
+        .filter((line) => line.trim().length > 20)[0]!;
+      expect(worker).toContain(distinctive);
+    }
+    const expectedBanner = dispatcherSnapshotImport(
+      readFileSync(join(frameworkRoot, "bin", "dispatcher-snapshot.js"), "utf8"),
+    );
+    expect(worker.startsWith(expectedBanner)).toBe(true);
+    expect(m.hooks).toEqual([]);
   });
 
   it("records every non-app file as the dependency layer, disjoint from the app set", () => {

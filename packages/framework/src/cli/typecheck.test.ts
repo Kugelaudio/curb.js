@@ -9,6 +9,8 @@ import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
 import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typecheck.js";
 
 describe("typeCheckProject", () => {
+  const scenarioFile = (body: string) =>
+    `import { fake, scenario } from "curb/testing";\nimport * as Billing from "./skill.js";\nimport { findOrder, issueRefund } from "./tools.js";\n\n${body}`;
   const root = createTestProject({
     ...SEEDED_FAULT_FILES,
     // Legacy initialPath on defineAgent is ignored without reporting AGENT_TYPE_ERROR.
@@ -25,116 +27,8 @@ describe("typeCheckProject", () => {
       "",
     ].join("\n"),
     "src/orchestration/session.ts": 'export const port: number = "4000";\n',
-  });
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  it("reports the project's own type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
-    const result = await typeCheckProject(root, "agent");
-
-    expect(
-      result.diagnostics.map((diagnostic) => [
-        diagnostic.code,
-        diagnostic.severity,
-        diagnostic.message,
-        formatAuthoringLocation(diagnostic.location),
-      ]),
-    ).toEqual([
-      [
-        "AGENT_TYPE_ERROR",
-        "error",
-        "Cannot find name 'finsh'. Did you mean 'finish'? (TS2552)",
-        "src/agent/tasks/skill.tsx:13:9",
-      ],
-      ["AGENT_TYPE_ERROR", "error", "Cannot find name 'summary'. (TS2304)", "src/agent/tasks/skill.tsx:17:16"],
-    ]);
-    expect(result.diagnostics[0].fix).toContain("Declare or import this name");
-    // agent.tsx and tasks/skill.tsx; framework source, src/agent/skill.tsx, and src/orchestration/ are not counted.
-    expect(result.checkedFiles).toBe(2);
-    expect(result.unlisted).toBe(0);
-  }, 120_000);
-
-  it("says so instead of passing silently when TypeScript is not installed", async () => {
-    const result = await typeCheckProject(root, "agent", { loadTypeScript: async () => null });
-
-    expect(result.checkedFiles).toBe(0);
-    expect(result.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "AGENT_TYPECHECK_UNAVAILABLE",
-        severity: "warning",
-        fix: "Run `npm install --save-dev typescript`, then run check again.",
-      }),
-    ]);
-  });
-});
-
-describe("Node's types in the type check", () => {
-  // A project with no node_modules at all: whatever Node types the check finds are curb's own.
-  const root = mkdtempSync(join(tmpdir(), "curb-node-types-"));
-  mkdirSync(join(root, "src"));
-  writeFileSync(
-    join(root, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        target: "ES2022",
-        lib: ["ES2022"],
-        module: "ESNext",
-        moduleResolution: "bundler",
-        strict: true,
-        noEmit: true,
-      },
-      include: ["src"],
-    }),
-  );
-  writeFileSync(
-    join(root, "src", "tool.ts"),
-    'export function apiKey(): string {\n  return process.env.SOME_KEY ?? Buffer.from("none").toString("base64");\n}\n',
-  );
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  it("types process.env and Buffer with the @types/node curb depends on", async () => {
-    const result = await typeCheckProject(root, "agent");
-
-    expect(result.diagnostics).toEqual([]);
-    expect(result.checkedFiles).toBe(1);
-  });
-
-  it("turns Node names into one warning, never an error, when no Node types exist", async () => {
-    const result = await typeCheckProject(root, "agent", { resolveNodeTypes: () => null });
-
-    expect(result.diagnostics).toEqual([
-      {
-        code: "AGENT_NODE_TYPES_MISSING",
-        severity: "warning",
-        message:
-          "Node's type definitions are not installed, so the type check cannot see `process`, `Buffer` (2 use(s) under src/). The code runs; only those lines go unchecked.",
-        location: { agentId: "agent", source: "src/tool.ts", line: 2, column: 10 },
-        fix: 'Run `npm install --save-dev @types/node`. For your editor, also add "types": ["node"] to compilerOptions in tsconfig.json.',
-      },
-    ]);
-  });
-});
-
-describe("tools and info as values in the type check", () => {
-  // A billing skill that declares the order it needs and exports its tools as values, a scenario
-  // that uses them correctly, and three scenarios with one mistake each.
-  const scenarioFile = (body: string) =>
-    `import { fake, scenario } from "curb/testing";\nimport * as Billing from "./skill.js";\nimport { findOrder, issueRefund } from "./tools.js";\n\n${body}`;
-  const root = createTestProject({
-    "src/agent/agent.tsx": `import { Agent, Skill, Skills, SystemPrompt, defineAgent } from "curb";
-
-export function App() {
-  return (
-    <Agent>
-      <SystemPrompt>You help with bills.</SystemPrompt>
-      <Skills>
-        <Skill path="/billing" description="Use for questions about a bill.">Billing</Skill>
-      </Skills>
-    </Agent>
-  );
-}
-
-export const agent = defineAgent({ app: App });
-`,
+    // A billing skill that declares the order it needs and exports its tools as values, valid scenarios,
+    // and four scenarios with one mistake each.
     "src/agent/billing/tools.ts": `import { defineTool, z } from "curb";
 
 export const findOrder = defineTool({
@@ -212,28 +106,98 @@ export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_mee
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("checks scenario files against curb/testing and fails on a misspelled tool, wrong fake, missing info key, and check-helper typo, and on nothing else", async () => {
+  it("reports own and scenario type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
     const result = await typeCheckProject(root, "agent");
 
-    expect(result.checkedFiles).toBe(9);
     const found = result.diagnostics.map((diagnostic) => ({
       at: formatAuthoringLocation(diagnostic.location),
       code: diagnostic.code,
+      severity: diagnostic.severity,
       message: diagnostic.message,
+      fix: diagnostic.fix,
     }));
     expect(found.map(({ at }) => at)).toEqual([
       "src/agent/typo.scenario.ts:3:53",
       "src/agent/billing/missing-info.scenario.ts:6:31",
       "src/agent/billing/misspelled-tool.scenario.ts:7:35",
       "src/agent/billing/wrong-fake.scenario.ts:7:27",
+      "src/agent/tasks/skill.tsx:13:9",
+      "src/agent/tasks/skill.tsx:17:16",
     ]);
-    expect(found.every(({ code }) => code === "AGENT_TYPE_ERROR")).toBe(true);
+    expect(found.every(({ code, severity }) => code === "AGENT_TYPE_ERROR" && severity === "error")).toBe(true);
     expect(found[0].message).toContain("Property 'calld' does not exist");
     expect(found[1].message).toContain(`Property '"order.id"' is missing`);
     expect(found[2].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
     expect(found[3].message).toContain("The types of 'data.paid' are incompatible");
+    expect(found[4].message).toBe("Cannot find name 'finsh'. Did you mean 'finish'? (TS2552)");
+    expect(found[4].fix).toContain("Declare or import this name");
+    expect(found[5].message).toBe("Cannot find name 'summary'. (TS2304)");
+    // 10 files under src/agent/ (framework source, src/agent/skill.tsx, and src/orchestration/ are not counted).
+    expect(result.checkedFiles).toBe(10);
+    expect(result.unlisted).toBe(0);
   }, 120_000);
+
+  it("says so instead of passing silently when TypeScript is not installed", async () => {
+    const result = await typeCheckProject(root, "agent", { loadTypeScript: async () => null });
+
+    expect(result.checkedFiles).toBe(0);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "AGENT_TYPECHECK_UNAVAILABLE",
+        severity: "warning",
+        fix: "Run `npm install --save-dev typescript`, then run check again.",
+      }),
+    ]);
+  });
 });
+
+describe("Node's types in the type check", () => {
+  // A project with no node_modules at all: whatever Node types the check finds are curb's own.
+  const root = mkdtempSync(join(tmpdir(), "curb-node-types-"));
+  mkdirSync(join(root, "src"));
+  writeFileSync(
+    join(root, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        lib: ["ES2022"],
+        module: "ESNext",
+        moduleResolution: "bundler",
+        strict: true,
+        noEmit: true,
+      },
+      include: ["src"],
+    }),
+  );
+  writeFileSync(
+    join(root, "src", "tool.ts"),
+    'export function apiKey(): string {\n  return process.env.SOME_KEY ?? Buffer.from("none").toString("base64");\n}\n',
+  );
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("types process.env and Buffer with the @types/node curb depends on", async () => {
+    const result = await typeCheckProject(root, "agent");
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.checkedFiles).toBe(1);
+  });
+
+  it("turns Node names into one warning, never an error, when no Node types exist", async () => {
+    const result = await typeCheckProject(root, "agent", { resolveNodeTypes: () => null });
+
+    expect(result.diagnostics).toEqual([
+      {
+        code: "AGENT_NODE_TYPES_MISSING",
+        severity: "warning",
+        message:
+          "Node's type definitions are not installed, so the type check cannot see `process`, `Buffer` (2 use(s) under src/). The code runs; only those lines go unchecked.",
+        location: { agentId: "agent", source: "src/tool.ts", line: 2, column: 10 },
+        fix: 'Run `npm install --save-dev @types/node`. For your editor, also add "types": ["node"] to compilerOptions in tsconfig.json.',
+      },
+    ]);
+  });
+});
+
 
 describe("Build your own tests doc examples in the type check", () => {
   it("type-check against the public API, in a project of the default template", () => {

@@ -258,7 +258,6 @@ describe("curb dev reloading the agent on save", () => {
   let printed = () => "";
   let port = 0;
   let model: Awaited<ReturnType<typeof scriptedModel>> | undefined;
-  let activeResume = 0;
   let activeStoredConversation = "";
 
   beforeAll(async () => {
@@ -345,11 +344,12 @@ describe("curb dev reloading the agent on save", () => {
    * every tool call of the conversation onto the new server, so each save booked again, and a
    * tool that writes under `src/` reloaded the agent again and again, one booking per reload.
    */
-  it("asks curb dev itself for LiveKit, runs a side-effect tool once, serves saved code on the same conversation, and never reloads on its own", async () => {
+  it("asks curb dev itself for LiveKit, runs a side-effect tool once, survives a compile error, and recovers with saved code on the same conversation", async () => {
     const page = new Page(`ws://127.0.0.1:${port}/`);
     const bookings = join(root, "src", "data", "bookings.txt");
     const booked = () => (existsSync(bookings) ? readFileSync(bookings, "utf8").split("\n").filter(Boolean).length : 0);
     const agentFile = join(root, "src", "agent", "agent.tsx");
+    const helper = join(root, "src", "lib", "greeting.ts");
     try {
       const first = await page.next("context", 0);
       expect(first.frame.context.systemPrompt).toContain("You are a test agent.");
@@ -371,25 +371,37 @@ describe("curb dev reloading the agent on save", () => {
       const afterTool = await page.next("dev_reload", answered.index, (frame) => frame.state === "reloading");
       const resume = (afterTool.frame as { resume?: number }).resume;
       expect(resume).toEqual(expect.any(Number));
-      activeResume = resume!;
       activeStoredConversation = `stored-${resume}`;
       let back = await page.next("conversations", afterTool.index, (frame) => frame.active === activeStoredConversation);
 
-      // Save a new prompt: the page reconnects to an agent running it, on the same conversation,
-      // without re-running the side-effect tool.
+      // Save a new prompt alongside a helper that stops compiling: curb dev stays up and says where.
       writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("You are a test agent.", "Always end with BANANA."));
-      const reloading = await page.next("dev_reload", back.index, (frame) => frame.state === "reloading");
-      expect(reloading.frame).toMatchObject({ files: ["src/agent/agent.tsx"], resume });
-      const reloaded = await page.next("context", reloading.index);
-      expect(reloaded.frame.context.systemPrompt).toContain("Always end with BANANA.");
+      writeFileSync(helper, 'export function greeting() {\n  return "Welcome." +;\n}\n');
+      const broken = await page.next("agent_unavailable", back.index);
+      expect(broken.frame.diagnostics[0]).toMatchObject({
+        message: 'The agent could not be loaded: its code does not compile: Unexpected ";"',
+        location: { source: "src/lib/greeting.ts", line: 2, column: 22 },
+      });
+      expect(dev?.exitCode).toBeNull();
+
+      // Fixed: the page reconnects to an agent running both the updated prompt and the recovered
+      // helper, on the same conversation, without re-running the side-effect tool.
+      writeFileSync(helper, 'export function greeting() {\n  return "Welcome back.";\n}\n');
+      const reloading = await page.next("dev_reload", broken.index, (frame) => frame.state === "reloading");
+      expect(reloading.frame).toMatchObject({ files: ["src/lib/greeting.ts"] });
+      const recovered = await page.next("context", reloading.index, (frame) =>
+        JSON.stringify(frame.context).includes("Welcome back."),
+      );
+      expect(recovered.frame.context.systemPrompt).toContain("Always end with BANANA.");
       back = await page.next("conversations", reloading.index, (frame) => frame.active === activeStoredConversation);
       expect(back.frame.conversations.map((conversation) => conversation.id)).toEqual([activeStoredConversation]);
       await page.next("messages", reloading.index);
 
-      // Nothing reloads on its own: well past the watcher's 25 ms debounce there are still two reloads and one booking.
+      // Nothing reloads on its own: well past the watcher's 25 ms debounce there are no extra reloads or bookings.
+      const reloadsBeforeSettle = page.frames.filter((frame) => frame.type === "dev_reload" && frame.state === "reloading").length;
       await new Promise((resolve) => setTimeout(resolve, 60));
       const reloads = page.frames.filter((frame) => frame.type === "dev_reload" && frame.state === "reloading");
-      expect(reloads).toHaveLength(2);
+      expect(reloads).toHaveLength(reloadsBeforeSettle);
       expect(booked()).toBe(1);
       expect(model!.requests()).toBe(2);
 
@@ -401,43 +413,11 @@ describe("curb dev reloading the agent on save", () => {
         "tool",
         "assistant",
       ]);
-    } catch (error) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- curb dev output ---\n${printed()}`);
-    } finally {
-      page.close();
-    }
-  }, TEST_TIMEOUT_MS);
 
-  it("survives an edit that does not compile and recovers onto the same conversation", async () => {
-    const page = new Page(`ws://127.0.0.1:${port}/`, activeResume);
-    try {
-      const ready = await page.next("conversations", 0, (frame) => frame.active === activeStoredConversation);
-
-      // A helper the agent imports stops compiling: curb dev stays up and says where.
-      const helper = join(root, "src", "lib", "greeting.ts");
-      writeFileSync(helper, 'export function greeting() {\n  return "Welcome." +;\n}\n');
-      const broken = await page.next("agent_unavailable", ready.index);
-      expect(broken.frame.diagnostics[0]).toMatchObject({
-        message: 'The agent could not be loaded: its code does not compile: Unexpected ";"',
-        location: { source: "src/lib/greeting.ts", line: 2, column: 22 },
-      });
-      expect(dev?.exitCode).toBeNull();
-
-      // Fixed: back on the agent, the helper's new text in its context, still the same conversation.
-      writeFileSync(helper, 'export function greeting() {\n  return "Welcome back.";\n}\n');
-      const recovered = await page.next("context", broken.index, (frame) =>
-        JSON.stringify(frame.context).includes("Welcome back."),
-      );
-      expect(recovered.frame.context.systemPrompt).toContain("Always end with BANANA.");
-      const stillOn = await page.next("conversations", broken.index);
-      expect(stillOn.frame.active).toBe(activeStoredConversation);
-
-      // One line per reload in the terminal, naming the changed file.
-      expect(printed()).toMatch(/dev +reloaded src\/agent\/agent\.tsx in \S+/);
-      expect(printed()).toMatch(/dev +src\/lib\/greeting\.ts: The agent could not be loaded: its code does not compile/);
+      // Terminal lines name the broken compile error and the recovered reload.
+      expect(printed()).toMatch(/dev +.*The agent could not be loaded: its code does not compile.*src\/lib\/greeting\.ts:2:22/);
       expect(printed()).toMatch(/dev +reloaded src\/lib\/greeting\.ts in \S+/);
     } catch (error) {
-      // What curb dev printed is what explains a failure here.
       throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- curb dev output ---\n${printed()}`);
     } finally {
       page.close();

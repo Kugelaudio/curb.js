@@ -16,7 +16,7 @@ import { runtimeHttpPlugin } from "./runtime-http-plugin.js";
  * dispatcher snapshot itself (`dispatcherSnapshotImport`), before Node installs its own dispatcher
  * (`runtimeHttpPlugin`).
  *
- * `determinism.test.ts` asserts that `runCurbBuild` emits the exact `dispatcherSnapshotImport`
+ * `layered-build.test.ts` asserts that `runCurbBuild` emits the exact `dispatcherSnapshotImport`
  * banner on `worker.mjs`; here we bundle only the model-call slice with the exact same banner and
  * `runtimeHttpPlugin` so Node proves keep-alive reuse without bundling LiveKit/React/OTEL again.
  */
