@@ -1,6 +1,7 @@
 import { llm, voice } from "@livekit/agents";
 import { describe, expect, it } from "vitest";
 import { AgentInfoStore } from "../../../info-store.js";
+import { kugelaudio } from "../../../providers.js";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { CurbVoiceAgent } from "./curb-agent.js";
 import { startVoiceAgent, type VoiceAgentStartOptions } from "./host.js";
@@ -191,5 +192,45 @@ describe("a project's voice pipeline", () => {
       minDelay: 450,
       maxDelay: 3000,
     });
+  });
+
+  // A final at every pause would start a whole Curb turn, tools included, on each one.
+  it("keeps LiveKit's early replies off whatever ends the turn", async () => {
+    const reached = new Error("the session was built");
+    const turnHandlingOf = async (extra: Partial<VoiceAgentStartOptions>) => {
+      let turnHandling: VoiceSessionOptions["turnHandling"];
+      const start = startVoiceAgent({
+        room: {},
+        roomName: "room-1",
+        bundle: {
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          session: { spanAttributes: () => ({}) },
+        },
+        client: { bind() {} },
+        providers: { stt: {}, tts: {} },
+        vad: {},
+        env: {},
+        pipeline: {
+          session: (current: VoiceSessionOptions) => {
+            turnHandling = current.turnHandling;
+            return current;
+          },
+          onSession: () => {
+            throw reached;
+          },
+        },
+        ...extra,
+      } as unknown as VoiceAgentStartOptions);
+      await expect(start).rejects.toBe(reached);
+      return turnHandling;
+    };
+    for (const turnTaking of [undefined, { endOfTurn: "auto" as const }, { endOfTurn: "pause" as const }, { endOfTurn: kugelaudio.turn() }]) {
+      const turnHandling = await turnHandlingOf(turnTaking ? { turnTaking } : {});
+      expect(turnHandling).toMatchObject({
+        turnDetection: "vad",
+        endpointing: { minDelay: 300, maxDelay: 3000 },
+        preemptiveGeneration: { enabled: false },
+      });
+    }
   });
 });

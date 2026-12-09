@@ -231,7 +231,10 @@ export async function warmVoiceRunner(steps: WarmupSteps = {}): Promise<WarmVoic
   // A key the providers refuse, or a model or voice they lack, fails warmup, so the runner
   // never says ready for calls it cannot answer.
   const problems = await step("check the agent's providers", () =>
-    checkStartup({ llm, stt, tts, s2s: bundle.runtime.settings.s2s() ?? null }, env),
+    checkStartup(
+      { llm, stt, tts, s2s: bundle.runtime.settings.s2s() ?? null, endOfTurn: bundle.definition.turnTaking?.endOfTurn },
+      env,
+    ),
   );
   if (problems.length > 0) {
     printStartupReport(problems);

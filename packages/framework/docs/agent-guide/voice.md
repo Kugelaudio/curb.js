@@ -109,7 +109,7 @@ export const agent = defineAgent({
 | Option | Values | Default | What it does |
 |---|---|---|---|
 | `endOfTurn` | `"auto"`, `"pause"`, `kugelaudio.turn()` | `"auto"` | Who decides that the caller has finished. `auto`: the speech-to-text, the way it does best. `pause`: a pause of `pauseMs`, with any speech-to-text. `kugelaudio.turn()`: KugelTurn, with its options |
-| `pauseMs` | milliseconds | `300` | How long the caller must be silent before the turn can end. Curb's voice detector needs 200 ms to hear a pause, so a lower value acts as 200 |
+| `pauseMs` | milliseconds | `300` | How long the caller must be silent before the turn can end. Curb's voice detector (Silero VAD) needs 200 ms to hear a pause, so a lower value acts as 200 |
 
 What each value does with each speech-to-text:
 
@@ -123,7 +123,9 @@ What each value does with each speech-to-text:
 
 A turn ends when two things have happened: Curb's voice detector has heard a pause of `pauseMs`,
 and the speech-to-text has sent the turn's text. With `endOfTurn: "auto"`, which of the two the
-agent waits for depends on the speech-to-text:
+agent waits for depends on the speech-to-text. The voice detector is Silero VAD. It runs in
+every call, in `curb dev`, `curb start` and a hosted agent alike, so no value of `endOfTurn`
+needs anything installed:
 
 | Speech-to-text | What ends a turn with `"auto"` |
 |---|---|
@@ -142,7 +144,7 @@ With `kugelaudio.stt()`, `kugelaudio.turn()` without options is what `"auto"` al
 write it to set the level, or to say in the agent's file that its turns depend on KugelTurn.
 KugelTurn runs inside Kugel's speech-to-text, so with another one the call is refused, with a
 message that names both ways out: `endOfTurn: "pause"`, or `kugelaudio.stt()`. `curb dev` shows
-that message when it starts.
+that message when it starts; `curb start` and a hosted agent do not start with it.
 
 `kugelaudio.stt({ turnDetectionLevel })` sets the same level and keeps working. Set the level in
 one of the two places: an agent that sets it in both is refused.
@@ -161,7 +163,12 @@ export const agent = defineAgent({
 For `kugelaudio.stt()` that turns KugelTurn off: Curb's voice detector hears the caller stop and
 asks the service for the text, and the turn ends `pauseMs` after the caller's last sound, or when
 the text is there if that is later. The other providers already work this way, so for them
-`"pause"` and `"auto"` behave the same.
+`"pause"` and `"auto"` end a turn at the same moment.
+
+With `"pause"`, as with every other setting, the agent starts its reply only when the turn is
+over: LiveKit's preemptive generation, which starts a reply on each text the speech-to-text sends,
+is off in every call, because a pause mid-sentence would otherwise run a whole turn, tools
+included.
 
 Ending on the pause answers sooner than KugelTurn, and you set the pause. What it gives up:
 

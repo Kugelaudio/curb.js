@@ -197,6 +197,21 @@ describe("warmVoiceRunner", () => {
     errors.mockRestore();
   });
 
+  it("checks the agent's turnTaking.endOfTurn with its providers", async () => {
+    const checkStartup = vi.fn(async () => []);
+    const bundle = fakeBundle();
+    Object.assign(bundle.definition, { turnTaking: { endOfTurn: "pause", pauseMs: 450 } });
+    await warmVoiceRunner({
+      env: {},
+      createBundle: async () => bundle,
+      loadVad: async () => FAKE_VAD,
+      preloadPlugins: async () => {},
+      readyForCall: async (ready) => ready,
+      checkStartup,
+    });
+    expect(checkStartup).toHaveBeenCalledWith(expect.objectContaining({ stt: SETTINGS.stt, endOfTurn: "pause" }), {});
+  });
+
   it("warms without asking the providers when the startup check is off", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
