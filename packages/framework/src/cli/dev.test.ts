@@ -155,6 +155,8 @@ async function startCurbDev(root: string, port: number): Promise<{ dev: ChildPro
     ...process.env,
     KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl"),
     CURB_DEV_WATCH_DEBOUNCE_MS: "25",
+    // These tests exercise the agent socket and HTTP shell (`GET /`), never the browser preview bundle.
+    CURB_DEV_SKIP_WARMUP: "1",
   };
   delete env.AGENT_PROJECT_DIR;
   delete env.TSX_TSCONFIG_PATH;

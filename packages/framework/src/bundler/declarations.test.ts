@@ -180,24 +180,34 @@ describe("the agent's goals and experiments", () => {
   }, 30_000);
 
   it.concurrent("reads them past packages a dependency layer lacks: ES imports by name, a dependency's require", async () => {
-    const root = projectWith(
-      [
-        'import sharp, { Sharp, format } from "absent-native-image";',
-        'import * as addon from "absent-native-addon";',
-        'import { Room } from "present-rtc";',
-        "export const probe = [sharp().resize(10), new Sharp(), format.jpeg, addon.default, new Room().ffi.FfiClient];",
-        BOOKED,
-      ].join("\n"),
-      {
-        // A package that is installed, whose CommonJS build requires one that is not, the way
-        // @livekit/rtc-node requires @livekit/rtc-ffi-bindings.
-        "node_modules/present-rtc/package.json":
-          '{ "name": "present-rtc", "version": "1.0.0", "type": "module", "exports": { ".": { "import": "./index.js", "require": "./index.cjs" } } }\n',
-        "node_modules/present-rtc/index.js": 'export * from "./index.cjs";\n',
-        "node_modules/present-rtc/index.cjs":
-          'const ffi = require("absent-native-ffi");\nexports.Room = class Room { constructor() { this.ffi = ffi; } };\n',
-      },
-    );
+    const source = [
+      'import sharp, { Sharp, format } from "absent-native-image";',
+      'import * as addon from "absent-native-addon";',
+      'import { Room } from "present-rtc";',
+      "export const probe = [sharp().resize(10), new Sharp(), format.jpeg, addon.default, new Room().ffi.FfiClient];",
+      BOOKED,
+    ].join("\n");
+    const presentRtc = {
+      // A package that is installed, whose CommonJS build requires one that is not, the way
+      // @livekit/rtc-node requires @livekit/rtc-ffi-bindings.
+      "node_modules/present-rtc/package.json":
+        '{ "name": "present-rtc", "version": "1.0.0", "type": "module", "exports": { ".": { "import": "./index.js", "require": "./index.cjs" } } }\n',
+      "node_modules/present-rtc/index.js": 'export * from "./index.cjs";\n',
+      "node_modules/present-rtc/index.cjs":
+        'const ffi = require("absent-native-ffi");\nexports.Room = class Room { constructor() { this.ffi = ffi; } };\n',
+    };
+    const root = projectWith(source, presentRtc);
+    const installedRoot = hasStandIns
+      ? undefined
+      : projectWith(source, {
+          ...presentRtc,
+          "node_modules/absent-native-image/package.json": '{ "name": "absent-native-image", "type": "module", "main": "index.js" }\n',
+          "node_modules/absent-native-image/index.js":
+            "export default () => ({ resize() {} });\nexport class Sharp {}\nexport const format = {};\n",
+          "node_modules/absent-native-addon/package.json": '{ "name": "absent-native-addon", "type": "module", "main": "index.js" }\n',
+          "node_modules/absent-native-addon/index.js": "export default {};\n",
+          "node_modules/absent-native-ffi/index.js": "exports.FfiClient = class FfiClient {};\n",
+        });
     try {
       const declared = { goals: [{ name: "booked", kind: "tool", tool: "book_slot" }], experiments: [], hooks: [] };
       if (hasStandIns) {
@@ -207,9 +217,11 @@ describe("the agent's goals and experiments", () => {
         expect(interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toEqual(declared);
       } else {
         // Nothing stands in, so the layer build escapes and a full build reports the missing
-        // module as the project's own error; verify both interpretations on one real child run,
-        // then install the packages and verify the full build succeeds.
-        const missing = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+        // module as the project's own error; run the missing and installed cases in parallel.
+        const [missing, installed] = await Promise.all([
+          runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS),
+          bundleAgentDeclarations({ projectRoot: installedRoot!, dependencyLayer: false }),
+        ]);
         expect(() => interpretDeclarationsReport(missing.report, missing.output, { projectRoot: root, dependencyLayer: true })).toThrow(
           expect.objectContaining({
             code: "layer_escape",
@@ -221,18 +233,11 @@ describe("the agent's goals and experiments", () => {
         expect(() => interpretDeclarationsReport(missing.report, missing.output, { projectRoot: root, dependencyLayer: false })).toThrow(
           /cannot load the agent in src\/agent\/ to read its goals and experiments: .*absent-native-image/,
         );
-        write(root, {
-          "node_modules/absent-native-image/package.json": '{ "name": "absent-native-image", "type": "module", "main": "index.js" }\n',
-          "node_modules/absent-native-image/index.js":
-            "export default () => ({ resize() {} });\nexport class Sharp {}\nexport const format = {};\n",
-          "node_modules/absent-native-addon/package.json": '{ "name": "absent-native-addon", "type": "module", "main": "index.js" }\n',
-          "node_modules/absent-native-addon/index.js": "export default {};\n",
-          "node_modules/absent-native-ffi/index.js": "exports.FfiClient = class FfiClient {};\n",
-        });
-        await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual(declared);
+        expect(installed).toEqual(declared);
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
+      if (installedRoot) rmSync(installedRoot, { recursive: true, force: true });
     }
   }, 30_000);
 

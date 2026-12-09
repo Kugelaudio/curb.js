@@ -18,7 +18,7 @@ import { basename, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { fileHashes } from "./npm-package.mjs";
+import { fileHashes, PACKAGE_DIRECTORY, verifyPackedTarball } from "./npm-package.mjs";
 
 const UPSTREAM = "https://registry.npmjs.org";
 const RELEASE_TARBALL = /^(curb\.js|create-curb\.js|create-curb|create-kugelaudio)-(.+)\.tgz$/;
@@ -135,6 +135,9 @@ export async function expectSameProject(project, spec, base, { env, attempt = (t
 async function main([directory]) {
   if (!directory) throw new Error("usage: release-install-test.mjs <tarball-dir>");
   const { tarballs, version } = readTarballs(resolve(directory));
+  for (const entry of tarballs) {
+    verifyPackedTarball(entry.path, PACKAGE_DIRECTORY[entry.manifest.name], entry.manifest.name);
+  }
   const channel = channelOf(version);
   const { server, url } = await startRegistry(tarballs);
   const work = mkdtempSync(join(tmpdir(), "curb-release-install-"));

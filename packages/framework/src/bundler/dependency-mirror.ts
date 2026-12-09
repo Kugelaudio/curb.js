@@ -1,5 +1,5 @@
-import { cp, mkdir } from "node:fs/promises";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
+import { constants, existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { BuildTarget } from "./build-target.js";
 
@@ -205,15 +205,49 @@ export function isForeignOnnxBinary(path: string, target: BuildTarget): boolean 
   return false;
 }
 
-/** Copy a package whole while excluding native payloads for other targets. */
+/** Copy a package whole while excluding native payloads for other targets, using copy-on-write
+ * reflinks where supported and bounded parallel file copies. */
 export async function copyPackageForTarget(options: PackageCopyOptions): Promise<void> {
   const source = resolve(options.source);
-  await cp(source, options.destination, {
-    recursive: true,
-    dereference: true,
-    force: true,
-    filter: (candidate) => !isForeignOnnxBinary(join(options.name, relative(source, candidate)), options.target),
-  });
+  const destination = resolve(options.destination);
+  const files: Array<{ src: string; dst: string }> = [];
+  const dirs = new Set<string>([destination]);
+
+  const walk = async (srcDir: string, dstDir: string): Promise<void> => {
+    const entries = await readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcPath = join(srcDir, entry.name);
+      if (isForeignOnnxBinary(join(options.name, relative(source, srcPath)), options.target)) continue;
+      const dstPath = join(dstDir, entry.name);
+      if (entry.isDirectory()) {
+        dirs.add(dstPath);
+        await walk(srcPath, dstPath);
+      } else if (entry.isSymbolicLink()) {
+        const info = await stat(srcPath);
+        if (info.isDirectory()) {
+          dirs.add(dstPath);
+          await walk(srcPath, dstPath);
+        } else {
+          files.push({ src: srcPath, dst: dstPath });
+        }
+      } else {
+        files.push({ src: srcPath, dst: dstPath });
+      }
+    }
+  };
+
+  await walk(source, destination);
+  await Promise.all([...dirs].map((dir) => mkdir(dir, { recursive: true })));
+  let index = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const next = index++;
+      if (next >= files.length) return;
+      const { src, dst } = files[next]!;
+      await copyFile(src, dst, constants.COPYFILE_FICLONE);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(32, Math.max(1, files.length)) }, () => worker()));
 }
 
 /**
