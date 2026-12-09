@@ -20,7 +20,7 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify, tag, publish, release, because npm cannot take a version back and a tag can
+# The order is verify (with linux and macos), tag, publish, release, because npm cannot take a version back and a tag can
 # become impossible to write. GITHUB_TOKEN has no workflows permission and no job can grant it, so
 # GitHub can refuse it a new ref on a commit whose workflow files differ from main's, which a merge
 # that changes a workflow during a run can cause. The REST call answers 403 "Resource not accessible
@@ -129,8 +129,78 @@ jobs:
           CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
         run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
 
-  verify:
+  # Node 24 Linux and macOS, which test.yml does not run. tag needs both, so nothing ships without
+  # them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them together).
+  linux:
+    name: compat (Linux, Node 24)
     needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - run: npm test
+      - run: npm run check:examples
+      - run: npm run check:compat
+      - run: npm run check:independence
+      - run: npm run smoke:self-host
+      - run: npm run build
+
+  macos:
+    name: compat (macOS, Node 22.12)
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.12'
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - run: npm test --workspace packages/framework
+      - run: npm test --workspace packages/create-curb.js
+
+  # A merge starts test.yml and this workflow together, so verify would find no proofs and run every
+  # check again. This waits for the test run of this commit. A run that is missing, failed or late
+  # proves nothing, and verify then runs what has no proof.
+  proofs:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the test workflow on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 180); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].status // ""') || status=""
+            if [[ "$status" == completed ]]; then exit 0; fi
+            # A merge's test run appears within seconds; none after a minute means none is coming.
+            if [[ -z "$status" ]] && (( attempt >= 12 )); then break; fi
+            sleep 5
+          done
+          echo "::warning::No finished test run for $GITHUB_SHA. verify runs what has no proof."
+
+  verify:
+    needs: [plan, proofs]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -275,7 +345,7 @@ jobs:
           retention-days: 7
 
   tag:
-    needs: [plan, verify]
+    needs: [plan, verify, linux, macos]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
