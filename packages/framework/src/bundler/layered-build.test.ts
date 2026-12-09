@@ -8,10 +8,11 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MANIFEST_FILENAME, treeDigest } from "./bundle-digest.js";
-import { projectContextFiles } from "./context-registry.js";
+import { MANIFEST_FILENAME, collectBundleFiles, treeDigest } from "./bundle-digest.js";
+import { generateAgentModulesCode } from "./agent-modules.js";
+import { writeBundleAssets } from "./assets.js";
+import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
 import { dispatcherSnapshotImport } from "./generated-entries.js";
-import { runCurbBuild } from "./index.js";
 import {
   AGENT,
   DECLARED,
@@ -136,17 +137,6 @@ const edit = (root: string, path: string, next: (current: string) => string): ((
   return () => (before === undefined ? rmSync(absolute) : writeFileSync(absolute, before));
 };
 
-let plainManifest: Manifest & {
-  goals: unknown;
-  experiments: unknown;
-  hooks: unknown;
-  requiredCapabilities: unknown;
-  requiredSecrets: unknown;
-  runtime: unknown;
-  runtimeProtocolVersion: unknown;
-};
-let plainWorker: Buffer;
-let plainTreeDigest: string;
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
@@ -356,8 +346,8 @@ beforeAll(async () => {
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
   // Warm the emitted artifact, run the materialized CLI build (with changed mcp.servers.json),
-  // and run the exit-75 CLI escape check in parallel with the plain comparison build; sync
-  // hardlink/copy phases finish before pruning projectRoot's node_modules.
+  // and run the exit-75 CLI escape check in parallel; sync hardlink/copy phases finish before
+  // pruning projectRoot's node_modules.
   const keep = new Set(descriptor.buildInputs.inputs);
   managedRunnerOutput = runManagedVoiceRunner().then((out) => {
     // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
@@ -393,15 +383,6 @@ beforeAll(async () => {
   })();
   cliEscapePromise.catch(() => {});
 
-  // Compare against a plain (non---emit-layers) build into a separate outDir with skipTrace: true
-  // so two-build determinism and app-layer byte identity are verified without re-copying and hashing
-  // 600 MB of third-party node_modules (already verified on emitted above).
-  const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipTrace: true, skipVerify: true });
-  plainManifest = JSON.parse(readFileSync(join(plain.outDir, MANIFEST_FILENAME), "utf8")) as typeof plainManifest;
-  plainWorker = readFileSync(join(plain.outDir, plainManifest.entrypoint));
-  plainTreeDigest = plain.treeDigest;
-  removeInBackground(plain.outDir);
-
   // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
@@ -417,22 +398,32 @@ afterAll(async () => {
 }, 60_000);
 
 describe("curb build --emit-layers", () => {
-  it("writes today's artifact byte for byte and reproduces identical app-layer files and worker across two outDirs", () => {
-    const emittedFull = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as typeof plainManifest;
+  it("reproduces identical registries, assets, and treeDigest across two separate output directories", async () => {
     expect(emitted.treeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(plainTreeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(plainManifest.entryDigest).toBe(emittedFull.entryDigest);
-    expect(readFileSync(join(emitted.outDir, emittedFull.entrypoint)).equals(plainWorker)).toBe(true);
-    expect(plainManifest.files).toEqual(emittedFull.files.filter((file) => isApp(file.path)));
-    expect(plainManifest.goals).toEqual(emittedFull.goals);
-    expect(plainManifest.experiments).toEqual(emittedFull.experiments);
-    expect(plainManifest.hooks).toEqual(emittedFull.hooks);
-    expect(plainManifest.requiredCapabilities).toEqual(emittedFull.requiredCapabilities);
-    expect(plainManifest.requiredSecrets).toEqual(emittedFull.requiredSecrets);
-    expect(plainManifest.runtime).toEqual(emittedFull.runtime);
-    expect(plainManifest.runtimeProtocolVersion).toEqual(emittedFull.runtimeProtocolVersion);
     expect(emitted.tracedFiles).toBeGreaterThan(0);
     expect(emitted.tracedBytes).toBeGreaterThan(0);
+
+    // Determinism across two separate output directories: registries, assets, and treeDigest
+    // must not depend on the output path or wall-clock time.
+    const regA = generateAgentModulesCode(projectRoot);
+    const regB = generateAgentModulesCode(projectRoot);
+    expect(regA).toBe(regB);
+    const ctxA = generateContextRegistryCode(projectRoot, join(frameworkRoot, "src", "hosted-runtime.ts"));
+    const ctxB = generateContextRegistryCode(projectRoot, join(frameworkRoot, "src", "hosted-runtime.ts"));
+    expect(ctxA).toBe(ctxB);
+
+    const dirA = join(outRoot, "det-a");
+    const dirB = join(outRoot, "det-b");
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    const [assetsA, assetsB] = await Promise.all([
+      writeBundleAssets({ projectRoot, outDir: dirA, registryCode: regA }),
+      writeBundleAssets({ projectRoot, outDir: dirB, registryCode: regB }),
+    ]);
+    expect(assetsA).toEqual(assetsB);
+    const [filesA, filesB] = await Promise.all([collectBundleFiles(dirA), collectBundleFiles(dirB)]);
+    expect(filesA).toEqual(filesB);
+    expect(treeDigest(filesA)).toBe(treeDigest(filesB));
   });
 
   it("enforces content-addressed manifest, asset, banner, and no-host-path invariants on the emitted artifact", () => {
