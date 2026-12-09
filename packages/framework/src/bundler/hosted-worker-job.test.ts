@@ -30,12 +30,12 @@ let jobFiles = 0;
 async function loadJob(runVoiceWorkerJob: JobDeps["runVoiceWorkerJob"]) {
   expect(HOSTED_WORKER_JOB_SOURCE.startsWith("export default ")).toBe(true);
   const key = `__curbHostedWorkerJobDeps${jobFiles}`;
-  (globalThis as Record<string, unknown>)[key] = {
+  vi.stubGlobal(key, {
     defineAgent: (definition: unknown) => definition,
     runVoiceWorkerJob,
-  } satisfies JobDeps;
+  } satisfies JobDeps);
   const file = join(jobDir, `job-${jobFiles++}.mjs`);
-  writeFileSync(file, `const { defineAgent, runVoiceWorkerJob } = globalThis.${key};\n${HOSTED_WORKER_JOB_SOURCE}`);
+  writeFileSync(file, `const { defineAgent, runVoiceWorkerJob } = Reflect.get(globalThis, ${JSON.stringify(key)});\n${HOSTED_WORKER_JOB_SOURCE}`);
   const module = (await import(pathToFileURL(file).href)) as { default: { entry: (ctx: unknown) => Promise<void> } };
   return module.default;
 }

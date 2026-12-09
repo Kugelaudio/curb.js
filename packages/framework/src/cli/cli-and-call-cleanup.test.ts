@@ -120,30 +120,41 @@ export const agent = defineAgent({ app: App });
       },
       join(config, "curb", "project-keys.json"),
     );
-    const root = createTestProject({
+    const linkJson = JSON.stringify({ webUrl: "https://example.com", orgId: "org_pub_test", projectId: "prj_pub_voice" });
+    const rootLogin = createTestProject({
       "src/agent/agent.tsx": AGENT,
-      ".curb/link.json": JSON.stringify({ webUrl: "https://example.com", orgId: "org_pub_test", projectId: "prj_pub_voice" }),
+      ".curb/link.json": linkJson,
       ".env": "",
     });
-    const extraEnv = {
-      XDG_CONFIG_HOME: config,
-      SEEN_KEY_FILE: seen,
-      KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl"),
-    };
-    const read = () => (existsSync(seen) ? readFileSync(seen, "utf8") : "");
+    const rootEnv = createTestProject({
+      "src/agent/agent.tsx": AGENT,
+      ".curb/link.json": linkJson,
+      ".env": "KUGELAUDIO_API_KEY=env-key\n",
+    });
+    const seenLogin = join(config, "seen-login");
+    const seenEnv = join(config, "seen-env");
+    const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
     try {
-      // First start of dev-child: empty .env -> uses the stored login key.
-      const first = await startDevChildOnce(root, extraEnv);
+      // Run both dev-child starts in parallel: empty .env -> stored login key, .env -> .env wins.
+      const [first, second] = await Promise.all([
+        startDevChildOnce(rootLogin, {
+          XDG_CONFIG_HOME: config,
+          SEEN_KEY_FILE: seenLogin,
+          KUGEL_CONVERSATIONS_DB: join(rootLogin, ".data", "conversations.jsonl"),
+        }),
+        startDevChildOnce(rootEnv, {
+          XDG_CONFIG_HOME: config,
+          SEEN_KEY_FILE: seenEnv,
+          KUGEL_CONVERSATIONS_DB: join(rootEnv, ".data", "conversations.jsonl"),
+        }),
+      ]);
       expect(first.type).toBe("ready");
-      expect(read()).toBe("login-key");
-
-      // Reload (fresh dev-child start after .env changes): .env's key wins over the login key.
-      writeFileSync(join(root, ".env"), "KUGELAUDIO_API_KEY=env-key\n");
-      const second = await startDevChildOnce(root, extraEnv);
+      expect(read(seenLogin)).toBe("login-key");
       expect(second.type).toBe("ready");
-      expect(read()).toBe("env-key");
+      expect(read(seenEnv)).toBe("env-key");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(rootLogin, { recursive: true, force: true });
+      rmSync(rootEnv, { recursive: true, force: true });
       rmSync(config, { recursive: true, force: true });
     }
   }, 60_000);

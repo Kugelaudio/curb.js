@@ -42,16 +42,20 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
  * packages/, plus its own directories. A key with too many inputs only reruns; one with too few
  * skips wrongly. */
 const PACKAGES = /^packages\//;
+/** Non-test files under packages/: framework test files and vitest.config.ts are excluded from
+ * `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke, browser, package,
+ * or website suites (the `framework`, `types`, and `scripts` suites still hash all of packages/). */
+const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/.*\.test\.tsx?|vitest\.config\.ts)$)packages\//;
 export const READS = {
   framework: [PACKAGES],
-  scaffolders: [PACKAGES],
+  scaffolders: [PACKAGES_RUNTIME],
   scripts: [/./],
-  examples: [PACKAGES, /^examples\//, /^scripts\//],
-  compat: [PACKAGES, /^compat\//, /^scripts\//],
-  smoke: [PACKAGES, /^examples\//, /^scripts\//],
-  browser: [PACKAGES, /^scripts\//],
-  package: [PACKAGES, /^scripts\//],
-  website: [PACKAGES, /^website\//, /^[^/]+\.md$/],
+  examples: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
+  compat: [PACKAGES_RUNTIME, /^compat\//, /^scripts\//],
+  smoke: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
+  browser: [PACKAGES_RUNTIME, /^scripts\//],
+  package: [PACKAGES_RUNTIME, /^scripts\//],
+  website: [PACKAGES_RUNTIME, /^website\//, /^[^/]+\.md$/],
 };
 
 /** The input entries of a suite, from `gitEntries`. */

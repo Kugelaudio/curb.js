@@ -290,16 +290,10 @@ describe("<Agent adjustable> and useSession()", () => {
 });
 
 describe("missingLlmCredential", () => {
-  const saved = process.env.OPENAI_API_KEY;
-  afterEach(() => {
-    if (saved === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = saved;
-  });
-
   it("names the variable an LLM provider needs and this process lacks", () => {
-    delete process.env.OPENAI_API_KEY;
+    vi.stubEnv("OPENAI_API_KEY", undefined);
     expect(missingLlmCredential({ provider: "openai", kind: "llm", options: { model: "gpt-5" } })).toBe("OPENAI_API_KEY");
-    process.env.OPENAI_API_KEY = "sk-test";
+    vi.stubEnv("OPENAI_API_KEY", "sk-test");
     expect(missingLlmCredential({ provider: "openai", kind: "llm", options: { model: "gpt-5" } })).toBeNull();
     expect(
       missingLlmCredential({ provider: "openai-compatible", kind: "llm", options: { baseURL: "http://127.0.0.1:11434/v1", model: "m" } }),

@@ -1,4 +1,4 @@
-import { constants as fsConstants, copyFile, cp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants, copyFile, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -119,6 +119,18 @@ export type BuildOptions = {
 };
 
 const GENERATED_DIR = ".curb/build";
+
+let atomicWriteCounter = 0;
+
+/**
+ * Write a generated build file atomically (temp file + rename in the same directory) so
+ * concurrent `runCurbBuild` calls against one project never observe a half-written file.
+ */
+async function writeFileAtomic(path: string, content: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${++atomicWriteCounter}.tmp`;
+  await writeFile(tmp, content, "utf8");
+  await rename(tmp, path);
+}
 
 /**
  * Default output root, mirroring Next's `.next/standalone`.
@@ -269,7 +281,7 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
   //    (agent-modules.ts).
   const registryPath = join(generatedDir, "agent-registry.mjs");
   const registryCode = generateAgentModulesCode(projectRoot);
-  await writeFile(registryPath, registryCode, "utf8");
+  await writeFileAtomic(registryPath, registryCode);
 
   // 2. The hosted entry, a runnable worker. See generated-entries.ts.
   // Locate the framework by asking this module where it is, rather than resolving
@@ -290,10 +302,9 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
   //     JavaScript imports and these files are read by PATH at runtime, against a
   //     project root the artifact does not have. See context-registry.ts.
   const contextRegistryPath = join(generatedDir, "context-registry.mjs");
-  await writeFile(
+  await writeFileAtomic(
     contextRegistryPath,
     generateContextRegistryCode(projectRoot, hostedRuntime),
-    "utf8",
   );
 
   // Resolve from the framework, not from the generated file in the project. Workspace
@@ -313,7 +324,7 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     projectName: readProjectPackageName(projectRoot),
   });
   const workerEntryPath = join(generatedDir, "hosted-worker.mjs");
-  await writeFile(workerEntryPath, `${workerSource}\n`, "utf8");
+  await writeFileAtomic(workerEntryPath, `${workerSource}\n`);
   timer.mark("generate", "the static registry, the context registry and the entry");
 
   // 3. Bundle.

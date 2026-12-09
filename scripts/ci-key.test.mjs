@@ -92,6 +92,12 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
   // The scripts suite reads the framework's test file list, and everything else.
   const scripts = { suite: "scripts", runsOn: "ubuntu-24.04", node: "22.12" };
   assert.notEqual(key(scripts, { "packages/framework/src/new.test.ts": "t1" }), key(scripts));
+  // Framework-only tests and vitest.config.ts do not invalidate downstream runtime/packaging suites.
+  for (const suite of ["scaffolders", "examples", "compat", "smoke", "browser", "package", "website"]) {
+    const check = { suite, runsOn: "ubuntu-24.04", node: suite === "website" ? "24" : "22.12" };
+    assert.equal(key(check, { "packages/framework/src/new.test.ts": "t1" }), key(check), `${suite} ignores framework test`);
+    assert.equal(key(check, { "packages/framework/vitest.config.ts": "vc1" }), key(check), `${suite} ignores vitest config`);
+  }
 });
 
 test("the type check reads what the framework suite reads", () => {

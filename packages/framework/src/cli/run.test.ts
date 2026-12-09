@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { RUN_USAGE, runScript } from "./run.js";
 import { createTestProject } from "./test-project.js";
 
 /**
@@ -111,12 +112,13 @@ describe("curb run", () => {
     const root = createTestProject({
       "src/agent/agent.tsx": AGENT,
       "scripts/greets.tsx": SCRIPT,
+      "scripts/exit3.ts": "process.exitCode = 3;\n",
       ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
     });
     try {
       const [passed, failed] = await Promise.all([
         curb(root, ["run", "scripts/greets.tsx", "0", "--help"], {}),
-        curb(root, ["run", "scripts/greets.tsx", "3"], {}),
+        curb(root, ["run", "scripts/exit3.ts"], {}),
       ]);
       expect(passed.status, passed.stderr).toBe(0);
       const [first, ...rest] = passed.stdout.split("\n");
@@ -164,18 +166,13 @@ it("books through a call", async () => {
   it.concurrent("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
     const root = createTestProject({ "src/agent/agent.tsx": AGENT, "boom.ts": `throw new Error("the harness broke");\n` });
     try {
-      const [thrown, missing, usage] = await Promise.all([
-        curb(root, ["run", "boom.ts"], {}),
-        curb(root, ["run", "nope.ts"], {}),
-        curb(root, ["run", "--help"], {}),
-      ]);
+      const thrown = await curb(root, ["run", "boom.ts"], {});
       expect(thrown.status).toBe(1);
       expect(thrown.stderr).toContain("Error: the harness broke");
 
-      expect(missing.status).toBe(1);
-      expect(missing.stderr).toContain("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
-
-      expect(usage.stdout).toContain("Usage: curb run <script> [args...]");
+      // Missing script and usage text are pure run.ts checks (bin/curb.js dispatch is covered above).
+      await expect(runScript("nope.ts", [], root)).rejects.toThrow("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
+      expect(RUN_USAGE).toContain("Usage: curb run <script> [args...]");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

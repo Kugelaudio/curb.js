@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import * as esbuild from "esbuild";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mergeFramesPlugin, patchMergeFrames } from "./merge-frames-plugin.js";
 
 /**
@@ -35,8 +35,8 @@ async function load(source: string): Promise<(buffer: unknown) => StubFrame> {
   const start = source.indexOf("const mergeFrames = (buffer) => {");
   const end = source.indexOf("\n};", start) + 3;
   const file = join(modules, `merge-frames-${loaded++}.mjs`);
-  writeFileSync(file, `const AudioFrame = globalThis.__curbStubFrame;\n${source.slice(start, end)}\nexport { mergeFrames };\n`);
-  (globalThis as { __curbStubFrame?: unknown }).__curbStubFrame = StubFrame;
+  writeFileSync(file, `const AudioFrame = Reflect.get(globalThis, "__curbStubFrame");\n${source.slice(start, end)}\nexport { mergeFrames };\n`);
+  vi.stubGlobal("__curbStubFrame", StubFrame);
   return ((await import(pathToFileURL(file).href)) as { mergeFrames: (buffer: unknown) => StubFrame }).mergeFrames;
 }
 

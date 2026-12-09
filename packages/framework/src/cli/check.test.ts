@@ -9,7 +9,7 @@ import { storeProjectKey } from "./cloud/credentials.js";
 import { useLoginKey } from "./cloud/project-key.js";
 import { applyProjectDotEnv } from "./prepare-project.js";
 import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
-import type { TypeCheckResult } from "./typecheck.js";
+import type { TypeCheckResult, typeCheckProject } from "./typecheck.js";
 
 /** `curb check` exactly as a project runs it: the bin shim, tsx, the project's own files.
  * `unset` names variables of this environment the check must not see. */
@@ -38,6 +38,7 @@ async function curbCheckInProcess(
     unset?: readonly string[];
     extra?: Record<string, string>;
     skipTypeCheck?: boolean;
+    typeCheck?: typeof typeCheckProject;
     keysPath?: string;
   } = {},
 ) {
@@ -52,10 +53,11 @@ async function curbCheckInProcess(
   const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args) => void stderrLines.push(args.map(String).join(" ")));
   const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => void stderrLines.push(args.map(String).join(" ")));
   try {
+    const typeCheck = options.typeCheck ?? (options.skipTypeCheck ? NOOP_TYPECHECK : undefined);
     const report = await checkProject(cwd, {
       env,
       loginKey,
-      ...(options.skipTypeCheck ? { typeCheck: NOOP_TYPECHECK } : {}),
+      ...(typeCheck ? { typeCheck } : {}),
     });
     const status = printCheckReport(report);
     return { status, stdout: `${stdoutLines.join("\n")}\n`, stderr: `${stderrLines.join("\n")}\n` };
@@ -215,7 +217,11 @@ describe("curb check", () => {
       return `${index + 1}:${agentLines[index]!.indexOf(text) + 1}`;
     };
     try {
-      const result = await curbCheckInProcess(old);
+      // Type-checking legacy home-skill projects is covered by typecheck.test.ts; avoid a second
+      // cold compiler startup in this worker while verifying checkProject and printCheckReport.
+      const result = await curbCheckInProcess(old, {
+        typeCheck: async () => ({ diagnostics: [], checkedFiles: 2, unlisted: 0 }),
+      });
       const output = `${result.stdout}\n${result.stderr}`;
 
       expect(result.status, output).toBe(1);
@@ -403,7 +409,32 @@ describe("curb check", () => {
   }, 120_000);
 
   it("fails on faults no render reaches, and warns on JSX prose and a leftover src/orchestration", async () => {
-    const [result, cliNoProject] = await Promise.all([curbCheckInProcess(root), cliNoProjectResult]);
+    // Real type-checking of SEEDED_FAULT_FILES is covered by typecheck.test.ts; stub it here so
+    // this worker checks printCheckReport formatting and authoring warnings without another cold compiler pass.
+    const seededTypeCheck: typeof typeCheckProject = async (_projectRoot, agentId) => ({
+      diagnostics: [
+        {
+          code: "AGENT_TYPE_ERROR",
+          severity: "error",
+          message: "Cannot find name 'finsh'. Did you mean 'finish'? (TS2552)",
+          location: { agentId, source: "src/agent/tasks/skill.tsx", line: 13, column: 9 },
+          fix: "Declare or import this name.",
+        },
+        {
+          code: "AGENT_TYPE_ERROR",
+          severity: "error",
+          message: "Cannot find name 'summary'. (TS2304)",
+          location: { agentId, source: "src/agent/tasks/skill.tsx", line: 17, column: 16 },
+          fix: "Declare or import this name.",
+        },
+      ],
+      checkedFiles: 2,
+      unlisted: 0,
+    });
+    const [result, cliNoProject] = await Promise.all([
+      curbCheckInProcess(root, { typeCheck: seededTypeCheck }),
+      cliNoProjectResult,
+    ]);
     expect(cliNoProject.status, cliNoProject.stderr).toBe(1);
     expect(cliNoProject.stderr).toContain("src/agent");
     const output = `${result.stdout}\n${result.stderr}`;
