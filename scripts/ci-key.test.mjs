@@ -75,6 +75,12 @@ test("a suite's own inputs, and only those, change its key", () => {
 test("a key holds the files a suite's tests read, beyond what affected.mjs maps to it", () => {
   const scaffolders = { suite: "scaffolders", runsOn: "ubuntu-24.04", node: "22.12" };
   // template-check runs the framework's CLI; scaffold.test reads the agent guide.
+  const test = "packages/create-curb.js/test/scaffold.test.mjs";
+  assert.notEqual(key(scaffolders, { [test]: "s2" }), key(scaffolders));
+  for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
+    const other = { suite, runsOn: "ubuntu-24.04", node: "24" };
+    assert.equal(key(other, { [test]: "s2" }), key(other));
+  }
   assert.notEqual(key(scaffolders, { "packages/framework/src/index.ts": "src2" }), key(scaffolders));
   assert.notEqual(key(scaffolders, { "packages/framework/docs/agent-guide/x.md": "g2" }), key(scaffolders));
   // build-your-own.test reads the agent guide; the framework's other docs count too.

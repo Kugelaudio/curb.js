@@ -36,6 +36,8 @@ const RULES = [
   [/^packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$/, ["framework"]],
   [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
+  // Neither shipped in the tarball nor read by another suite.
+  [/^packages\/create-curb\.js\/test\//, ["scaffolders"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],
   [/^examples\/insurance-agent\//, ["examples", "smoke"]],
   [/^examples\//, ["examples"]],

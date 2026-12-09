@@ -47,11 +47,11 @@ const PACKAGES = /^packages\//;
 /** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
  * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
  * browser, package, or website suites (the `framework`, `types`, and `scripts` suites still hash
- * all of packages/). */
-const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$)packages\//;
+ * all of packages/). create-curb's tests are not published either; only `scaffolders` runs them. */
+const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$|packages\/create-curb\.js\/test\/)packages\//;
 export const READS = {
   framework: [PACKAGES],
-  scaffolders: [PACKAGES_RUNTIME],
+  scaffolders: [PACKAGES_RUNTIME, /^packages\/create-curb\.js\/test\//],
   scripts: [/./],
   examples: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
   compat: [PACKAGES_RUNTIME, /^compat\//, /^scripts\//],
