@@ -331,9 +331,11 @@ jobs:
           retention-days: 90
           overwrite: true
 
+  # Starts a runner only when something did not pass. A skipped job counts as a passed required check,
+  # so a green run needs no second machine, and a failed or cancelled one still fails here.
   gate:
     needs: [test, website]
-    if: always()
+    if: ${{ always() && !(needs.test.result == 'success' && (needs.website.result == 'success' || needs.website.result == 'skipped')) }}
     permissions:
       contents: read
       # On main, to tell the merged pull request's author that main failed after it.
