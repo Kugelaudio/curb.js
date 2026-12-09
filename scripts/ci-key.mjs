@@ -42,10 +42,11 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
  * packages/, plus its own directories. A key with too many inputs only reruns; one with too few
  * skips wrongly. */
 const PACKAGES = /^packages\//;
-/** Non-test files under packages/: framework test files and vitest.config.ts are excluded from
- * `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke, browser, package,
- * or website suites (the `framework`, `types`, and `scripts` suites still hash all of packages/). */
-const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/.*\.test\.tsx?|vitest\.config\.ts)$)packages\//;
+/** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
+ * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
+ * browser, package, or website suites (the `framework`, `types`, and `scripts` suites still hash
+ * all of packages/). */
+const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$)packages\//;
 export const READS = {
   framework: [PACKAGES],
   scaffolders: [PACKAGES_RUNTIME],
