@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import pc from "picocolors";
 import { blockedInstallScripts, installScriptsFix } from "./install-scripts.js";
 import { exitOnUnsupportedNode } from "./node-version.js";
@@ -191,12 +191,17 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
 // "auto" is new in this release: a project pinned to any other curb.js (another version, or a
 // file: path that is not the framework beside this copy) starts on qwen3.8-27b, as starters
 // did before, since an older one refuses "auto".
-/** The directory npm installs a file: spec from: `~` is the home directory, and a relative path is
- * read from the project's package.json. */
+/** The directory npm installs a file: spec from. npm reads the spec as a URL (npm-package-arg), so
+ * "." and ".." segments go before "~" is read: file:~/../x is not beside the home directory. "~" is
+ * the home directory, and a relative path is read from the project's package.json. */
 function fileSpecPath(spec) {
-  const path = spec.slice("file:".length);
-  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
-  return resolve(targetDir, path);
+  const url = spec
+    .replace(/[%#?\\]/g, encodeURIComponent)
+    .replace(/^file:\/\/(?=[^/])/, "file:/")
+    .replace(/^file:\/{1,3}(?=\.\.?(\/|$))/, "file:");
+  const written = decodeURIComponent(new URL(url).pathname);
+  if (/^\/~(\/|$)/.test(written)) return resolve(homedir(), written.slice(3));
+  return decodeURIComponent(new URL(url, pathToFileURL(`${targetDir}/`)).pathname);
 }
 const sameDirectory = (a, b) => {
   try {

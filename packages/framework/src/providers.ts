@@ -140,9 +140,16 @@ export type AzureSttOptions = {
   /** Trailing silence before Azure finalises an utterance, in ms. Default 300. */
   segmentationMs?: number;
 };
+/** Options of `deepgram.stt()`. Without `model`, the Deepgram plugin's default applies; of a
+ * comma-separated `language`, only the first is used. */
 export type DeepgramSttOptions = { model?: string; language?: string };
+/** Options of `elevenlabs.stt()`. Without `model`, the ElevenLabs plugin's default applies. */
 export type ElevenlabsSttOptions = { model?: string };
+/** Options of `elevenlabs.tts()`. Without `voice` or `model`, the ElevenLabs plugin's default
+ * applies. */
 export type ElevenlabsTtsOptions = { voice?: string; model?: string };
+/** Options of `cartesia.tts()`. Without `voice` or `model`, the Cartesia plugin's default
+ * applies; of a comma-separated `language`, only the first is used. */
 export type CartesiaTtsOptions = { voice?: string; model?: string; language?: string };
 export type OpenaiTtsOptions = { voice?: string; model?: string };
 export type OpenaiSttOptions = { model?: string; language?: string };
