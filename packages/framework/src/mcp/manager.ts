@@ -1,7 +1,5 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ToolDefinition, ToolResult } from "../types.js";
 import { isRemoteConfig, type McpAnyServerConfig, type McpAuth, type McpServerConfig } from "./config.js";
@@ -38,6 +36,27 @@ export type McpServerSummary = {
   /** True for servers added at runtime (dashboard) — these can be removed. */
   removable: boolean;
 };
+
+let mcpSdkPromise: Promise<{
+  Client: typeof import("@modelcontextprotocol/sdk/client/index.js").Client;
+  UnauthorizedError: typeof import("@modelcontextprotocol/sdk/client/auth.js").UnauthorizedError;
+  StreamableHTTPClientTransport: typeof import("@modelcontextprotocol/sdk/client/streamableHttp.js").StreamableHTTPClientTransport;
+  InMemoryTransport: typeof import("@modelcontextprotocol/sdk/inMemory.js").InMemoryTransport;
+}> | null = null;
+
+function loadMcpSdk() {
+  return (mcpSdkPromise ??= Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/client/auth.js"),
+    import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+    import("@modelcontextprotocol/sdk/inMemory.js"),
+  ]).then(([clientMod, authMod, httpMod, inMemoryMod]) => ({
+    Client: clientMod.Client,
+    UnauthorizedError: authMod.UnauthorizedError,
+    StreamableHTTPClientTransport: httpMod.StreamableHTTPClientTransport,
+    InMemoryTransport: inMemoryMod.InMemoryTransport,
+  })));
+}
 
 const CLIENT_INFO = { name: "kugel-framework", version: "0.0.0" } as const;
 
@@ -80,6 +99,7 @@ async function createTransport(
   /** Present only for OAuth servers; used to validate the callback state. */
   oauthProvider?: FileOAuthProvider;
 }> {
+  const { InMemoryTransport, StreamableHTTPClientTransport } = await loadMcpSdk();
   if (!isRemoteConfig(config)) {
     // Test-only in-memory pair (see McpInMemoryServerConfig).
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -458,6 +478,7 @@ export class McpManager {
     this.connecting.set(config.id, transport);
 
     try {
+      const { Client } = await loadMcpSdk();
       const client = new Client(CLIENT_INFO);
       if (serverConnect) await serverConnect();
       await client.connect(transport);
@@ -476,6 +497,7 @@ export class McpManager {
     } catch (error) {
       if (!current()) return;
       this.connecting.delete(config.id);
+      const { UnauthorizedError, StreamableHTTPClientTransport } = await loadMcpSdk();
       if (
         error instanceof UnauthorizedError &&
         transport instanceof StreamableHTTPClientTransport &&

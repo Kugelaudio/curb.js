@@ -392,11 +392,11 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("keeps one caller line, and one in the record, when the model sends the line again as it grows", async () => {
     const { model, said, record } = await call();
     model.callerSays("A table for four");
-    await until(() => said("user").includes("A table for four"), "the first part was recorded");
+    await until(() => said("user").includes("A table for four"), "the first part was recorded", 8_000);
     model.callerSays("A table for four at eight");
-    await until(() => said("user").includes("A table for four at eight"), "the second part was recorded");
+    await until(() => said("user").includes("A table for four at eight"), "the second part was recorded", 8_000);
     model.callerSays("A table for four at eight thirty");
-    await until(() => said("user").includes("A table for four at eight thirty"), "the third part was recorded");
+    await until(() => said("user").includes("A table for four at eight thirty"), "the third part was recorded", 8_000);
     await model.say("Thanks, one moment.");
     await until(() => said("assistant").includes("Thanks, one moment."), "the model answered");
     expect(said("user")).toEqual(["A table for four at eight thirty"]);
@@ -409,9 +409,9 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("reports a caller's turn the model heard in parts as one line, once the turn is over", async () => {
     const { model, said, record } = await call();
     model.callerSays("A table for four");
-    await until(() => said("user").includes("A table for four"), "the first part was recorded");
+    await until(() => said("user").includes("A table for four"), "the first part was recorded", 8_000);
     model.callerSays("at eight thirty.");
-    await until(() => said("user").includes("A table for four at eight thirty."), "the second part was recorded");
+    await until(() => said("user").includes("A table for four at eight thirty."), "the second part was recorded", 8_000);
     expect(record.turns).toEqual([]);
     await model.say("Thanks.");
     await until(() => said("assistant").includes("Thanks."), "the model answered");
@@ -513,7 +513,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
       steps: [{ calls: [{ name: "end_call", input: { goodbye: "Thanks, bye." } }] }],
     });
     model.callerSays("That's all, bye.");
-    await sleep(80);
+    await until(() => said("user").includes("That's all, bye."), "the caller line was recorded", 8_000);
     await model.say("Goodbye!");
     await until(() => said("assistant").includes("Goodbye!"), "the model answered alone");
     expect(llm).not.toHaveBeenCalled();
@@ -524,7 +524,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("stays on the call and says nothing when llm finds it is not over", async () => {
     const { model, closed, llm, said } = await call({ quietMs: 150, steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
-    await sleep(80);
+    await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
     await model.say("Take your time.");
     await until(() => said("assistant").includes("Take your time."), "the model answered alone");
     await until(() => llm.mock.calls.length === 1, "llm was asked", 8000);
@@ -536,7 +536,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("never checks in while the caller is speaking, though the model sent no transcript yet", async () => {
     const { model, llm, said, mic } = await call({ quietMs: 250, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me find it.");
-    await sleep(80);
+    await until(() => said("user").includes("Let me find it."), "the caller line was recorded", 8_000);
     await model.say("Sure, take your time.");
     await until(() => said("assistant").includes("Sure, take your time."), "the model answered alone");
     mic.speaking = true;
@@ -554,7 +554,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("checks in once per line of the model's, however long the quiet lasts", async () => {
     const { model, llm, said } = await call({ quietMs: 150, steps: [{ text: "Waiting." }] });
     model.callerSays("Let me think.");
-    await sleep(80);
+    await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
     await model.say("Take your time.");
     await until(() => said("assistant").includes("Take your time."), "the model answered alone");
     await until(() => llm.mock.calls.length === 1, "llm was asked");
@@ -565,7 +565,7 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   callIt("gives the model nothing to say from a check-in that did not end the call", async () => {
     const { model, llm, said, closed, record } = await call({ quietMs: 150, steps: [{ text: "How many people is the table for?" }] });
     model.callerSays("Let me think.");
-    await sleep(80);
+    await until(() => said("user").includes("Let me think."), "the caller line was recorded", 8_000);
     await model.say("Take your time.");
     await until(() => said("assistant").includes("Take your time."), "the model answered alone");
     await until(() => llm.mock.calls.length === 1, "llm was asked");

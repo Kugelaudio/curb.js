@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
 import { afterAll, describe, expect, it } from "vitest";
 import { formatAuthoringLocation } from "../authoring.js";
 import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
-import { typeCheckProject } from "./typecheck.js";
+import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typecheck.js";
 
 describe("typeCheckProject", () => {
   const root = createTestProject({
@@ -200,5 +202,65 @@ export default function Billing() {
     expect(found[0].message).toContain(`Property '"order.id"' is missing`);
     expect(found[1].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
     expect(found[2].message).toContain("The types of 'data.paid' are incompatible");
+  }, 120_000);
+});
+
+describe("scenario files in the type check", () => {
+  it("type-check against curb/testing like any project file", async () => {
+    const root = createTestProject({
+      "src/agent/booking.scenario.ts": `import { scenario } from "curb/testing";
+
+export default scenario({
+  caller: { goal: "Book a follow-up call for next week", knows: "Name Max Mustermann", language: "de" },
+  maxTurns: 12,
+  expect: ({ called, transcript, check }) => [
+    called("book_meeting", { email: "max@example.com" }),
+    check("asks for the email", transcript.some((turn) => turn.reply.includes("E-Mail"))),
+  ],
+});
+`,
+      "src/agent/typo.scenario.ts": `import { scenario } from "curb/testing";
+
+export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_meeting")] });
+`,
+    });
+    try {
+      const result = await typeCheckProject(root, "agent");
+      expect(result.checkedFiles).toBe(2);
+      expect(result.diagnostics.map((diagnostic) => [diagnostic.message, diagnostic.location.source])).toEqual([
+        [expect.stringContaining("Property 'calld' does not exist"), "src/agent/typo.scenario.ts"],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
+
+describe("Build your own tests doc examples in the type check", () => {
+  it("type-check against the public API, in a project of the default template", () => {
+    const page = fileURLToPath(new URL("../../docs/agent-guide/testing-foundation.md", import.meta.url));
+    const template = fileURLToPath(new URL("../../../create-curb.js/templates/default/", import.meta.url));
+    const blocks = [...readFileSync(page, "utf8").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
+    const files = Object.fromEntries(blocks.map(([, path, body]) => [path!, `// ${path}\n${body}`]));
+    const root = createTestProject(files);
+    try {
+      for (const sub of ["src", "context"]) cpSync(join(template, sub), join(root, sub), { recursive: true });
+      for (const [path, source] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), source);
+      }
+      const config = ts.parseJsonConfigFileContent(JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")), ts.sys, root);
+      const paths = Object.keys(files).map((path) => join(root, path));
+      const nodeTypes = resolveNodeTypes(ts, root, config.options);
+      const options = { ...config.options, skipLibCheck: true };
+      const host = cachedCompilerHost(ts, options, root.replaceAll("\\", "/"));
+      const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options, host });
+      const problems = paths.flatMap((path) =>
+        ts.getPreEmitDiagnostics(program, program.getSourceFile(path)).map((diagnostic) => `${path.slice(root.length + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`),
+      );
+      expect(problems).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 120_000);
 });
