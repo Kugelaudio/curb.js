@@ -180,29 +180,26 @@ export function checksFor({ event }) {
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
 export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null, frameworkSplit = null }) {
-  const decided = [];
-  for (const original of checks) {
-    // On a pull request the framework check runs the test files the change reaches (null: all),
-    // those that change no shared state sharing modules (frameworkSplit).
-    const check =
-      original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
-    if (check.files && !check.files.length) {
-      decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" });
-      continue;
-    }
-    const key = checkKey(check, entries, env);
-    if (!affected.includes(inputSuite(check.suite))) {
-      decided.push({ ...check, key, run: false, why: "not affected" });
-      continue;
-    }
-    if (check.runsOn.startsWith("macos")) {
-      decided.push({ ...check, key, run: true, why: "macOS runs on every push to main" });
-      continue;
-    }
-    const url = await proven(key);
-    decided.push({ ...check, key, run: !url, why: url ? `reused ${url}` : "no green result for these inputs" });
-  }
-  return decided;
+  return Promise.all(
+    checks.map(async (original) => {
+      // On a pull request the framework check runs the test files the change reaches (null: all),
+      // those that change no shared state sharing modules (frameworkSplit).
+      const check =
+        original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
+      if (check.files && !check.files.length) {
+        return { ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" };
+      }
+      const key = checkKey(check, entries, env);
+      if (!affected.includes(inputSuite(check.suite))) {
+        return { ...check, key, run: false, why: "not affected" };
+      }
+      if (check.runsOn.startsWith("macos")) {
+        return { ...check, key, run: true, why: "macOS runs on every push to main" };
+      }
+      const url = await proven(key);
+      return { ...check, key, run: !url, why: url ? `reused ${url}` : "no green result for these inputs" };
+    }),
+  );
 }
 
 /** A proof lookup against GitHub's artifacts API that trusts only runs of this repository. */

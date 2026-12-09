@@ -276,9 +276,8 @@ describe("curb dev reloading the agent on save", () => {
   it("refuses foreign origins and malformed targets at the preview port", async () => {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/`, { origin: "https://evil.example" });
     const refused = new Promise<Error>((resolve) => socket.once("error", resolve));
-    expect((await refused).message).toContain("403");
-    for (const upgrade of [false, true]) {
-      const status = await new Promise<string>((resolve, reject) => {
+    const malformed = (upgrade: boolean) =>
+      new Promise<string>((resolve, reject) => {
         const client = connect(port, "127.0.0.1", () => {
           client.write(`GET http://[ HTTP/1.1\r\nHost: localhost\r\n${upgrade ? "Connection: Upgrade\r\nUpgrade: websocket" : "Connection: close"}\r\n\r\n`);
         });
@@ -287,9 +286,16 @@ describe("curb dev reloading the agent on save", () => {
         client.on("close", () => resolve(raw.split("\r\n")[0]));
         client.on("error", reject);
       });
-      expect(status).toContain("400");
-    }
-    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const [err, statusPlain, statusUpgrade, home] = await Promise.all([
+      refused,
+      malformed(false),
+      malformed(true),
+      fetch(`http://127.0.0.1:${port}/`),
+    ]);
+    expect(err.message).toContain("403");
+    expect(statusPlain).toContain("400");
+    expect(statusUpgrade).toContain("400");
+    expect(home.status).toBe(200);
   }, TEST_TIMEOUT_MS);
 
   /**
@@ -381,7 +387,7 @@ describe("curb dev reloading the agent on save", () => {
       await page.next("messages", reloading.index);
 
       // Nothing reloads on its own: well past the watcher's 25 ms debounce there are still two reloads and one booking.
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await new Promise((resolve) => setTimeout(resolve, 60));
       const reloads = page.frames.filter((frame) => frame.type === "dev_reload" && frame.state === "reloading");
       expect(reloads).toHaveLength(2);
       expect(booked()).toBe(1);

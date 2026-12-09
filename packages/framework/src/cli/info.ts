@@ -78,10 +78,14 @@ export async function infoReport(projectRoot: string, env: Env = process.env): P
   ].join("\n");
 }
 
-/** `npm --version`, which the Windows shim runs only through a shell. */
+let cachedNpmVersion: string | undefined;
+
+/** `npm --version`, which the Windows shim runs only through a shell. Cached per process. */
 function npmVersion(): string {
+  if (cachedNpmVersion !== undefined) return cachedNpmVersion;
   const result = spawnSync("npm", ["--version"], { encoding: "utf8", timeout: 10_000, shell: process.platform === "win32" });
-  return result.status === 0 ? result.stdout.trim() : "not found";
+  cachedNpmVersion = result.status === 0 ? result.stdout.trim() : "not found";
+  return cachedNpmVersion;
 }
 
 /** The project's `curb` spec as package.json has it. A URL spec may carry a token, so it
