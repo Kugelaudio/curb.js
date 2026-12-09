@@ -128,9 +128,16 @@ function gate(results) {
   return spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, ...results } }).status;
 }
 
-test("gate reports on every run, and waits for every job", () => {
+test("gate is skipped only when its script would pass, and waits for every job", () => {
   assert.match(gateJob, /needs: \[test, website\]/);
-  assert.match(gateJob, /if: always\(\)/);
+  const condition = /^ {4}if: \$\{\{ always\(\) && (.*) \}\}$/m.exec(gateJob)[1];
+  const runs = new Function("TEST", "WEBSITE", `return ${condition.replaceAll("needs.test.result", "TEST").replaceAll("needs.website.result", "WEBSITE")};`);
+  const results = ["success", "failure", "cancelled", "skipped"];
+  for (const TEST of results) {
+    for (const WEBSITE of results) {
+      assert.equal(runs(TEST, WEBSITE), gate({ TEST, WEBSITE }) !== 0, `test ${TEST}, website ${WEBSITE}`);
+    }
+  }
   assert.match(gateJob, /TEST: \$\{\{ needs\.test\.result \}\}/);
   assert.match(gateJob, /WEBSITE: \$\{\{ needs\.website\.result \}\}/);
 });
