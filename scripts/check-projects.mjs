@@ -37,14 +37,18 @@
 // health port 8081) binds only after the "starting worker" marker verify stops at.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { format } from 'node:util'
 
 const CURB_ROOT = path.resolve(import.meta.dirname, '..')
 const CURB_CLI = path.join(CURB_ROOT, 'packages/framework/bin/curb.js')
+const SELF = fileURLToPath(import.meta.url)
+const TSX_IMPORT = createRequire(import.meta.url).resolve('tsx')
 
 // The smoke test's build budget; a build takes ~7 s on an M-series Mac.
 const CHECK_TIMEOUT_MS = 120_000
@@ -131,8 +135,8 @@ export async function checkProjects(projects, runCommand, log = console.log, con
         } catch (error) {
           outcome = { ok: false, detail: `threw: ${error.message}` }
         }
-        const { ok, detail, output = '' } = outcome
-        const seconds = (performance.now() - began) / 1000
+        const { ok, detail, output = '', seconds: reportedSeconds } = outcome
+        const seconds = reportedSeconds ?? (performance.now() - began) / 1000
         if (output) lines.push(output.replace(/\n$/, ''))
         results.push({ name: project.name, command, ok, detail, seconds })
         lines.push(`  ${ok ? 'ok  ' : 'FAIL'}  ${project.name}  curb ${command}  (${seconds.toFixed(1)}s)${ok ? '' : `: ${detail}`}`)
@@ -179,6 +183,142 @@ function runCli(args, cwd, env, timeoutMs, children) {
   })
 }
 
+/**
+ * Batch worker invoked via `node --import tsx scripts/check-projects.mjs --check-worker`:
+ * runs `checkProject` across every project in one process so TypeScript's immutable AST cache
+ * (`cachedCompilerHost` in typecheck.ts) parses lib/node_modules/framework files once instead of
+ * once per project.
+ */
+async function runCheckWorker() {
+  const { checkProject, printCheckReport } = await import('../packages/framework/src/cli/check.ts')
+  const { reloadPublicMarkdownCache } = await import('../packages/framework/src/public-context.ts')
+  process.on('message', async (message) => {
+    if (!message || message.type === 'close') {
+      process.exit(0)
+      return
+    }
+    const { id, dir } = message
+    const began = performance.now()
+    const lines = []
+    const origLog = console.log
+    const origWarn = console.warn
+    const origError = console.error
+    const capture = (...args) => lines.push(format(...args))
+    console.log = capture
+    console.warn = capture
+    console.error = capture
+    try {
+      process.chdir(dir)
+      process.env.AGENT_PROJECT_DIR = dir
+      await reloadPublicMarkdownCache(dir)
+      const report = await checkProject(dir, { env: process.env })
+      const code = printCheckReport(report)
+      const seconds = (performance.now() - began) / 1000
+      const output = lines.join('\n')
+      process.send?.({
+        id,
+        ok: code === 0,
+        detail: code === 0 ? '' : `exited ${code}`,
+        output,
+        seconds,
+      })
+    } catch (error) {
+      const seconds = (performance.now() - began) / 1000
+      const msg = error instanceof Error ? error.stack || error.message : String(error)
+      lines.push(msg)
+      process.send?.({
+        id,
+        ok: false,
+        detail: 'exited 1',
+        output: lines.join('\n'),
+        seconds,
+      })
+    } finally {
+      console.log = origLog
+      console.warn = origWarn
+      console.error = origError
+    }
+  })
+}
+
+/** Runs `curb check` for all projects sequentially in one tsx worker sharing TypeScript's AST cache. */
+function startBatchChecks(projects, env, children, workDir) {
+  const results = new Map()
+  const resolvers = new Map()
+  for (const project of projects) {
+    results.set(
+      project.dir,
+      new Promise((resolve) => {
+        resolvers.set(project.dir, resolve)
+      }),
+    )
+  }
+  const toPosix = (p) => p.split('\\').join('/')
+  const tsxConfigPath = path.join(workDir, 'tsx.tsconfig.json')
+  const include = [
+    toPosix(path.join(path.relative(workDir, path.join(CURB_ROOT, 'packages/framework/src')), '**/*')),
+    ...projects.map((p) => toPosix(path.join(path.relative(workDir, path.join(p.dir, 'src')), '**/*'))),
+  ]
+  writeFileSync(tsxConfigPath, `${JSON.stringify({ compilerOptions: { jsx: 'react-jsx' }, include }, null, 2)}\n`)
+  const worker = spawn(process.execPath, ['--import', TSX_IMPORT, SELF, '--check-worker'], {
+    cwd: CURB_ROOT,
+    env: { ...env, TSX_TSCONFIG_PATH: tsxConfigPath },
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  })
+  children.add(worker)
+  let workerStderr = ''
+  worker.stderr.on('data', (chunk) => (workerStderr += chunk))
+  let nextIndex = 0
+  let currentTimer = null
+  const clearCurrentTimer = () => {
+    if (currentTimer) {
+      clearTimeout(currentTimer)
+      currentTimer = null
+    }
+  }
+  const sendNext = () => {
+    clearCurrentTimer()
+    if (nextIndex >= projects.length) {
+      if (worker.connected) worker.send({ type: 'close' })
+      return
+    }
+    const project = projects[nextIndex++]
+    currentTimer = setTimeout(() => {
+      worker.kill('SIGKILL')
+      resolvers.get(project.dir)?.({ ok: false, detail: `timed out after ${CHECK_TIMEOUT_MS / 1000}s`, output: workerStderr })
+      resolvers.delete(project.dir)
+    }, CHECK_TIMEOUT_MS)
+    worker.send({ id: project.dir, dir: project.dir })
+  }
+  worker.on('message', (reply) => {
+    clearCurrentTimer()
+    const resolve = resolvers.get(reply.id)
+    if (resolve) {
+      resolvers.delete(reply.id)
+      resolve({ ok: reply.ok, detail: reply.detail, output: reply.output, seconds: reply.seconds })
+    }
+    sendNext()
+  })
+  worker.on('close', (code, signal) => {
+    clearCurrentTimer()
+    children.delete(worker)
+    for (const [dir, resolve] of resolvers) {
+      resolve({ ok: false, detail: `exited ${code ?? signal ?? 1}`, output: workerStderr })
+      resolvers.delete(dir)
+    }
+  })
+  worker.on('error', (error) => {
+    clearCurrentTimer()
+    children.delete(worker)
+    for (const [dir, resolve] of resolvers) {
+      resolve({ ok: false, detail: `could not start node: ${error.message}`, output: workerStderr })
+      resolvers.delete(dir)
+    }
+  })
+  if (projects.length > 0) sendNext()
+  return results
+}
+
 async function main(examplesDir) {
   const startedAt = performance.now()
   const relativeExamples = path.relative(CURB_ROOT, examplesDir)
@@ -201,19 +341,48 @@ async function main(examplesDir) {
   }
   process.on('exit', release)
 
-  const runCommand = async (project, command) => {
-    if (command === 'check') return runCli(['check'], project.dir, env, CHECK_TIMEOUT_MS, children)
-    const outDir = path.join(workDir, project.name)
-    try {
-      return await runCli(['build', '--out', outDir], project.dir, env, BUILD_TIMEOUT_MS, children)
-    } finally {
-      rmSync(outDir, { recursive: true, force: true })
+  // Start checking all projects in one shared-AST tsx worker right away, and overlap with the
+  // bounded `curb build` pool so checks finish behind the builds instead of stalling build lanes.
+  const batchChecks = startBatchChecks(projects, env, children, workDir)
+  const batchBuilds = new Map()
+  const buildResolvers = new Map()
+  for (const project of projects) {
+    batchBuilds.set(
+      project.dir,
+      new Promise((resolve) => {
+        buildResolvers.set(project.dir, resolve)
+      }),
+    )
+  }
+  let nextBuild = 0
+  const buildLane = async () => {
+    while (nextBuild < projects.length) {
+      const project = projects[nextBuild++]
+      const outDir = path.join(workDir, project.name)
+      const began = performance.now()
+      let outcome
+      try {
+        outcome = await runCli(['build', '--out', outDir], project.dir, env, BUILD_TIMEOUT_MS, children)
+      } catch (error) {
+        outcome = { ok: false, detail: `threw: ${error.message}` }
+      } finally {
+        rmSync(outDir, { recursive: true, force: true })
+      }
+      const seconds = (performance.now() - began) / 1000
+      buildResolvers.get(project.dir)?.({ ...outcome, seconds })
     }
+  }
+  const buildLanes = Promise.all(Array.from({ length: Math.min(concurrency, projects.length) }, buildLane))
+
+  const runCommand = async (project, command) => {
+    if (command === 'check') return batchChecks.get(project.dir)
+    return batchBuilds.get(project.dir)
   }
 
   let results
   try {
     results = await checkProjects(projects, runCommand, console.log, concurrency)
+    await buildLanes
   } catch (error) {
     if (!(error instanceof NoProjectsError)) throw error
     console.error(`\ncurb examples: FAIL\n  ${error.message} under ${relativeExamples}`)
@@ -233,7 +402,11 @@ async function main(examplesDir) {
   return code
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) throw new Error('usage: check-projects.mjs <dir>')
-  process.exit(await main(path.resolve(process.argv[2])))
+if (path.resolve(process.argv[1] ?? '') === SELF) {
+  if (process.argv[2] === '--check-worker') {
+    await runCheckWorker()
+  } else {
+    if (!process.argv[2]) throw new Error('usage: check-projects.mjs <dir>')
+    process.exit(await main(path.resolve(process.argv[2])))
+  }
 }

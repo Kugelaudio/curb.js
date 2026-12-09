@@ -122,7 +122,7 @@ export function projectDifferences(first, second) {
 
 /** Creates a project in a folder named like `project` and fails unless it matches `project`. */
 export async function expectSameProject(project, spec, base, { env, attempt = (task) => task() }) {
-  const twin = join(base, "twin", basename(project));
+  const twin = join(base, "twin", spec.replace(/[^a-z0-9._-]+/gi, "_"), basename(project));
   await attempt(() => {
     rmSync(twin, { recursive: true, force: true });
     mkdirSync(twin, { recursive: true });
@@ -156,9 +156,6 @@ async function main([directory]) {
   try {
     const spec = channel === "preview" ? "curb.js@preview" : "curb.js";
     await run("npm", ["create", "--yes", spec, ".", "--", "--skip-git"], { cwd: project, env });
-    for (const name of ["curb", "kugelaudio"]) {
-      await expectSameProject(project, channel === "preview" ? `${name}@preview` : name, work, { env });
-    }
 
     const manifest = JSON.parse(readFileSync(join(project, "package.json"), "utf8"));
     const expected = `npm:curb.js@${version}`;
@@ -168,23 +165,47 @@ async function main([directory]) {
     expect(existsSync(join(project, "node_modules/.bin/curb")), "the alias installed no curb command");
 
     const curb = join(project, "node_modules/.bin/curb");
-    for (const cwd of [work, join(project, "src")]) {
-      const printed = await run(curb, ["--version"], { cwd, env });
-      expect(printed.includes(version), `\`curb --version\` in ${cwd} printed ${printed}`);
-      await run(curb, ["info"], { cwd, env });
-    }
-
-    await run("npx", ["curb", "check"], { cwd: project, env });
-    await run("npx", ["curb", "build", "--out", join(work, "dist")], { cwd: project, env });
     const upToDate = `curb v${version} is up to date.`;
-    const check = await run("npx", ["curb", "upgrade", "--check"], { cwd: project, env });
-    expect(check.includes(upToDate), "`curb upgrade --check` did not read npm");
-    if (channel === "preview") {
-      const preview = await run("npx", ["curb", "upgrade", "--check", "--preview"], { cwd: project, env });
-      expect(preview.includes(upToDate), "`curb upgrade --check --preview` did not read npm");
-    }
+    // Compare twin scaffolds before any `curb` command writes `.curb/tsx.tsconfig.json` inside `project`,
+    // overlapping the outside-project `curb --version` / `curb info` checks in `work`.
+    await Promise.all([
+      ...["curb", "kugelaudio"].map((name) =>
+        expectSameProject(project, channel === "preview" ? `${name}@preview` : name, work, { env }),
+      ),
+      (async () => {
+        const printed = await run(curb, ["--version"], { cwd: work, env });
+        expect(printed.includes(version), `\`curb --version\` in ${work} printed ${printed}`);
+        await run(curb, ["info"], { cwd: work, env });
+      })(),
+    ]);
+
+    // Seed `.curb/tsx.tsconfig.json` once before running project-scoped commands concurrently.
+    const inProject = await run(curb, ["--version"], { cwd: project, env });
+    expect(inProject.includes(version), `\`curb --version\` in ${project} printed ${inProject}`);
+
+    await Promise.all([
+      (async () => {
+        const srcDir = join(project, "src");
+        const printed = await run(curb, ["--version"], { cwd: srcDir, env });
+        expect(printed.includes(version), `\`curb --version\` in ${srcDir} printed ${printed}`);
+        await run(curb, ["info"], { cwd: srcDir, env });
+      })(),
+      run("npx", ["curb", "check"], { cwd: project, env }),
+      run("npx", ["curb", "build", "--out", join(work, "dist")], { cwd: project, env }),
+      run("npx", ["curb", "upgrade", "--check"], { cwd: project, env }).then((check) => {
+        expect(check.includes(upToDate), "`curb upgrade --check` did not read npm");
+      }),
+      ...(channel === "preview"
+        ? [
+            run("npx", ["curb", "upgrade", "--check", "--preview"], { cwd: project, env }).then((preview) => {
+              expect(preview.includes(upToDate), "`curb upgrade --check --preview` did not read npm");
+            }),
+          ]
+        : []),
+    ]);
     console.log(`\n${spec} ${version} installs, checks and builds from its tarballs.`);
   } finally {
+    server.closeAllConnections?.();
     server.close();
     rmSync(work, { recursive: true, force: true });
   }
