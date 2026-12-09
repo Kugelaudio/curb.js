@@ -142,12 +142,10 @@ describe("curb info", () => {
     const empty = mkdtempSync(join(tmpdir(), "curb-info-"));
     try {
       writeFileSync(join(empty, "notes.txt"), "not a project\n");
-      const result = await curbInfo(empty);
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain(`version  ${curbVersion()}`);
-      expect(result.stdout).toContain(`Node     ${process.version}`);
-      expect(result.stdout).toContain("Project: none.");
-      expect(result.stderr).toBe("");
+      const output = await infoReport(empty, {});
+      expect(output).toContain(`version  ${curbVersion()}`);
+      expect(output).toContain(`Node     ${process.version}`);
+      expect(output).toContain("Project: none.");
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }

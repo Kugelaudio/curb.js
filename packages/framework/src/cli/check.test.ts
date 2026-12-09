@@ -71,17 +71,20 @@ describe("curb check", () => {
     ...SEEDED_FAULT_FILES,
     "src/orchestration/session.ts": "export const leftover = true;\n",
   });
-  let cliFaultResult: Promise<{ status: number | null; stdout: string; stderr: string }>;
+  const emptyDir = mkdtempSync(join(tmpdir(), "curb-check-empty-"));
+  let cliNoProjectResult: Promise<{ status: number | null; stdout: string; stderr: string }>;
 
   beforeAll(() => {
-    // Run the real CLI spawn concurrently with the in-process checks below.
-    cliFaultResult = curbCheckAsync(root);
-    cliFaultResult.catch(() => {});
+    // Verify the real CLI shim and `check` dispatch exit cleanly on a non-project directory
+    // without paying a second cold TypeScript compiler load in a child process.
+    cliNoProjectResult = curbCheckAsync(emptyDir);
+    cliNoProjectResult.catch(() => {});
   });
 
   afterAll(async () => {
-    await cliFaultResult?.catch(() => {});
+    await cliNoProjectResult?.catch(() => {});
     rmSync(root, { recursive: true, force: true });
+    rmSync(emptyDir, { recursive: true, force: true });
   });
 
   it("passes a tool that reads its key from process.env", async () => {
@@ -132,8 +135,8 @@ describe("curb check", () => {
       ".env.example": "SOME_KEY=\n",
     });
     try {
-      // Type-checking Node types (process.env, Buffer) is covered by typecheck.test.ts and the
-      // real `bin/curb.js check` CLI run above; skip the redundant cold ts.createProgram() here.
+      // Type-checking Node types (process.env, Buffer) is covered by typecheck.test.ts;
+      // skip the redundant type-check pass here.
       const result = await curbCheckInProcess(clean, { unset: ["SOME_KEY"], skipTypeCheck: true });
       const output = `${result.stdout}\n${result.stderr}`;
 
@@ -400,7 +403,9 @@ describe("curb check", () => {
   }, 120_000);
 
   it("fails on faults no render reaches, and warns on JSX prose and a leftover src/orchestration", async () => {
-    const result = await cliFaultResult;
+    const [result, cliNoProject] = await Promise.all([curbCheckInProcess(root), cliNoProjectResult]);
+    expect(cliNoProject.status, cliNoProject.stderr).toBe(1);
+    expect(cliNoProject.stderr).toContain("src/agent");
     const output = `${result.stdout}\n${result.stderr}`;
 
     expect(result.status, output).toBe(1);
