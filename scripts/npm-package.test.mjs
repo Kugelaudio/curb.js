@@ -300,6 +300,11 @@ test("verifyPackedTarball accepts a valid tarball and rejects extra files, missi
       ),
   );
   verifyPackedTarball(makeTarball("packages/framework", "curb.js", frameworkFiles), "packages/framework", "curb.js");
+  verifyPackedTarball(
+    makeTarball("packages/framework", "curb.js", { ...frameworkFiles, "RELEASE_NOTES.md": "## Added\n" }),
+    "packages/framework",
+    "curb.js",
+  );
   assert.throws(
     () => verifyPackedTarball(makeTarball("packages/framework", "curb.js", { ...frameworkFiles, "extra.txt": "nope\n" }), "packages/framework", "curb.js"),
     /top-level files/,
