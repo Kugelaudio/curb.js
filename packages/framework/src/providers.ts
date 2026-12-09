@@ -164,6 +164,8 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
  * them a model takes is up to its endpoint. */
 const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** Options of `openaiCompatible()`: `baseURL` and `model` are required, the rest tunes the
+ * request. */
 export type OpenaiCompatibleOptions = {
   /** The endpoint's OpenAI-compatible base URL, e.g. "http://127.0.0.1:11434/v1". Its key,
    * when it needs one, is `AGENT_LLM_API_KEY` (else `OPENAI_API_KEY`). */
