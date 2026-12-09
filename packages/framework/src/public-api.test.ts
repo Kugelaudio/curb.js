@@ -32,11 +32,20 @@ function exportedNames(): string[] {
   const programOptions = {
     ...options,
     noEmit: true,
+    noLib: true,
     types: [],
     skipLibCheck: true,
     skipDefaultLibCheck: true,
   };
   const host = cachedCompilerHost(ts, programOptions, "/__never__");
+  // Exporting names from the framework's own entry points never needs external node_modules .d.ts files.
+  const origGetSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) =>
+    fileName.includes("/node_modules/") || fileName.includes("\\node_modules\\")
+      ? undefined
+      : origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+  host.fileExists = (fileName) =>
+    !fileName.includes("/node_modules/") && !fileName.includes("\\node_modules\\") && ts.sys.fileExists(fileName);
   const program = ts.createProgram(entries.map(([, file]) => file), programOptions, host);
   const checker = program.getTypeChecker();
   return entries.flatMap(([name, file]) => {

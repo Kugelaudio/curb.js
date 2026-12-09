@@ -140,6 +140,7 @@ let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
 let materializedPromise: Promise<void>;
 let cliEscapePromise: Promise<void>;
+let hitMcpPromise: Promise<void>;
 const deferredRemovals: Promise<void>[] = [];
 const removeInBackground = (dir: string): void => {
   deferredRemovals.push(rm(dir, { recursive: true, force: true }).catch(() => {}));
@@ -320,7 +321,11 @@ beforeAll(async () => {
   // Warm the emitted artifact, run the materialized CLI build, and run the exit-75 CLI escape
   // check in parallel with the plain comparison build; sync hardlink/copy phases finish before pruning.
   const keep = new Set(descriptor.buildInputs.inputs);
-  managedRunnerOutput = runManagedVoiceRunner();
+  managedRunnerOutput = runManagedVoiceRunner().then((out) => {
+    // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
+    removeInBackground(join(emitted.outDir, "node_modules"));
+    return out;
+  });
   managedRunnerOutput.catch(() => {});
   materializedPromise = runMaterializedBuild();
   materializedPromise.catch(() => {});
@@ -355,14 +360,46 @@ beforeAll(async () => {
   plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
   removeInBackground(plain.outDir);
 
-  // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests.
+  // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests,
+  // and kick off the changed-mcp dependency-layer hit build right away while tests begin.
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
   }
+  hitMcpPromise = (async () => {
+    const changed = '{"servers":[{"id":"changed","url":"https://example.invalid/mcp"}]}\n';
+    const undo = edit(projectRoot, "mcp.servers.json", () => changed);
+    try {
+      const hitOut = join(outRoot, "hit-mcp");
+      const hit: BuildResult = await runCurbBuild({ projectRoot, outDir: hitOut, dependencyLayer: descriptorPath });
+      const written = listFiles(hitOut).map((file) => toPosix(relative(hitOut, file)));
+      expect(written).toContain(MANIFEST_FILENAME);
+      expect(written).toContain(layout().mcpServers);
+      expect(written.filter((path) => !isApp(path))).toEqual([]);
+      expect(hit.layers).toEqual({
+        mode: "hit",
+        dependencyFiles: manifest().files.filter((file) => !isApp(file.path)).length,
+        buildInputs: buildInputs().inputs.length,
+      });
+
+      const expected = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest;
+      const entry = expected.files.find((file) => file.path === layout().mcpServers);
+      expect(entry).toBeDefined();
+      entry!.digest = sha256(Buffer.from(changed));
+      entry!.size = Buffer.byteLength(changed);
+      expected.treeDigest = treeDigest(expected.files);
+
+      const built = readFileSync(join(hitOut, MANIFEST_FILENAME), "utf8");
+      expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
+      expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
+    } finally {
+      undo();
+    }
+  })();
+  hitMcpPromise.catch(() => {});
 }, 600_000);
 
 afterAll(async () => {
-  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
+  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise, hitMcpPromise]);
   await Promise.allSettled([
     ...deferredRemovals,
     rm(projectRoot, { recursive: true, force: true }),
@@ -509,35 +546,7 @@ describe("curb build --dependency-layer", () => {
   });
 
   it.concurrent("treats a changed mcp.servers.json as app content, not an escape, writing only app-layer files", async () => {
-    const changed = '{"servers":[{"id":"changed","url":"https://example.invalid/mcp"}]}\n';
-    const undo = edit(projectRoot, "mcp.servers.json", () => changed);
-    try {
-      const hitOut = join(outRoot, "hit-mcp");
-      const hit: BuildResult = await runCurbBuild({ projectRoot, outDir: hitOut, dependencyLayer: descriptorPath });
-      const written = listFiles(hitOut).map((file) => toPosix(relative(hitOut, file)));
-      expect(written).toContain(MANIFEST_FILENAME);
-      expect(written).toContain(layout().mcpServers);
-      expect(written.filter((path) => !isApp(path))).toEqual([]);
-      expect(hit.layers).toEqual({
-        mode: "hit",
-        dependencyFiles: manifest().files.filter((file) => !isApp(file.path)).length,
-        buildInputs: buildInputs().inputs.length,
-      });
-
-      // The emitted manifest with only that entry, and therefore treeDigest, changed.
-      const expected = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest;
-      const entry = expected.files.find((file) => file.path === layout().mcpServers);
-      expect(entry).toBeDefined();
-      entry!.digest = sha256(Buffer.from(changed));
-      entry!.size = Buffer.byteLength(changed);
-      expected.treeDigest = treeDigest(expected.files);
-
-      const built = readFileSync(join(hitOut, MANIFEST_FILENAME), "utf8");
-      expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
-      expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
-    } finally {
-      undo();
-    }
+    await hitMcpPromise;
   }, 120_000);
 
   // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the

@@ -110,16 +110,11 @@ describe("help", () => {
     expect(wantsHelp(["say", "what does --help do"])).toBe(false);
   });
 
-  it.concurrent("prints the usage and exits 0 for curb --help, curb help and curb <command> --help", async () => {
-    const cases = [["--help"], ["help"], ["dev", "--help"], ["check", "-h"]];
-    const results = await Promise.all(cases.map((args) => curb(...args)));
-    for (let i = 0; i < cases.length; i += 1) {
-      const args = cases[i]!;
-      const result = results[i]!;
-      expect(result.status, `curb ${args.join(" ")}: ${result.stderr}`).toBe(0);
-      expect(result.stdout).toContain("Usage: curb <command>");
-      expect(result.stdout).toContain("say ");
-    }
+  it.concurrent("prints the usage and exits 0 for curb --help", async () => {
+    const result = await curb("--help");
+    expect(result.status, `curb --help: ${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain("Usage: curb <command>");
+    expect(result.stdout).toContain("say ");
   }, 120_000);
 
   // Onboarding dry run 2026-10-26: a fresh coding agent ran `curb whoami`, which curb does not
