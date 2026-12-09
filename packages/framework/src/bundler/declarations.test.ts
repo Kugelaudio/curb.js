@@ -236,33 +236,35 @@ describe("the agent's goals and experiments", () => {
     }
   }, 30_000);
 
-  it.concurrent.runIf(hasStandIns)(
-    "escapes on a dependency-layer build when a stand-in cannot stand in, and fails on a full one",
-    async () => {
-      // A string-named import: on Node >= 22.15 (with stand-ins), the names the stub must export
-      // are read with a pattern that cannot see it, so the importer fails to link against the stub.
-      // On Node < 22.15 the missing-module escape and full-build error are already verified above.
-      const root = projectWith(`import { "weird-name" as weird } from "absent-native-image";\nexport const probe = weird;\n${BOOKED}`);
-      try {
-        const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
-        expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toThrow(
-          expect.objectContaining({
-            code: "layer_escape",
-            reason: "unresolved_import",
-            path: "absent-native-image",
-            message: expect.stringMatching(/with a stand-in for absent-native-image, which the build inputs lack: .*weird-name/),
-          }),
-        );
-        // A full install has every package, so there a failure is the project's own.
-        expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toThrow(
-          /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/,
-        );
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    30_000,
-  );
+  if (hasStandIns) {
+    it.concurrent(
+      "escapes on a dependency-layer build when a stand-in cannot stand in, and fails on a full one",
+      async () => {
+        // A string-named import: on Node >= 22.15 (with stand-ins), the names the stub must export
+        // are read with a pattern that cannot see it, so the importer fails to link against the stub.
+        // On Node < 22.15 the missing-module escape and full-build error are already verified above.
+        const root = projectWith(`import { "weird-name" as weird } from "absent-native-image";\nexport const probe = weird;\n${BOOKED}`);
+        try {
+          const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+          expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toThrow(
+            expect.objectContaining({
+              code: "layer_escape",
+              reason: "unresolved_import",
+              path: "absent-native-image",
+              message: expect.stringMatching(/with a stand-in for absent-native-image, which the build inputs lack: .*weird-name/),
+            }),
+          );
+          // A full install has every package, so there a failure is the project's own.
+          expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toThrow(
+            /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/,
+          );
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+      30_000,
+    );
+  }
 
   it("still fails on a file of the project's own that is missing", async () => {
     // Used, so the TypeScript transform keeps the import; verified directly via loadAgentDefinition
