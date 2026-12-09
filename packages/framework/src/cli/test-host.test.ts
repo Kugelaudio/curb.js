@@ -96,6 +96,9 @@ describe("curb test on the project's own host", () => {
 
   it("slows down for a rate limit instead of failing: it waits, sends again, and says so in the report", async () => {
     // Both scenarios start at once, and the provider refuses the two requests of that burst.
+    // Disable the 1 s inter-request spacing here (covered by resilience.test.ts) so the test
+    // measures the 30 ms Retry-After wait without an unrelated 1 s sleep.
+    projectHost().throttle?.reset({ firstSpacingMs: 0 });
     const endpoint = await chatEndpoint((request) => (request <= 2 ? 429 : null));
     try {
       const { code, printed } = await run(["--concurrency", "2", "--json"], { "src/agent/a.scenario.ts": HELLO, "src/agent/b.scenario.ts": HELLO_AGAIN }, endpoint);

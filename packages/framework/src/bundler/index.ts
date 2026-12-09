@@ -404,6 +404,52 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
       : undefined;
   tracePromise?.catch(() => {});
 
+  // Externals (native packages + Silero VAD model) only touch node_modules/ and silero_vad.onnx
+  // beside the entry; start copying them alongside esbuild and @vercel/nft in full builds.
+  const externalsPromise =
+    !options.skipTrace && !descriptor
+      ? (async (): Promise<string[]> => {
+          const unresolvable: string[] = [];
+          const copyJobs: Array<{ name: string; packageRoot: string; destination: string }> = [];
+          for (const name of NATIVE_PACKAGES) {
+            const packageRoot = resolvePackageRoot(name, frameworkDir);
+            if (!packageRoot) {
+              unresolvable.push(name);
+              continue;
+            }
+            copyJobs.push({
+              name,
+              packageRoot,
+              destination: join(outDir, relative(traceBase, packageRoot)),
+            });
+          }
+          const sileroRoot = resolvePackageRoot("@livekit/agents-plugin-silero", frameworkDir);
+          if (!sileroRoot) {
+            throw new Error(
+              "curb build: @livekit/agents-plugin-silero is not resolvable, so its VAD model " +
+                "cannot be included in the hosted artifact.",
+            );
+          }
+          await Promise.all([
+            ...copyJobs.map(async ({ name, packageRoot, destination }) => {
+              await mkdir(dirname(destination), { recursive: true });
+              await copyPackageForTarget({ name, source: packageRoot, destination, target: buildTarget });
+            }),
+            cp(join(sileroRoot, "dist", "silero_vad.onnx"), join(dirname(outFile), "silero_vad.onnx")),
+          ]);
+          if (unresolvable.length > 0) {
+            throw new Error(
+              `curb build: these declared dependencies could not be resolved, so the artifact ` +
+                `would fail at runtime:\n` +
+                unresolvable.map((m) => `  - ${m}`).join("\n") +
+                `\n  Run npm install, then build again.`,
+            );
+          }
+          return copyJobs.map((job) => job.destination);
+        })()
+      : undefined;
+  externalsPromise?.catch(() => {});
+
   let bundle: esbuild.BuildResult<{ metafile: true }>;
   try {
     bundle = await esbuild.build({
@@ -534,48 +580,8 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     // uniformly -- in this workspace @livekit/agents and agents-plugin-silero install
     // into packages/framework/node_modules, which is not on the resolution path upward
     // from the artifact.
-    const unresolvable: string[] = [];
-    const wholeCopied: string[] = [];
-    for (const name of NATIVE_PACKAGES) {
-      const packageRoot = resolvePackageRoot(name, frameworkDir);
-      if (!packageRoot) {
-        unresolvable.push(name);
-        continue;
-      }
-      // To its original relative location, not a flattened one: two packages may
-      // legitimately have different nested versions, and flattening silently keeps one.
-      const destination = join(outDir, relative(base, packageRoot));
-      await mkdir(dirname(destination), { recursive: true });
-      await copyPackageForTarget({ name, source: packageRoot, destination, target: buildTarget });
-      wholeCopied.push(destination);
-    }
-
-    // The Silero package's JavaScript bundles cleanly, but it resolves this model relative
-    // to `import.meta.url`. Once bundled that URL names the generated entry, so preserve
-    // the package's runtime contract by putting the model beside both generated entries.
-    // Keeping the whole plugin external instead would pull its peer dependency closure
-    // back into the artifact and restore thousands of files on every sandbox start.
-    const sileroRoot = resolvePackageRoot("@livekit/agents-plugin-silero", frameworkDir);
-    if (!sileroRoot) {
-      throw new Error(
-        "curb build: @livekit/agents-plugin-silero is not resolvable, so its VAD model " +
-          "cannot be included in the hosted artifact.",
-      );
-    }
-    await cp(
-      join(sileroRoot, "dist", "silero_vad.onnx"),
-      join(dirname(outFile), "silero_vad.onnx"),
-    );
-    if (unresolvable.length > 0) {
-      // Declared but unresolvable means the artifact cannot start. Fail at build time
-      // rather than letting it surface as MODULE_NOT_FOUND inside a live call.
-      throw new Error(
-        `curb build: these declared dependencies could not be resolved, so the artifact ` +
-          `would fail at runtime:\n` +
-          unresolvable.map((m) => `  - ${m}`).join("\n") +
-          `\n  Run npm install, then build again.`,
-      );
-    }
+    // Await the native externals + Silero VAD copy started alongside esbuild above.
+    const wholeCopied = await externalsPromise!;
     timer.mark("externals", "copy the declared native packages for the target");
 
     // Copying an external whole gets its own files but NOT its dependencies, so it is

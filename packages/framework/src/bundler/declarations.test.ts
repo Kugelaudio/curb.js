@@ -10,8 +10,11 @@ import { hookDeclarations } from "../hooks.js";
 import {
   bundleAgentDeclarations,
   bundleRequiredSecrets,
+  DECLARATIONS_TIMEOUT_MS,
   deriveRequiredCapabilities,
   hostNodeMajor,
+  interpretDeclarationsReport,
+  runDeclarationsChild,
   RUNTIME_PROTOCOL_VERSION,
 } from "./declarations.js";
 import type { BundleAsset } from "./assets.js";
@@ -168,7 +171,7 @@ describe("the agent's goals and experiments", () => {
   it.concurrent("stops an import that never finishes, naming the timeout", async () => {
     const root = projectWith(`await new Promise(() => setInterval(() => {}, 1000));\n${BOOKED}`);
     try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false, timeoutMs: 550 })).rejects.toThrow(
+      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false, timeoutMs: 500 })).rejects.toThrow(
         /importing the agent to read its goals and experiments did not finish within 1 s, so the build stopped it/,
       );
     } finally {
@@ -198,10 +201,10 @@ describe("the agent's goals and experiments", () => {
     try {
       const declared = { goals: [{ name: "booked", kind: "tool", tool: "book_slot" }], experiments: [], hooks: [] };
       if (hasStandIns) {
-        await Promise.all([
-          expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: true })).resolves.toEqual(declared),
-          expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual(declared),
-        ]);
+        // The child process is identical for both modes; run it once and check both interpretations.
+        const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+        expect(interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toEqual(declared);
+        expect(interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toEqual(declared);
       } else {
         // Nothing stands in, so the layer build escapes, and the full install the builder falls
         // back to has the real packages.
@@ -227,11 +230,13 @@ describe("the agent's goals and experiments", () => {
 
   it.concurrent("escapes on a dependency-layer build when a stand-in cannot stand in, and fails on a full one", async () => {
     // A string-named import: the names the stub must export are read with a pattern that cannot
-    // see it, so the importer fails to link against the stub.
+    // see it, so the importer fails to link against the stub. The child run does not depend on
+    // dependencyLayer, so run it once and assert both interpretations.
     const root = projectWith(`import { "weird-name" as weird } from "absent-native-image";\nexport const probe = weird;\n${BOOKED}`);
     try {
-      await Promise.all([
-        expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: true })).rejects.toMatchObject({
+      const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+      expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toThrow(
+        expect.objectContaining({
           code: "layer_escape",
           reason: "unresolved_import",
           path: "absent-native-image",
@@ -241,13 +246,13 @@ describe("the agent's goals and experiments", () => {
               : /Node could not resolve it in the build inputs/,
           ),
         }),
-        // A full install has every package, so there a failure is the project's own.
-        expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-          hasStandIns
-            ? /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/
-            : /cannot load the agent in src\/agent\/ to read its goals and experiments: .*absent-native-image/,
-        ),
-      ]);
+      );
+      // A full install has every package, so there a failure is the project's own.
+      expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toThrow(
+        hasStandIns
+          ? /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/
+          : /cannot load the agent in src\/agent\/ to read its goals and experiments: .*absent-native-image/,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -296,6 +296,15 @@ async function repairSweep(
     const required = Object.keys(manifest.dependencies ?? {});
     const optional = Object.keys(manifest.optionalDependencies ?? {});
 
+    const pending: Array<{
+      name: string;
+      sourceResolved: string;
+      sourceVersion: string;
+      destination: string;
+      missing: boolean;
+    }> = [];
+    const plannedDestinations = new Set<string>();
+
     for (const name of [...required, ...optional]) {
       const sourceResolved = resolveDependencyDir(candidate.sourceDir, base, name);
       if (!sourceResolved) continue; // not installed here either; nothing to reproduce
@@ -321,21 +330,33 @@ async function repairSweep(
         dependentDir: candidate.artifactDir,
         name,
       });
-      await mkdir(dirname(destination), { recursive: true });
-      await copyPackageForTarget({ name, source: sourceResolved, destination, target });
-      report.copied.push({
-        name,
-        version: sourceVersion,
-        destination: relative(outDir, destination),
-        reason: missing ? "missing-from-whole-copy" : "version-mismatch",
-      });
+      if (plannedDestinations.has(destination)) continue;
+      plannedDestinations.add(destination);
+      pending.push({ name, sourceResolved, sourceVersion, destination, missing });
+    }
 
-      // The copy shipped whole, so its own closure has to be completed too -- this is
-      // where `@livekit/agents` -> `@opentelemetry/core` -> its dependencies comes from.
-      wholeCopied.push(destination);
-      if (!seen.has(destination)) {
-        seen.add(destination);
-        queue.push({ artifactDir: destination, sourceDir: sourceResolved, whole: true });
+    if (pending.length > 0) {
+      await Promise.all(
+        pending.map(async ({ name, sourceResolved, destination }) => {
+          await mkdir(dirname(destination), { recursive: true });
+          await copyPackageForTarget({ name, source: sourceResolved, destination, target });
+        }),
+      );
+      for (const { name, sourceResolved, sourceVersion, destination, missing } of pending) {
+        report.copied.push({
+          name,
+          version: sourceVersion,
+          destination: relative(outDir, destination),
+          reason: missing ? "missing-from-whole-copy" : "version-mismatch",
+        });
+
+        // The copy shipped whole, so its own closure has to be completed too -- this is
+        // where `@livekit/agents` -> `@opentelemetry/core` -> its dependencies comes from.
+        wholeCopied.push(destination);
+        if (!seen.has(destination)) {
+          seen.add(destination);
+          queue.push({ artifactDir: destination, sourceDir: sourceResolved, whole: true });
+        }
       }
     }
   }

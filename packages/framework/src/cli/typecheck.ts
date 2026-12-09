@@ -62,8 +62,11 @@ export type TypeCheckResult = {
  * is correct code): the project's @types/node, else the one curb depends on. Should neither
  * exist, the Node names a file uses become one warning, never an error.
  */
-/** Cached ASTs for immutable library / node_modules / framework files across calls in one process. */
+/** Cached ASTs and filesystem probes for immutable library / node_modules / framework files across calls in one process. */
 const sourceFileCache = new Map<string, { mtimeMs: number; size: number; file: TypeScript.SourceFile }>();
+const fileExistsCache = new Map<string, boolean>();
+const directoryExistsCache = new Map<string, boolean>();
+const realpathCache = new Map<string, string>();
 
 export function cachedCompilerHost(
   ts: Pick<TypeScriptApi, "createCompilerHost">,
@@ -72,7 +75,45 @@ export function cachedCompilerHost(
 ): TypeScript.CompilerHost {
   const host = ts.createCompilerHost(options);
   const originalGetSourceFile = host.getSourceFile.bind(host);
+  const originalFileExists = host.fileExists.bind(host);
+  const originalDirectoryExists = host.directoryExists?.bind(host);
+  const originalRealpath = host.realpath?.bind(host);
   const projectPrefix = `${projectRootPosix}/`;
+  const isImmutable = (path: string): boolean => {
+    const posix = toPosix(path);
+    return !posix.startsWith(projectPrefix) && posix !== projectRootPosix;
+  };
+  host.fileExists = (fileName) => {
+    if (!isImmutable(fileName)) return originalFileExists(fileName);
+    let hit = fileExistsCache.get(fileName);
+    if (hit === undefined) {
+      hit = originalFileExists(fileName);
+      fileExistsCache.set(fileName, hit);
+    }
+    return hit;
+  };
+  if (originalDirectoryExists) {
+    host.directoryExists = (directoryName) => {
+      if (!isImmutable(directoryName)) return originalDirectoryExists(directoryName);
+      let hit = directoryExistsCache.get(directoryName);
+      if (hit === undefined) {
+        hit = originalDirectoryExists(directoryName);
+        directoryExistsCache.set(directoryName, hit);
+      }
+      return hit;
+    };
+  }
+  if (originalRealpath) {
+    host.realpath = (path) => {
+      if (!isImmutable(path)) return originalRealpath(path);
+      let hit = realpathCache.get(path);
+      if (hit === undefined) {
+        hit = originalRealpath(path);
+        realpathCache.set(path, hit);
+      }
+      return hit;
+    };
+  }
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
     const posix = toPosix(fileName);
     const cacheable =
