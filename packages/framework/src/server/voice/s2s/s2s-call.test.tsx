@@ -305,8 +305,23 @@ async function callOn(s2s: S2sDescriptor, options: CallOptions, started: () => b
   // 800 ms gate in ~120 ms instead of waiting a real 800 ms per line.
   // `speaking` puts the caller's voice on it, with no transcript: OpenAI Live allows a session to
   // send the caller's transcript only once their line is done, and to send no speech-start event.
-  const mic = { speaking: false };
-  const microphone = setInterval(() => page.input?.push(mic.speaking ? SPEECH : Buffer.alloc(3200)), 15);
+  const mic = {
+    speaking: false,
+    quietFrames: 0,
+    /** Wait until the 800 ms AdaptiveNoiseGate has definitely received enough silence frames
+     * after speech stops, even on loaded macOS runners where setInterval(15) fires slower. */
+    async waitQuiet(frames = 10) {
+      const target = this.quietFrames + frames;
+      await until(() => !this.speaking && this.quietFrames >= target, "caller microphone quieted", 5_000);
+      // Let the async audio stream drain the final silence frame before the model speaks next.
+      await sleep(30);
+    },
+  };
+  const microphone = setInterval(() => {
+    page.input?.push(mic.speaking ? SPEECH : Buffer.alloc(3200));
+    if (mic.speaking) mic.quietFrames = 0;
+    else mic.quietFrames += 1;
+  }, 15);
   const said = (role: "user" | "assistant") => session.messages.filter((m) => m.role === role && m.content && !("kind" in m && m.kind)).map((m) => m.content);
   scope().open.push(async () => {
     clearInterval(microphone);
@@ -544,7 +559,8 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     mic.speaking = true;
     await sleep(200);
     mic.speaking = false;
-    await sleep(200);
+    await mic.waitQuiet(10);
+    await sleep(160);
     // The caller spoke after that line: the model answers them, so nothing checks in for it.
     expect(llm).not.toHaveBeenCalled();
     expect(model.commentary()).toEqual([]);

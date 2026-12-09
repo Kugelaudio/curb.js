@@ -325,7 +325,9 @@ export async function verifyArtifactStarts(options: VerifyOptions): Promise<Veri
     }
 
     const env = verificationEnv(options.env);
-    const started = await runUntilMarker({
+    // Start and render both read the isolated artifact without mutating it or binding ports, so
+    // run them concurrently when render verification is requested; start errors still take precedence.
+    const startPromise = runUntilMarker({
       isolatedDir,
       entrypoint,
       entryFile,
@@ -333,23 +335,28 @@ export async function verifyArtifactStarts(options: VerifyOptions): Promise<Veri
       timeoutMs,
       env,
     });
-
-    // The second start, timed apart from the first. Same entrypoint, same isolated tree;
-    // what differs is that this one renders the agent and exits on its own.
-    let render: RenderCheckReport | undefined;
-    if (options.expectedContextFiles !== undefined) {
-      const renderStartedAt = Date.now();
-      render = await runRenderCheck({
-        isolatedDir,
-        entrypoint,
-        entryFile,
-        nodePath,
-        timeoutMs,
-        env,
-        expectedContextFiles: options.expectedContextFiles,
-      });
-      renderMs = Date.now() - renderStartedAt;
-    }
+    const renderPromise =
+      options.expectedContextFiles !== undefined
+        ? (async () => {
+            const renderStartedAt = Date.now();
+            const report = await runRenderCheck({
+              isolatedDir,
+              entrypoint,
+              entryFile,
+              nodePath,
+              timeoutMs,
+              env,
+              expectedContextFiles: options.expectedContextFiles!,
+            });
+            return { report, ms: Date.now() - renderStartedAt };
+          })()
+        : null;
+    const [startOutcome, renderOutcome] = await Promise.allSettled([startPromise, renderPromise]);
+    if (startOutcome.status === "rejected") throw startOutcome.reason;
+    if (renderOutcome.status === "rejected") throw renderOutcome.reason;
+    const started = startOutcome.value;
+    const render = renderOutcome.value?.report;
+    renderMs = renderOutcome.value?.ms ?? 0;
     result = {
       ...started,
       render,

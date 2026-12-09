@@ -9,6 +9,19 @@ if (!isBrowser) {
   hydratePublicMarkdownCache(cache);
 }
 
+/** Re-hydrate the markdown cache from `projectRoot` (or the current `AGENT_PROJECT_DIR` / `process.cwd()`). */
+export async function reloadPublicMarkdownCache(projectRoot?: string): Promise<void> {
+  if (isBrowser) return;
+  cache.clear();
+  const [{ readPublicMarkdownTree }, { resolveContextDir }] = await Promise.all([
+    import("./public-context.node.js"),
+    import("./project.node.js"),
+  ]);
+  for (const [src, content] of Object.entries(readPublicMarkdownTree(resolveContextDir(projectRoot)))) {
+    cache.set(normalizePublicSrc(src), content);
+  }
+}
+
 async function fetchPublicMarkdownIndex(basePath: string): Promise<string[]> {
   const response = await fetch(`${basePath}/context.index.json`);
   // 404 means the project has no context/ directory — a defined empty state.

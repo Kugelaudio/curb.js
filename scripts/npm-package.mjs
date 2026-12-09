@@ -16,13 +16,15 @@
 // does a package that would lose its npm page: each package.json holds that page's fields, and
 // this script stamps only the name and version.
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 // The order matters: create-curb.js pins curb.js, so curb.js reaches npm first.
@@ -96,12 +98,16 @@ export function npmPageProblems(manifest, readme) {
 /** Every file under `root` that `keep` accepts with its sha256, keyed by its path below `root`. */
 export function fileHashes(root, keep = () => true) {
   const hashes = new Map();
-  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    if (!keep(relative(root, path))) continue;
-    hashes.set(relative(root, path), createHash("sha256").update(readFileSync(path)).digest("hex"));
-  }
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      const rel = relative(root, path);
+      if (!keep(rel)) continue;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) hashes.set(rel, createHash("sha256").update(readFileSync(path)).digest("hex"));
+    }
+  };
+  walk(root);
   return hashes;
 }
 
@@ -229,17 +235,67 @@ export function verifyPackedTarball(tarball, directory, expectedName) {
   }
 }
 
-function main() {
+async function npmPackAsync(cwd, { ignoreScripts = false } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "curb-npm-pack-"));
+  const flags = ignoreScripts ? ["--ignore-scripts"] : [];
+  const { stdout, stderr } = await execFileAsync("npm", ["pack", "--silent", ...flags, "--pack-destination", directory], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (stderr) process.stderr.write(stderr);
+  const packed = stdout.trim().split("\n").at(-1);
+  return join(directory, packed);
+}
+
+async function stampTarballAsync(tarball, outDir, { version, notes, name }) {
+  const directory = mkdtempSync(join(tmpdir(), "curb-npm-"));
+  await execFileAsync("tar", ["-xzf", resolve(tarball), "-C", directory]);
+  const source = join(directory, "package");
+  const before = fileHashes(source);
+
+  const manifestPath = join(source, MANIFEST);
+  const manifest = npmManifest(JSON.parse(readFileSync(manifestPath, "utf8")), version, name);
+  if (notes) {
+    copyFileSync(notes, join(source, NOTES));
+    manifest.files = [...manifest.files, NOTES];
+  }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const result = await npmPackAsync(source, { ignoreScripts: true });
+  const unpacked = mkdtempSync(join(tmpdir(), "curb-npm-"));
+  await execFileAsync("tar", ["-xzf", result, "-C", unpacked]);
+  const packed = join(unpacked, "package");
+  const after = fileHashes(packed);
+  const changed = unexpectedDifferences(before, after);
+  if (changed.length > 0) throw new Error(`npm pack changed more than package.json: ${changed.join(", ")}`);
+  const output = buildOutput(after.keys());
+  if (output.length > 0) throw new Error(`${manifest.name} would ship build output: ${output.join(", ")}`);
+  const readmePath = join(packed, README);
+  const readme = existsSync(readmePath) ? readFileSync(readmePath, "utf8") : undefined;
+  const problems = npmPageProblems(manifest, readme);
+  if (problems.length > 0) throw new Error(`${manifest.name} would lose its npm page: ${problems.join(", ")}`);
+  mkdirSync(resolve(outDir), { recursive: true });
+  const destination = join(resolve(outDir), `${manifest.name}-${version}.tgz`);
+  copyFileSync(result, destination);
+  return destination;
+}
+
+async function main() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: { notes: { type: "string" } } });
   const [version, outDir] = positionals;
   if (!version || !outDir) throw new Error("usage: npm-package.mjs <version> <out-dir> [--notes <file>]");
-  for (const directory of PACKAGES) {
-    const tarball = npmPack(join(ROOT, directory));
-    const manifest = JSON.parse(readFileSync(join(ROOT, directory, MANIFEST), "utf8"));
-    for (const name of npmNames(manifest)) {
-      console.log(stampTarball(tarball, outDir, { version, notes: values.notes, name }));
-    }
-  }
+  // Pack both workspace packages in parallel (framework runs prepack build:dist while scaffolder packs).
+  const results = await Promise.all(
+    PACKAGES.map(async (directory) => {
+      const tarball = await npmPackAsync(join(ROOT, directory));
+      const manifest = JSON.parse(readFileSync(join(ROOT, directory, MANIFEST), "utf8"));
+      return Promise.all(
+        npmNames(manifest).map((name) => stampTarballAsync(tarball, outDir, { version, notes: values.notes, name })),
+      );
+    }),
+  );
+  for (const destination of results.flat()) console.log(destination);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
