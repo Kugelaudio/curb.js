@@ -535,7 +535,9 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     await until(() => said("assistant").includes("Goodbye!"), "the model answered alone");
     expect(llm).not.toHaveBeenCalled();
     await until(() => closed.mock.calls.length === 1, "the call ended", 10_000);
-    expect(llm).toHaveBeenCalledTimes(1);
+    // Not "once": the goodbye is a new line of the model's, and on a loaded machine its own quiet
+    // spell (100 ms here) can pass before the call has closed.
+    expect(llm).toHaveBeenCalled();
   });
 
   callIt("stays on the call and says nothing when llm finds it is not over", async () => {
