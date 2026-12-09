@@ -406,6 +406,8 @@ export const kugelaudio = {
   },
 };
 
+/** Azure Speech as the agent's speech-to-text. Key: `AZURE_SPEECH_KEY`. The region is the
+ * `region` option, else `AZURE_SPEECH_REGION`, else "eastus". */
 export const azure = {
   stt: (options?: AzureSttOptions): SttDescriptor => ({
     provider: "azure",
@@ -414,6 +416,8 @@ export const azure = {
   }),
 };
 
+/** Deepgram as the agent's speech-to-text. Key: `DEEPGRAM_API_KEY`. Needs
+ * `@livekit/agents-plugin-deepgram` installed in the project. */
 export const deepgram = {
   stt: (options?: DeepgramSttOptions): SttDescriptor => ({
     provider: "deepgram",
@@ -422,6 +426,8 @@ export const deepgram = {
   }),
 };
 
+/** ElevenLabs' text-to-speech and speech-to-text. Key: `ELEVEN_API_KEY`, or
+ * `ELEVENLABS_API_KEY`. Needs `@livekit/agents-plugin-elevenlabs` installed in the project. */
 export const elevenlabs = {
   tts: (options?: ElevenlabsTtsOptions): TtsDescriptor => ({
     provider: "elevenlabs",
@@ -435,6 +441,8 @@ export const elevenlabs = {
   }),
 };
 
+/** Cartesia as the agent's text-to-speech. Key: `CARTESIA_API_KEY`. Needs
+ * `@livekit/agents-plugin-cartesia` installed in the project. */
 export const cartesia = {
   tts: (options?: CartesiaTtsOptions): TtsDescriptor => ({
     provider: "cartesia",
