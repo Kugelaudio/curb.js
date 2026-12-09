@@ -105,7 +105,7 @@ function linkOrCopy(source: string, target: string): void {
 }
 
 /** Fast directory copy that hardlinks files under node_modules and copies source files normally. */
-function clonePrunedProject(sourceRoot: string, targetRoot: string): void {
+function clonePrunedProject(sourceRoot: string, targetRoot: string, keepNodeModules?: Set<string>): void {
   const dirs = new Set<string>();
   const ensureDir = (dir: string) => {
     if (dirs.has(dir)) return;
@@ -116,6 +116,7 @@ function clonePrunedProject(sourceRoot: string, targetRoot: string): void {
     const rel = relative(sourceRoot, file);
     const first = rel.split(sep)[0];
     if (first === ".curb") continue;
+    if (first === "node_modules" && keepNodeModules && !keepNodeModules.has(toPosix(rel))) continue;
     const dst = join(targetRoot, rel);
     ensureDir(dirname(dst));
     if (first === "node_modules") linkOrCopy(file, dst);
@@ -138,6 +139,7 @@ let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
 let materializedPromise: Promise<void>;
+let cliEscapePromise: Promise<void>;
 const deferredRemovals: Promise<void>[] = [];
 const removeInBackground = (dir: string): void => {
   deferredRemovals.push(rm(dir, { recursive: true, force: true }).catch(() => {}));
@@ -315,12 +317,38 @@ beforeAll(async () => {
   descriptorPath = join(outRoot, "descriptor.json");
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
-  // Warm the emitted artifact and run the materialized CLI build in parallel with the plain
-  // comparison build; runMaterializedBuild's sync hardlink/copy phase finishes before pruning.
+  // Warm the emitted artifact, run the materialized CLI build, and run the exit-75 CLI escape
+  // check in parallel with the plain comparison build; sync hardlink/copy phases finish before pruning.
+  const keep = new Set(descriptor.buildInputs.inputs);
   managedRunnerOutput = runManagedVoiceRunner();
   managedRunnerOutput.catch(() => {});
   materializedPromise = runMaterializedBuild();
   materializedPromise.catch(() => {});
+  cliEscapePromise = (async () => {
+    const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
+    clonePrunedProject(projectRoot, escapeProject, keep);
+    edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
+    const outDir = join(outRoot, "cli-out");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "sentinel"), "left alone\n");
+    try {
+      const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
+        cwd: escapeProject,
+      });
+      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
+      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toEqual({
+        code: "layer_escape",
+        reason: "unresolved_import",
+        path: "layer-unused",
+      });
+      expect(readdirSync(outDir)).toEqual(["sentinel"]);
+    } finally {
+      removeInBackground(escapeProject);
+    }
+  })();
+  cliEscapePromise.catch(() => {});
 
   const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true });
   plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
@@ -328,14 +356,13 @@ beforeAll(async () => {
   removeInBackground(plain.outDir);
 
   // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests.
-  const keep = new Set(descriptor.buildInputs.inputs);
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
   }
 }, 600_000);
 
 afterAll(async () => {
-  await Promise.allSettled([managedRunnerOutput, materializedPromise]);
+  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
   await Promise.allSettled([
     ...deferredRemovals,
     rm(projectRoot, { recursive: true, force: true }),
@@ -514,30 +541,9 @@ describe("curb build --dependency-layer", () => {
   }, 120_000);
 
   // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the
-  // CLI's exit-75 escape contract end to end in a hardlinked sibling copy so it runs concurrently.
+  // CLI's exit-75 escape contract end to end in a hardlinked sibling copy started in beforeAll.
   it.concurrent("exits 75 from the CLI with one stderr JSON line and leaves --out untouched", async () => {
-    const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
-    clonePrunedProject(projectRoot, escapeProject);
-    edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
-    const outDir = join(outRoot, "cli-out");
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, "sentinel"), "left alone\n");
-    try {
-      const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
-        cwd: escapeProject,
-      });
-      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-      expect(lines).toHaveLength(1);
-      expect(JSON.parse(lines[0])).toEqual({
-        code: "layer_escape",
-        reason: "unresolved_import",
-        path: "layer-unused",
-      });
-      expect(readdirSync(outDir)).toEqual(["sentinel"]);
-    } finally {
-      removeInBackground(escapeProject);
-    }
+    await cliEscapePromise;
   }, 180_000);
 
   it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs", async () => {

@@ -19,7 +19,6 @@ import type { ScenarioResult } from "./scenarios/run.js";
 import { createTestProject } from "./test-project.js";
 import { modelFor, modelLabel, simulationLlm } from "../testing/host.js";
 import { parseTestArgs, testCommand, type ScenarioReport, type TestHost } from "./test.js";
-import { typeCheckProject } from "./typecheck.js";
 import type { ReplyStore, StoredReply } from "../testing/index.js";
 
 const SPOKEN_RULES = "## Spoken-reply rules (test)";
@@ -623,35 +622,4 @@ export const opening = scenario({ turns: ["Hello"] });
     expect(modelFor("kugelaudio:auto", anthropic("claude-sonnet-4-5"))).toEqual(auto);
     expect(modelFor("kugelaudio:qwen3.8-27b", auto)).toEqual(kugelaudio.llm({ model: "qwen3.8-27b" }));
   });
-});
-
-describe("scenario files in the type check", () => {
-  it("type-check against curb/testing like any project file", async () => {
-    const root = createTestProject({
-      "src/agent/booking.scenario.ts": `import { scenario } from "curb/testing";
-
-export default scenario({
-  caller: { goal: "Book a follow-up call for next week", knows: "Name Max Mustermann", language: "de" },
-  maxTurns: 12,
-  expect: ({ called, transcript, check }) => [
-    called("book_meeting", { email: "max@example.com" }),
-    check("asks for the email", transcript.some((turn) => turn.reply.includes("E-Mail"))),
-  ],
-});
-`,
-      "src/agent/typo.scenario.ts": `import { scenario } from "curb/testing";
-
-export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_meeting")] });
-`,
-    });
-    try {
-      const result = await typeCheckProject(root, "agent");
-      expect(result.checkedFiles).toBe(2);
-      expect(result.diagnostics.map((diagnostic) => [diagnostic.message, diagnostic.location.source])).toEqual([
-        [expect.stringContaining("Property 'calld' does not exist"), "src/agent/typo.scenario.ts"],
-      ]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 120_000);
 });

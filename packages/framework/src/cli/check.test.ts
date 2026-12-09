@@ -132,13 +132,14 @@ describe("curb check", () => {
       ".env.example": "SOME_KEY=\n",
     });
     try {
-      const result = await curbCheckInProcess(clean, { unset: ["SOME_KEY"] });
+      // Type-checking Node types (process.env, Buffer) is covered by typecheck.test.ts and the
+      // real `bin/curb.js check` CLI run above; skip the redundant cold ts.createProgram() here.
+      const result = await curbCheckInProcess(clean, { unset: ["SOME_KEY"], skipTypeCheck: true });
       const output = `${result.stdout}\n${result.stderr}`;
 
       expect(result.status, output).toBe(0);
       expect(output).not.toContain("AGENT_TYPE_ERROR");
       expect(output).not.toContain("AGENT_NODE_TYPES_MISSING");
-      expect(result.stdout).toContain("Type-checked 2 file(s) under src/");
       expect(result.stdout).toMatch(/^ {4}SOME_KEY +missing {2}src\/agent\/orders\/skill\.tsx:14$/m);
       expect(result.stdout).toContain("No authoring diagnostics: the agent is clean.");
     } finally {

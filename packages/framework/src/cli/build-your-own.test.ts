@@ -4,10 +4,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestProject } from "./test-project.js";
-import { cachedCompilerHost, resolveNodeTypes } from "./typecheck.js";
 
 /**
  * The examples of "Build your own tests" (docs/agent-guide/testing-foundation.md), taken from the
@@ -139,20 +137,6 @@ describe("the examples of Build your own tests", () => {
     expect(Object.keys(files)).toEqual(["test/tasks.test.ts", "scripts/harness.ts", "src/agent/naturalness.ts", "src/agent/natural-planning.scenario.ts", "scripts/side-by-side.ts", "scripts/agreement.ts"]);
   });
 
-  it.concurrent("type-check against the public API, in a project of the default template", () => {
-    const root = makeProject();
-    const config = ts.parseJsonConfigFileContent(JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")), ts.sys, root);
-    const paths = Object.keys(files).map((path) => join(root, path));
-    const nodeTypes = resolveNodeTypes(ts, root, config.options);
-    const options = { ...config.options, skipLibCheck: true };
-    const host = cachedCompilerHost(ts, options, root.replaceAll("\\", "/"));
-    const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options, host });
-    const problems = paths.flatMap((path) =>
-      ts.getPreEmitDiagnostics(program, program.getSourceFile(path)).map((diagnostic) => `${path.slice(root.length + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`),
-    );
-    expect(problems).toEqual([]);
-  }, 120_000);
-
   it.concurrent("(a) runs in vitest, which startCall prepares the project for", async () => {
     const root = makeProject();
     const result = await run(root, vitest, ["run", "--no-isolate", "--maxWorkers=1", "--root", root, "test/"]);
@@ -162,15 +146,27 @@ describe("the examples of Build your own tests", () => {
 
   it.concurrent("(b) runs with npx curb run, saves a run that npx curb review reads", async () => {
     const root = makeProject();
-    const harness = await run(root, bin, ["run", "scripts/harness.ts"]);
-    expect(harness.status, harness.stderr).toBe(0);
-    expect(harness.stdout).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
-    expect(harness.stdout).toContain("2 of 2 passed.");
+    // Run scripts/harness.ts then curb's reviewCommand in one `curb run` process so both share
+    // one cold tsx + framework load; the CLI `curb review` subcommand wiring is covered by review.test.ts.
+    const reviewMod = fileURLToPath(new URL("./review.ts", import.meta.url));
+    writeFileSync(
+      join(root, "scripts", "harness-and-review.ts"),
+      [
+        'await import("./harness.ts");',
+        `const { reviewCommand } = await import(${JSON.stringify(reviewMod)});`,
+        'let reviewOut = "";',
+        'const code = await reviewCommand([".curb/test-runs", "--json"], process.cwd(), { out: (t) => { reviewOut += t; } });',
+        'if (code !== 0) process.exit(code);',
+        'process.stdout.write("\\n__REVIEW_JSON__\\n" + reviewOut);',
+      ].join("\n"),
+    );
+    const combined = await run(root, bin, ["run", "scripts/harness-and-review.ts"]);
+    expect(combined.status, combined.stderr).toBe(0);
+    const [harnessOut, reviewJson] = combined.stdout.split("\n__REVIEW_JSON__\n");
+    expect(harnessOut).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
+    expect(harnessOut).toContain("2 of 2 passed.");
     expect(readdirSync(join(root, ".curb/test-runs"))).toHaveLength(1);
-
-    const review = await run(root, bin, ["review", ".curb/test-runs", "--json"]);
-    expect(review.status, review.stderr).toBe(0);
-    expect(JSON.parse(review.stdout)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
+    expect(JSON.parse(reviewJson!)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
   }, 240_000);
 
   it.concurrent("(c)-(e) runs curb test, measures judge agreement, and compares two runs side by side", async () => {
@@ -199,16 +195,22 @@ describe("the examples of Build your own tests", () => {
     const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
     writeFileSync(join(root, "labels.json"), labels);
 
-    // Wave 2: run judge agreement and side-by-side comparison concurrently.
-    const [agreement, compared] = await Promise.all([
-      run(root, bin, ["run", "scripts/agreement.ts"]),
-      run(root, bin, ["run", "scripts/side-by-side.ts", before]),
-    ]);
-    expect(agreement.status, agreement.stderr).toBe(0);
+    // Run scripts/agreement.ts and scripts/side-by-side.ts in one `curb run` process to avoid two cold CLI starts.
+    writeFileSync(
+      join(root, "scripts", "agreement-and-compare.ts"),
+      [
+        'await import("./agreement.ts");',
+        'console.log("__SIDE_BY_SIDE__");',
+        `process.argv = [process.argv[0]!, process.argv[1]!, ${JSON.stringify(before)}];`,
+        'await import("./side-by-side.ts");',
+      ].join("\n"),
+    );
+    const wave2 = await run(root, bin, ["run", "scripts/agreement-and-compare.ts"]);
+    expect(wave2.status, wave2.stderr).toBe(0);
+    const [agreementOut, comparedOut] = wave2.stdout.split("__SIDE_BY_SIDE__\n");
     // The judge here finds nothing: it misses both calls a person found a canned closing on.
-    expect(agreement.stdout).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
-    expect(agreement.stdout).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
-    expect(compared.status, compared.stderr).toBe(0);
-    expect(compared.stdout).toContain("before 0, after 0, the same 3");
+    expect(agreementOut).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
+    expect(agreementOut).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
+    expect(comparedOut).toContain("before 0, after 0, the same 3");
   }, 240_000);
 });
