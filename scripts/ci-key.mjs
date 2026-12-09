@@ -98,7 +98,7 @@ export function gitEntries(cwd = process.cwd()) {
 
 /** The suites built on the framework, which a framework-internal change does not ask for on a pull
  * request. */
-export const DEPENDENTS = ["examples", "compat", "smoke", "browser", "package"];
+export const DEPENDENTS = ["scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"];
 
 /** What a project sees of the framework: its entry points and public API, its manifest and its CLI
  * shim. A change here asks for the suites built on it on a pull request too. */
@@ -130,6 +130,19 @@ export function pullRequestSuites(files) {
     }
   }
   return SUITES.filter((suite) => suites.has(suite));
+}
+
+/** All framework unit and integration test files, relative to the package, sorted. */
+export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoots() } = {}) {
+  const all = testFiles(tracked);
+  const unit = [];
+  const integration = [];
+  for (const test of all) {
+    const rel = test.slice(PACKAGE.length);
+    if (isIntegration(test, { tracked, roots })) integration.push(rel);
+    else unit.push(rel);
+  }
+  return { unit, integration };
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
@@ -180,7 +193,17 @@ export function checksFor({ event }) {
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
-export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null, frameworkSplit = null }) {
+export async function decide({
+  checks,
+  affected,
+  entries,
+  env,
+  proven,
+  frameworkFiles = null,
+  frameworkSplit = null,
+  frameworkUnitFiles = null,
+  frameworkIntegrationFiles = null,
+}) {
   return Promise.all(
     checks.map(async (original) => {
       // On a pull request the framework check runs the test files the change reaches (null: all),
@@ -197,8 +220,43 @@ export async function decide({ checks, affected, entries, env, proven, framework
       if (check.runsOn.startsWith("macos")) {
         return { ...check, key, run: true, why: "macOS runs on every push to main" };
       }
+      // When a pull request runs every non-integration unit test, also record the unit-set proof
+      // key so main can reuse it and run only the remaining integration tests for the same tree.
+      const coversAllUnit =
+        original.suite === "framework" &&
+        frameworkFiles &&
+        frameworkUnitFiles &&
+        frameworkUnitFiles.length > 0 &&
+        frameworkUnitFiles.every((file) => frameworkFiles.includes(file));
+      const unitKey = coversAllUnit ? checkKey({ ...original, files: frameworkUnitFiles }, entries, env) : undefined;
       const url = await proven(key);
-      return { ...check, key, run: !url, why: url ? `reused ${url}` : "no green result for these inputs" };
+      if (url) {
+        return { ...check, key, ...(unitKey ? { unitKey } : {}), run: false, why: `reused ${url}` };
+      }
+      // On main (full framework suite), if a trusted run already proved every non-integration unit
+      // test for this exact tree, run only the remaining integration files and still upload `key`
+      // (proving the complete suite once integration passes).
+      if (
+        original.suite === "framework" &&
+        !frameworkFiles &&
+        frameworkUnitFiles &&
+        frameworkUnitFiles.length > 0 &&
+        frameworkIntegrationFiles &&
+        frameworkIntegrationFiles.length > 0
+      ) {
+        const pushUnitKey = checkKey({ ...original, files: frameworkUnitFiles }, entries, env);
+        const unitUrl = await proven(pushUnitKey);
+        if (unitUrl) {
+          return {
+            ...check,
+            files: frameworkIntegrationFiles,
+            key,
+            run: true,
+            why: `reused unit proof ${unitUrl}; running ${frameworkIntegrationFiles.length} integration files`,
+          };
+        }
+      }
+      return { ...check, key, ...(unitKey ? { unitKey } : {}), run: true, why: "no green result for these inputs" };
     }),
   );
 }
@@ -249,6 +307,7 @@ export function matrices(decided) {
       const entry = groups.get(check.node) ?? { node: check.node, checks: " " };
       entry.checks += `${check.suite} `;
       entry[`key_${check.suite}`] = check.key;
+      if (check.unitKey) entry[`key_${check.suite}_unit`] = check.unitKey;
       if (check.files) entry[`files_${check.suite}`] = check.files.join(" ");
       if (check.shared) entry[`shared_${check.suite}`] = check.shared.join(" ");
       if (check.isolated) entry[`isolated_${check.suite}`] = check.isolated.join(" ");
@@ -278,15 +337,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // release, which run every test file.
   let frameworkFiles = null;
   let frameworkSplit = null;
+  let frameworkUnitFiles = null;
+  let frameworkIntegrationFiles = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
-  if (changed && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
-    const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
-    frameworkFiles = files;
-    frameworkSplit = { shared, isolated };
-    console.log(
-      `framework: ${picked} of ${total} test files reach the change; ` +
-        `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
-    );
+  if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
+    const groups = frameworkFileGroups();
+    frameworkUnitFiles = groups.unit;
+    frameworkIntegrationFiles = groups.integration;
+    if (changed) {
+      const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
+      frameworkFiles = files;
+      frameworkSplit = { shared, isolated };
+      console.log(
+        `framework: ${picked} of ${total} test files reach the change; ` +
+          `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
+      );
+    }
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
   const proven = trusted
@@ -304,6 +370,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     proven,
     frameworkFiles,
     frameworkSplit,
+    frameworkUnitFiles,
+    frameworkIntegrationFiles,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

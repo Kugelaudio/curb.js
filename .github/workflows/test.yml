@@ -108,23 +108,27 @@ jobs:
       - id: framework
         name: npm test --workspace packages/framework
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
-        # On a pull request, the unit test files its change reaches by the import graph: those that
-        # change no shared state share one module cache per worker (--no-isolate, about half the
-        # time), the others run isolated. Main and the release run every file isolated.
+        # On a pull request, runs the unit test files its change reaches; on main, runs all files
+        # (or only the integration files when the pull request already proved every unit test for
+        # this exact tree). vitest.config.ts runs shared files with isolate:false and stateful
+        # files with isolate:true in one slowest-first pass across all cores.
         env:
-          SHARED: ${{ steps.decide.outputs.shared_framework }}
-          ISOLATED: ${{ steps.decide.outputs.isolated_framework }}
+          FILES: ${{ steps.decide.outputs.files_framework }}
           ALL: ${{ steps.decide.outputs.files_framework == '' }}
         run: |
           if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
-          failed=0
-          if [ -n "$SHARED" ]; then npm test --workspace packages/framework -- --no-isolate $SHARED || failed=1; fi
-          if [ -n "$ISOLATED" ]; then npm test --workspace packages/framework -- $ISOLATED || failed=1; fi
-          exit "$failed"
+          exec npm test --workspace packages/framework -- $FILES
       - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pass-${{ steps.decide.outputs.key_framework }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_framework_unit }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
@@ -202,9 +206,12 @@ jobs:
           node scripts/npm-package.mjs "$VERSION" out
           node scripts/release-install-test.mjs out
           # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
+          pids=()
           for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz"
+            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
+            pids+=($!)
           done
+          for pid in "${pids[@]}"; do wait "$pid"; done
       - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
