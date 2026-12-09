@@ -99,12 +99,16 @@ function runNodeAsync(
   });
 }
 
-/** Hardlink when on the same filesystem, falling back to cpSync otherwise. */
+/** Hardlink when on the same filesystem, falling back to realpath + hardlink or cpSync otherwise. */
 function linkOrCopy(source: string, target: string): void {
   try {
-    linkSync(realpathSync(source), target);
+    linkSync(source, target);
   } catch {
-    cpSync(source, target, { dereference: true });
+    try {
+      linkSync(realpathSync(source), target);
+    } catch {
+      cpSync(source, target, { dereference: true });
+    }
   }
 }
 
@@ -251,13 +255,14 @@ async function runMaterializedBuild(): Promise<void> {
     if (existsSync(join(traceBase, "node_modules"))) mkdirSync(join(root, "node_modules"), { recursive: true });
 
     const recorded = new Set(inputs.map((input) => resolve(materializedProject, input)));
-    const unrecorded = listFiles(root).filter(
+    const materializedFiles = listFiles(root);
+    const unrecorded = materializedFiles.filter(
       (file) => file.split(sep).includes("node_modules") && !recorded.has(file),
     );
     expect(unrecorded).toEqual([]);
     // The natives the agent imports are externals, so no recorded input holds them: reading
     // the agent's declarations has to do without them, as a hosted cache hit does.
-    const natives = listFiles(root).filter((file) =>
+    const natives = materializedFiles.filter((file) =>
       /[\\/]node_modules[\\/](sharp|@livekit[\\/]rtc-ffi-bindings[^\\/]*)[\\/]/.test(file),
     );
     expect(natives).toEqual([]);
