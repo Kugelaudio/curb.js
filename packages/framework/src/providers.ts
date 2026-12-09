@@ -151,7 +151,11 @@ export type ElevenlabsTtsOptions = { voice?: string; model?: string };
 /** Options of `cartesia.tts()`. Without `voice` or `model`, the Cartesia plugin's default
  * applies; of a comma-separated `language`, only the first is used. */
 export type CartesiaTtsOptions = { voice?: string; model?: string; language?: string };
+/** Options of `openai.tts()`. `voice` defaults to "alloy"; without `model`, the OpenAI plugin's
+ * default applies. */
 export type OpenaiTtsOptions = { voice?: string; model?: string };
+/** Options of `openai.stt()`. Without `model`, the OpenAI plugin's default applies; of a
+ * comma-separated `language`, only the first is used. */
 export type OpenaiSttOptions = { model?: string; language?: string };
 /** A JSON value, as a request body carries it. */
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
