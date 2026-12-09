@@ -551,6 +551,10 @@ test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   };
   assert.equal(model("file:~/curb"), "auto");
   assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
+  // npm drops the dot segments first, which here leaves a directory beside the new project.
+  mkdirSync(join(home, "projects"), { recursive: true });
+  symlinkSync(localFramework, join(home, "projects", "curb"));
+  assert.equal(model("file:~/../../curb"), "auto");
 });
 
 test("--model auto with another curb.js version is refused, naming the models it can take", () => {
