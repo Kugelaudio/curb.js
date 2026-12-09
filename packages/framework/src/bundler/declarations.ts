@@ -242,6 +242,15 @@ export async function bundleAgentDeclarations(options: {
 }): Promise<BundleAgentDeclarations> {
   const timeoutMs = options.timeoutMs ?? DECLARATIONS_TIMEOUT_MS;
   const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs, options.signal);
+  return interpretDeclarationsReport(report, output, options);
+}
+
+/** Turn a child declarations report into manifest declarations, a layer escape, or a build error. */
+export function interpretDeclarationsReport(
+  report: DeclarationsReport,
+  output: string,
+  options: { projectRoot: string; dependencyLayer: boolean },
+): BundleAgentDeclarations {
   if (report.ok) return { goals: report.goals, experiments: report.experiments, hooks: report.hooks };
 
   if (options.dependencyLayer) {
@@ -275,7 +284,7 @@ export async function bundleAgentDeclarations(options: {
 }
 
 /** Run `curb build-declarations` to its report line. Rejects when it prints none or times out. */
-function runDeclarationsChild(
+export function runDeclarationsChild(
   projectRoot: string,
   timeoutMs: number,
   signal?: AbortSignal,

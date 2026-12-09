@@ -96,6 +96,7 @@ export type ThrottleStats = {
  */
 export class Throttle {
   private until = 0;
+  private firstSpacingMs = FIRST_SPACING_MS;
   private spacingMs = 0;
   private nextStartAt = 0;
   /** How many requests were sent, and how many had been when the run was last slowed down:
@@ -125,8 +126,9 @@ export class Throttle {
   }
 
   /** Clear accumulated spacing, wait counters and timeout state between independent test runs. */
-  reset(): void {
+  reset(options?: { firstSpacingMs?: number }): void {
     this.until = 0;
+    this.firstSpacingMs = options?.firstSpacingMs ?? FIRST_SPACING_MS;
     this.spacingMs = 0;
     this.nextStartAt = 0;
     this.sent = 0;
@@ -163,7 +165,7 @@ export class Throttle {
     if (request <= this.sentAtSlowDown) return;
     this.sentAtSlowDown = this.sent;
     this.waits += 1;
-    this.spacingMs = Math.min(MAX_SPACING_MS, Math.max(FIRST_SPACING_MS, this.spacingMs * 2));
+    this.spacingMs = Math.min(MAX_SPACING_MS, Math.max(this.firstSpacingMs, this.spacingMs * 2));
     for (const listener of [...this.slowDown]) listener();
   }
 

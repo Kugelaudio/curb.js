@@ -11,12 +11,24 @@ import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typech
 describe("typeCheckProject", () => {
   const root = createTestProject({
     ...SEEDED_FAULT_FILES,
-    // Not loaded by the framework (AGENT_ORCHESTRATION_IGNORED), so not type-checked either.
+    // Legacy initialPath on defineAgent is ignored without reporting AGENT_TYPE_ERROR.
+    "src/agent/agent.tsx": SEEDED_FAULT_FILES["src/agent/agent.tsx"].replace(
+      "defineAgent({ app: App })",
+      'defineAgent({ app: App, initialPath: "/" })',
+    ),
+    // Legacy src/agent/skill.tsx and src/orchestration/ are ignored, so their type errors are not reported.
+    "src/agent/skill.tsx": [
+      'import { Instruction, type SkillMeta } from "curb";',
+      'export const ignored: number = "not-a-number";',
+      'export const meta: SkillMeta = { title: "Today", description: "Return to today." };',
+      "export default function Today() { return <Instruction>{`Plan the day.`}</Instruction>; }",
+      "",
+    ].join("\n"),
     "src/orchestration/session.ts": 'export const port: number = "4000";\n',
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("reports the project's own type errors, including code a render never reaches", async () => {
+  it("reports the project's own type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
     const result = await typeCheckProject(root, "agent");
 
     expect(
@@ -36,7 +48,7 @@ describe("typeCheckProject", () => {
       ["AGENT_TYPE_ERROR", "error", "Cannot find name 'summary'. (TS2304)", "src/agent/tasks/skill.tsx:17:16"],
     ]);
     expect(result.diagnostics[0].fix).toContain("Declare or import this name");
-    // agent.tsx and tasks/skill.tsx; the framework source it imports and src/orchestration/ are not counted.
+    // agent.tsx and tasks/skill.tsx; framework source, src/agent/skill.tsx, and src/orchestration/ are not counted.
     expect(result.checkedFiles).toBe(2);
     expect(result.unlisted).toBe(0);
   }, 120_000);
@@ -53,47 +65,6 @@ describe("typeCheckProject", () => {
       }),
     ]);
   });
-
-  it("ignores legacy src/agent/skill.tsx and initialPath without reporting AGENT_TYPE_ERROR", async () => {
-    const legacy = createTestProject({
-      "src/agent/agent.tsx": [
-        'import { Agent, Skill, Skills, SystemPrompt, defineAgent } from "curb";',
-        "",
-        "export function App() {",
-        "  return (",
-        "    <Agent>",
-        "      <SystemPrompt>{`You plan the caller's day.`}</SystemPrompt>",
-        "      <Skills>",
-        '        <Skill path="/">Today</Skill>',
-        "      </Skills>",
-        "    </Agent>",
-        "  );",
-        "}",
-        "",
-        'export const agent = defineAgent({ app: App, initialPath: "/" });',
-        "",
-      ].join("\n"),
-      "src/agent/skill.tsx": [
-        'import { Instruction, type SkillMeta } from "curb";',
-        'export const meta: SkillMeta = { title: "Today", description: "Return to today." };',
-        "export default function Today() { return <Instruction>{`Plan the day.`}</Instruction>; }",
-        "",
-      ].join("\n"),
-      "src/agent/notes/skill.tsx": [
-        'import { Text, type SkillMeta } from "curb";',
-        'export const meta: SkillMeta = { title: "Notes", description: "Use for notes." };',
-        "export default function Notes() { return <Text>No notes yet.</Text>; }",
-        "",
-      ].join("\n"),
-    });
-    try {
-      const result = await typeCheckProject(legacy, "agent");
-      expect(result.diagnostics).toEqual([]);
-      expect(result.checkedFiles).toBe(2);
-    } finally {
-      rmSync(legacy, { recursive: true, force: true });
-    }
-  }, 120_000);
 });
 
 describe("Node's types in the type check", () => {
@@ -223,33 +194,7 @@ export default function Billing() {
   turns: ["Please refund order A-1042."],
 });
 `),
-  });
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  it("fails on a misspelled tool, a fake of the wrong shape and a missing info key, and on nothing else", async () => {
-    const result = await typeCheckProject(root, "agent");
-
-    const found = result.diagnostics.map((diagnostic) => ({
-      at: formatAuthoringLocation(diagnostic.location),
-      code: diagnostic.code,
-      message: diagnostic.message,
-    }));
-    expect(found.map(({ at }) => at)).toEqual([
-      "src/agent/billing/missing-info.scenario.ts:6:31",
-      "src/agent/billing/misspelled-tool.scenario.ts:7:35",
-      "src/agent/billing/wrong-fake.scenario.ts:7:27",
-    ]);
-    expect(found.every(({ code }) => code === "AGENT_TYPE_ERROR")).toBe(true);
-    expect(found[0].message).toContain(`Property '"order.id"' is missing`);
-    expect(found[1].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
-    expect(found[2].message).toContain("The types of 'data.paid' are incompatible");
-  }, 120_000);
-});
-
-describe("scenario files in the type check", () => {
-  it("type-check against curb/testing like any project file", async () => {
-    const root = createTestProject({
-      "src/agent/booking.scenario.ts": `import { scenario } from "curb/testing";
+    "src/agent/booking.scenario.ts": `import { scenario } from "curb/testing";
 
 export default scenario({
   caller: { goal: "Book a follow-up call for next week", knows: "Name Max Mustermann", language: "de" },
@@ -260,20 +205,33 @@ export default scenario({
   ],
 });
 `,
-      "src/agent/typo.scenario.ts": `import { scenario } from "curb/testing";
+    "src/agent/typo.scenario.ts": `import { scenario } from "curb/testing";
 
 export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_meeting")] });
 `,
-    });
-    try {
-      const result = await typeCheckProject(root, "agent");
-      expect(result.checkedFiles).toBe(2);
-      expect(result.diagnostics.map((diagnostic) => [diagnostic.message, diagnostic.location.source])).toEqual([
-        [expect.stringContaining("Property 'calld' does not exist"), "src/agent/typo.scenario.ts"],
-      ]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("checks scenario files against curb/testing and fails on a misspelled tool, wrong fake, missing info key, and check-helper typo, and on nothing else", async () => {
+    const result = await typeCheckProject(root, "agent");
+
+    expect(result.checkedFiles).toBe(9);
+    const found = result.diagnostics.map((diagnostic) => ({
+      at: formatAuthoringLocation(diagnostic.location),
+      code: diagnostic.code,
+      message: diagnostic.message,
+    }));
+    expect(found.map(({ at }) => at)).toEqual([
+      "src/agent/typo.scenario.ts:3:53",
+      "src/agent/billing/missing-info.scenario.ts:6:31",
+      "src/agent/billing/misspelled-tool.scenario.ts:7:35",
+      "src/agent/billing/wrong-fake.scenario.ts:7:27",
+    ]);
+    expect(found.every(({ code }) => code === "AGENT_TYPE_ERROR")).toBe(true);
+    expect(found[0].message).toContain("Property 'calld' does not exist");
+    expect(found[1].message).toContain(`Property '"order.id"' is missing`);
+    expect(found[2].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
+    expect(found[3].message).toContain("The types of 'data.paid' are incompatible");
   }, 120_000);
 });
 

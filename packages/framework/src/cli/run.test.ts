@@ -112,22 +112,17 @@ describe("curb run", () => {
     const root = createTestProject({
       "src/agent/agent.tsx": AGENT,
       "scripts/greets.tsx": SCRIPT,
-      "scripts/exit3.ts": "process.exitCode = 3;\n",
       ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
     });
     try {
-      const [passed, failed] = await Promise.all([
-        curb(root, ["run", "scripts/greets.tsx", "0", "--help"], {}),
-        curb(root, ["run", "scripts/exit3.ts"], {}),
-      ]);
-      expect(passed.status, passed.stderr).toBe(0);
-      const [first, ...rest] = passed.stdout.split("\n");
-      expect(JSON.parse(first!)).toEqual({ reply: "Hello there.", argv: ["0", "--help"], note: "jsx" });
+      // Passing "3" verifies both that report(...) returned 0 (0 + 3 = 3) and that the script's
+      // non-zero process.exitCode is forwarded as the CLI command's exit code in one spawn.
+      const result = await curb(root, ["run", "scripts/greets.tsx", "3", "--help"], {});
+      expect(result.status, result.stderr).toBe(3);
+      const [first, ...rest] = result.stdout.split("\n");
+      expect(JSON.parse(first!)).toEqual({ reply: "Hello there.", argv: ["3", "--help"], note: "jsx" });
       expect(rest.join("\n")).toBe('--- greets\n  pass  said "hello there": turn 1\nPASS greets\n1 of 1 passed.\n');
       expect(endpoint.requests()).toBeGreaterThan(0);
-
-      // The script's exit code is the command's.
-      expect(failed.status).toBe(3);
     } finally {
       await endpoint.close();
       rmSync(root, { recursive: true, force: true });
@@ -153,7 +148,12 @@ it("books through a call", async () => {
     try {
       const vitest = fileURLToPath(new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url));
 
-      const result = await curb(root, ["run", "--no-isolate", "--maxWorkers=1", "--root", root], {}, vitest);
+      const result = await curb(
+        root,
+        ["run", "--no-isolate", "--maxWorkers=1", "--no-file-parallelism", "--root", root, "src/agent/desk.test.ts"],
+        {},
+        vitest,
+      );
 
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(result.stdout).toContain("1 passed");
