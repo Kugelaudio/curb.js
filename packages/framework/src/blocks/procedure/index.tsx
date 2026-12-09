@@ -126,6 +126,8 @@ export function Procedure({
   );
 }
 
+/** One step of a `<Procedure>`, which reads its props and shows its children once the step is
+ * unlocked. It renders nothing itself. */
 export function Step(_props: StepProps) {
   return null;
 }
