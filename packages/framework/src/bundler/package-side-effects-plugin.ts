@@ -103,9 +103,7 @@ export function packageSideEffectsPlugin(externals: readonly string[] = []): Plu
         const hasWith = args.with && Object.keys(args.with).length > 0;
         const cacheKey =
           args.resolveDir && !hasWith
-            ? pkgDir
-              ? `${args.kind}\0${args.namespace}\0pkg:${pkgDir}\0${args.path}`
-              : `${args.kind}\0${args.namespace}\0dir:${args.resolveDir}\0${args.path}`
+            ? `${args.kind}\0${args.namespace}\0${args.resolveDir}\0${args.path}`
             : null;
         if (cacheKey !== null) {
           const syncHit = resolvedSync.get(cacheKey);

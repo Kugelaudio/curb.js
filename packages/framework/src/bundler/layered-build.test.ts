@@ -332,18 +332,9 @@ beforeAll(async () => {
   createLayeredProject();
   spy.reads.length = 0;
   spy.recording = true;
-  // Run the --emit-layers build and the plain comparison build concurrently (generated files
-  // under .curb/build/ are written atomically); neither build re-reads traced node_modules files.
-  const [, plain] = await Promise.all([
-    emitLayers(),
-    runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true }),
-  ]);
+  await emitLayers();
   spy.recording = false;
   emitReads = [...spy.reads];
-  plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
-  plainTreeDigest = plain.treeDigest;
-  plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
-  removeInBackground(plain.outDir);
 
   const descriptor = {
     format: 1,
@@ -354,8 +345,9 @@ beforeAll(async () => {
   descriptorPath = join(outRoot, "descriptor.json");
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
-  // Warm the emitted artifact, run the materialized CLI build, and run the exit-75 CLI escape
-  // check in parallel; sync hardlink/copy phases finish before pruning projectRoot's node_modules.
+  // Warm the emitted artifact, run the materialized CLI build (with changed mcp.servers.json),
+  // and run the exit-75 CLI escape check in parallel with the plain comparison build; sync
+  // hardlink/copy phases finish before pruning projectRoot's node_modules.
   const keep = new Set(descriptor.buildInputs.inputs);
   managedRunnerOutput = runManagedVoiceRunner().then((out) => {
     // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
@@ -391,6 +383,12 @@ beforeAll(async () => {
   })();
   cliEscapePromise.catch(() => {});
 
+  const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true });
+  plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
+  plainTreeDigest = plain.treeDigest;
+  plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
+  removeInBackground(plain.outDir);
+
   // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
@@ -399,11 +397,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
-  await Promise.allSettled([
-    ...deferredRemovals,
-    fastRm(projectRoot),
-    fastRm(outRoot),
-  ]);
+  // Finish child-directory removals inside outRoot before removing outRoot itself so two `rm -rf`
+  // processes do not race over the same directory tree.
+  await Promise.allSettled(deferredRemovals);
+  await Promise.allSettled([fastRm(projectRoot), fastRm(outRoot)]);
 });
 
 describe("curb build --emit-layers", () => {
