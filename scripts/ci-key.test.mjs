@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
+import { MAIN_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -157,8 +157,12 @@ test("a framework-internal change asks a pull request for the framework's own su
     "packages/framework/src/vite/preview-config.ts",
     "packages/framework/NOTICE",
   ]) {
-    for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
-      assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
+    assert.ok(pullRequestSuites([file]).includes("browser"), `${file} asks for browser`);
+    // Source waits for main for the suites that build or pack whole projects; what builds or ships
+    // the tarball beside it does not.
+    const waits = /^packages\/framework\/(src|bin)\//.test(file);
+    for (const suite of MAIN_ONLY) {
+      assert.equal(pullRequestSuites([file]).includes(suite), !waits, `${file} and ${suite}`);
     }
   }
   // A framework file with a rule of its own keeps it: the README is checked by the tarball build.
@@ -171,6 +175,32 @@ test("a framework-internal change asks a pull request for the framework's own su
   // The lockfile and the workflow still ask for everything.
   assert.ok(pullRequestSuites(["package-lock.json"]).includes("examples"));
   assert.ok(pullRequestSuites([".github/workflows/test.yml"]).includes("package"));
+});
+
+test("main runs what a pull request leaves out, and nothing is tagged without it", () => {
+  assert.deepEqual(MAIN_ONLY, ["examples", "compat", "smoke", "package"]);
+  const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
+  const verifies = publishYml.match(/CI_SUITES: (.*)/)[1].split(" ");
+  for (const suite of MAIN_ONLY) {
+    assert.ok(checksFor({ event: "push" }).some((c) => c.suite === suite), `a push to main asks for ${suite}`);
+    // package has no step condition in verify: it packs, installs and dry-runs on every release.
+    if (suite !== "package") assert.ok(verifies.includes(suite), `verify runs ${suite} when unproven`);
+  }
+  assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
+  assert.match(publishYml, /\n  tag:\n[\s\S]*?needs: \[[^\]]*\bverify\b/);
+});
+
+test("steps that write the same files never run side by side", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const groups = testYml
+    .split(/^ {6}- parallel:\n/m)
+    .slice(1)
+    .map((rest) => [...rest.split(/^ {6}(?! )/m)[0].matchAll(/^ {10}- id: ([\w-]+)/gm)].map((m) => m[1]));
+  assert.ok(groups.some((ids) => ids.includes("framework") && ids.includes("types")));
+  for (const ids of groups) {
+    assert.ok(!(ids.includes("examples") && ids.includes("smoke")), "both build examples/insurance-agent");
+    assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
+  }
 });
 
 test("every check has exactly one step and one proof in its job", () => {
@@ -191,8 +221,8 @@ test("every check has exactly one step and one proof in its job", () => {
       assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
       // The check runs only on a good setup, and its proof uploads only when its own step succeeded.
-      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8}.*\\n)*? {8}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains\\(`));
-      assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8}uses: actions/upload-artifact@`));
+      assert.match(body, new RegExp(`- id: ${suite}\\n(?: {8,}.*\\n)*? {8,}if: \\$\\{\\{ !cancelled\\(\\) && steps\\.ready\\.outcome == 'success' && contains\\(`));
+      assert.match(body, new RegExp(`- id: ${suite}\\n[\\s\\S]*?- if: \\$\\{\\{ !cancelled\\(\\) && steps\\.${suite}\\.outcome == 'success' \\}\\}\\n {8,}uses: actions/upload-artifact@`));
     }
   }
 });
