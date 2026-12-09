@@ -249,12 +249,18 @@ const SHIPPED = {
   "packages/create-curb.js": ["LICENSE", "NOTICE", "README.md", "bin", "package.json", "templates"],
 };
 
+const packedTarballs = new Map();
+const packOnce = (directory) => {
+  if (!packedTarballs.has(directory)) packedTarballs.set(directory, npmPack(join(ROOT, directory)));
+  return packedTarballs.get(directory);
+};
+
 for (const directory of PACKAGES) {
   const source = JSON.parse(readFileSync(join(ROOT, directory, "package.json"), "utf8"));
   for (const name of npmNames(source)) {
     test(`${directory} packs as ${name} with its whole npm page, and nothing extra at its top level`, () => {
       const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-      const tarball = stampTarball(npmPack(join(ROOT, directory)), work, { version: "1.15.0", name });
+      const tarball = stampTarball(packOnce(directory), work, { version: "1.15.0", name });
       const unpacked = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
       execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
       const packed = join(unpacked, "package");

@@ -95,7 +95,7 @@ export default defineConfig({
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    maxConcurrency: 8,
+    maxConcurrency: 12,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },
