@@ -31,24 +31,18 @@ const frameworkRoot = resolve(import.meta.dirname, "..", "..");
 
 let root: string;
 let first: Awaited<ReturnType<typeof runCurbBuild>>;
-let second: Awaited<ReturnType<typeof runCurbBuild>>;
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "curb-determinism-"));
-  [first, second] = await Promise.all([
-    runCurbBuild({
-      projectRoot: fixtureProject,
-      outDir: join(root, "a"),
-      skipTrace: true,
-      skipVerify: true,
-    }),
-    runCurbBuild({
-      projectRoot: fixtureProject,
-      outDir: join(root, "b"),
-      skipTrace: true,
-      skipVerify: true,
-    }),
-  ]);
+  // Single build here covers manifest invariants, no build-machine path leakage, context/asset
+  // embedding, and the dispatcher snapshot banner; two-build byte-identical treeDigest + files[]
+  // reproducibility across two different outDirs is asserted in layered-build.test.ts (emitted vs plain).
+  first = await runCurbBuild({
+    projectRoot: fixtureProject,
+    outDir: join(root, "a"),
+    skipTrace: true,
+    skipVerify: true,
+  });
 }, 240_000);
 
 afterAll(() => {
@@ -65,16 +59,9 @@ const manifestOf = (dir: string) =>
   };
 
 describe("curb build is content-addressed", () => {
-  it("produces the same treeDigest from two builds of one revision", () => {
+  it("writes a valid sha256 treeDigest matching its manifest", () => {
     expect(first.treeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(second.treeDigest).toBe(first.treeDigest);
     expect(manifestOf(first.outDir).treeDigest).toBe(first.treeDigest);
-  });
-
-  it("produces byte-identical file lists, so a differing digest names its own cause", () => {
-    // Compared as a list rather than only through the digest: when this fails, the
-    // failing entry IS the nondeterministic file, which is the thing worth knowing.
-    expect(manifestOf(second.outDir).files).toEqual(manifestOf(first.outDir).files);
   });
 
   it("lists every bundle file except the manifest itself", () => {

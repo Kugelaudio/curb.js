@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -136,11 +136,14 @@ describe("the examples of Build your own tests", () => {
     expect(Object.keys(files)).toEqual(["test/tasks.test.ts", "scripts/harness.ts", "src/agent/naturalness.ts", "src/agent/natural-planning.scenario.ts", "scripts/side-by-side.ts", "scripts/agreement.ts"]);
   });
 
-  it.concurrent("(a)-(b) runs test/tasks.test.ts, scripts/harness.ts, and curb review in one curb run process", async () => {
+  it("(a)-(e) runs all six doc examples end to end in one curb run process", async () => {
     const root = makeProject();
-    // Run the page's verbatim test/tasks.test.ts (real nested `vitest run` + startCall is covered
-    // by run.test.ts), scripts/harness.ts, and reviewCommand in one `curb run` process so all three
-    // share one cold tsx + framework load; `curb review` CLI wiring is covered by review.test.ts.
+    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
+    writeFileSync(join(root, "labels.json"), labels);
+
+    // Run all six verbatim doc examples in one `curb run` process so they share a single cold tsx
+    // and framework load. Real nested `vitest run` + startCall is covered by run.test.ts; `curb
+    // review` and `curb test` CLI subcommand wiring are covered by review.test.ts and test-host.test.ts.
     // Place the tiny vitest shim inside `test/node_modules/vitest` (never `root/node_modules`,
     // which createTestProject symlinks to the workspace node_modules).
     mkdirSync(join(root, "test", "node_modules", "vitest"), { recursive: true });
@@ -164,54 +167,37 @@ describe("the examples of Build your own tests", () => {
       ].join("\n"),
     );
     const reviewMod = fileURLToPath(new URL("./review.ts", import.meta.url));
+    const testMod = fileURLToPath(new URL("./test.ts", import.meta.url));
     writeFileSync(
-      join(root, "scripts", "tasks-harness-review.ts"),
+      join(root, "scripts", "run-all-examples.ts"),
       [
+        'import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        // (a) test/tasks.test.ts
         'await import("../test/tasks.test.ts");',
         'const { __runVitestTasks } = await import("../test/node_modules/vitest/index.js");',
         "const ranTasks = await __runVitestTasks();",
         'process.stdout.write(`__TASKS_PASSED__=${ranTasks}\\n`);',
+        // (b) scripts/harness.ts + curb review
         'await import("./harness.ts");',
+        'const runsDir = join(process.cwd(), ".curb/test-runs");',
+        'const harnessRunCount = readdirSync(runsDir).length;',
         `const { reviewCommand } = await import(${JSON.stringify(reviewMod)});`,
         'let reviewOut = "";',
-        'const code = await reviewCommand([".curb/test-runs", "--json"], process.cwd(), { out: (t) => { reviewOut += t; } });',
-        "if (code !== 0) process.exit(code);",
-        'process.stdout.write("\\n__REVIEW_JSON__\\n" + reviewOut);',
-      ].join("\n"),
-    );
-    const combined = await run(root, bin, ["run", "scripts/tasks-harness-review.ts"]);
-    expect(combined.status, `${combined.stdout}\n${combined.stderr}`).toBe(0);
-    expect(combined.stdout).toContain("__TASKS_PASSED__=1\n");
-    const [harnessOut, reviewJson] = combined.stdout.split("\n__REVIEW_JSON__\n");
-    expect(harnessOut).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
-    expect(harnessOut).toContain("2 of 2 passed.");
-    expect(readdirSync(join(root, ".curb/test-runs"))).toHaveLength(1);
-    expect(JSON.parse(reviewJson!)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
-  }, 240_000);
-
-  it.concurrent("(c)-(e) runs curb test, measures judge agreement, and compares two runs side by side", async () => {
-    const root = makeProject();
-    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
-    writeFileSync(join(root, "labels.json"), labels);
-
-    // Run testCommand("natural", "--json"), clone the saved run for comparison, then run
-    // scripts/agreement.ts and scripts/side-by-side.ts in one `curb run` process to share one
-    // cold tsx + framework load (`curb test` CLI wiring is covered by test-host.test.ts / test.test.ts).
-    const testMod = fileURLToPath(new URL("./test.ts", import.meta.url));
-    writeFileSync(
-      join(root, "scripts", "test-agreement-compare.ts"),
-      [
-        'import { readdirSync, readFileSync, writeFileSync } from "node:fs";',
-        'import { join } from "node:path";',
+        'const reviewCode = await reviewCommand([".curb/test-runs", "--json"], process.cwd(), { out: (t) => { reviewOut += t; } });',
+        "if (reviewCode !== 0) process.exit(reviewCode);",
+        'process.stdout.write(`\\n__HARNESS_RUNS__=${harnessRunCount}\\n__REVIEW_JSON__\\n${reviewOut}\\n__TEST_SECTION__\\n`);',
+        // Clean (b)'s saved run before (c)-(e) so agreement.ts and side-by-side.ts see only the natural-planning runs.
+        "rmSync(runsDir, { recursive: true, force: true });",
+        // (c)-(e) curb test + scripts/agreement.ts + scripts/side-by-side.ts
         `const { testCommand } = await import(${JSON.stringify(testMod)});`,
         'let testOut = "";',
-        'const code = await testCommand(["natural", "--json"], process.cwd(), { out: (t) => { testOut += t; } });',
-        'process.stdout.write(testOut + "\\n__TEST_CODE__=" + code + "\\n__AGREEMENT__\\n");',
-        "if (code !== 0) process.exit(code);",
-        'const runsDir = join(process.cwd(), ".curb/test-runs");',
-        'const beforeFile = readdirSync(runsDir).sort().at(-1)!;',
+        'const testCode = await testCommand(["natural", "--json"], process.cwd(), { out: (t) => { testOut += t; } });',
+        'process.stdout.write(`${testOut}\\n__TEST_CODE__=${testCode}\\n__AGREEMENT__\\n`);',
+        "if (testCode !== 0) process.exit(testCode);",
+        "const beforeFile = readdirSync(runsDir).sort().at(-1)!;",
         'const before = beforeFile.replace(/\\.json$/, "");',
-        'const afterId = `${before}-after`;',
+        "const afterId = `${before}-after`;",
         'const secondRun = JSON.parse(readFileSync(join(runsDir, beforeFile), "utf8"));',
         "secondRun.id = afterId;",
         'writeFileSync(join(runsDir, `${afterId}.json`), JSON.stringify(secondRun));',
@@ -221,9 +207,19 @@ describe("the examples of Build your own tests", () => {
         'await import("./side-by-side.ts");',
       ].join("\n"),
     );
-    const combined = await run(root, bin, ["run", "scripts/test-agreement-compare.ts"]);
+
+    const combined = await run(root, bin, ["run", "scripts/run-all-examples.ts"]);
     expect(combined.status, `${combined.stdout}\n${combined.stderr}`).toBe(0);
-    const [testSection, rest] = combined.stdout.split("\n__AGREEMENT__\n");
+    expect(combined.stdout).toContain("__TASKS_PASSED__=1\n");
+
+    const [abSection, ceSection] = combined.stdout.split("\n__TEST_SECTION__\n");
+    const [harnessPart, reviewJson] = abSection!.split("\n__REVIEW_JSON__\n");
+    expect(harnessPart).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
+    expect(harnessPart).toContain("2 of 2 passed.");
+    expect(harnessPart).toContain("__HARNESS_RUNS__=1");
+    expect(JSON.parse(reviewJson!)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
+
+    const [testSection, rest] = ceSection!.split("\n__AGREEMENT__\n");
     const [testJson, codeLine] = testSection!.split("\n__TEST_CODE__=");
     expect(codeLine).toBe("0");
     const report = JSON.parse(testJson!) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };

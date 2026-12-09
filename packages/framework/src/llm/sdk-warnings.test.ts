@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createSdkWarningLogger, quietSdkWarnings } from "./sdk-warnings.js";
 
-const scope = globalThis as { AI_SDK_LOG_WARNINGS?: unknown };
-
-afterEach(() => {
-  delete scope.AI_SDK_LOG_WARNINGS;
-});
+const currentWarningLogger = () => Reflect.get(globalThis, "AI_SDK_LOG_WARNINGS");
 
 describe("createSdkWarningLogger", () => {
   it("drops the framework's own thinking option and prints any other warning once", () => {
@@ -36,14 +32,15 @@ describe("createSdkWarningLogger", () => {
 
 describe("quietSdkWarnings", () => {
   it("installs the logger once and leaves a project's own setting alone", () => {
+    vi.stubGlobal("AI_SDK_LOG_WARNINGS", undefined);
     quietSdkWarnings();
-    const installed = scope.AI_SDK_LOG_WARNINGS;
+    const installed = currentWarningLogger();
     expect(typeof installed).toBe("function");
     quietSdkWarnings();
-    expect(scope.AI_SDK_LOG_WARNINGS).toBe(installed);
+    expect(currentWarningLogger()).toBe(installed);
 
-    scope.AI_SDK_LOG_WARNINGS = false;
+    vi.stubGlobal("AI_SDK_LOG_WARNINGS", false);
     quietSdkWarnings();
-    expect(scope.AI_SDK_LOG_WARNINGS).toBe(false);
+    expect(currentWarningLogger()).toBe(false);
   });
 });

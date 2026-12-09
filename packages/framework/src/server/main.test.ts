@@ -149,31 +149,10 @@ describe("curb server when no conversation can start", () => {
   let server: ChildProcess | undefined;
   let output = "";
   let port = 0;
-  let sqliteResult: Promise<{ code: number | null; output: string }> | undefined;
 
   beforeAll(async () => {
     const bin = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
-    // Run the SQLite-store boot refusal concurrently with booting the main test server.
-    const dbPath = join(root, "conversations.db");
-    writeFileSync(dbPath, "SQLite format 3\0");
-    const [mainPort, sqlitePort] = await Promise.all([freePort(), freePort()]);
-    port = mainPort;
-
-    const sqliteEnv: NodeJS.ProcessEnv = { ...process.env, KUGEL_CONVERSATIONS_DB: dbPath };
-    delete sqliteEnv.AGENT_PROJECT_DIR;
-    delete sqliteEnv.TSX_TSCONFIG_PATH;
-    // The store is off under the test runner; this test needs it.
-    delete sqliteEnv.VITEST;
-    const sqliteProc = spawn(process.execPath, [bin, "server", "--port", String(sqlitePort)], {
-      cwd: root,
-      env: sqliteEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let sqliteOutput = "";
-    sqliteProc.stdout!.on("data", (chunk) => (sqliteOutput += String(chunk)));
-    sqliteProc.stderr!.on("data", (chunk) => (sqliteOutput += String(chunk)));
-    sqliteResult = new Promise((resolve) => sqliteProc.once("exit", (code) => resolve({ code, output: sqliteOutput })));
-
+    port = await freePort();
     const env: NodeJS.ProcessEnv = { ...process.env, KUGEL_CONVERSATIONS_DB: "off" };
     delete env.AGENT_PROJECT_DIR;
     delete env.TSX_TSCONFIG_PATH;
@@ -193,20 +172,28 @@ describe("curb server when no conversation can start", () => {
       server.kill("SIGTERM");
       await exited;
     }
-    await sqliteResult;
     rmSync(root, { recursive: true, force: true });
   });
 
   /** An older curb's history, which the store refuses, at KUGEL_CONVERSATIONS_DB. */
   it("stops at boot on an SQLite conversation store and says what to do, instead of failing every conversation", async () => {
-    const { code, output: sqliteOutput } = await sqliteResult!;
-
-    expect(code).not.toBe(0);
-    expect(sqliteOutput).toMatch(/is an SQLite database from an older curb/);
-    expect(sqliteOutput).toContain("[AGENT_CONVERSATION_STORE_SQLITE]");
-    expect(sqliteOutput).toMatch(/Fix: Point KUGEL_CONVERSATIONS_DB at a new file/);
-    expect(sqliteOutput).not.toContain("Ready in");
-  }, 120_000);
+    const dbPath = join(root, "conversations.db");
+    writeFileSync(dbPath, "SQLite format 3\0");
+    // Exercise createAgentServer()'s boot check in-process rather than spawning a second CLI server.
+    setConversationSink(null);
+    vi.stubEnv("KUGEL_CONVERSATIONS_DB", dbPath);
+    vi.stubEnv("VITEST", "");
+    try {
+      await expect(
+        createAgentServer({ dev: { publicUrl: "http://127.0.0.1:4000", onActivity: () => {}, quiet: true } }),
+      ).rejects.toThrow(
+        /\[AGENT_CONVERSATION_STORE_SQLITE\][\s\S]*is an SQLite database from an older curb[\s\S]*Fix: Point KUGEL_CONVERSATIONS_DB at a new file/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      setConversationSink(null);
+    }
+  });
 
   it("answers with an error frame and closes the socket", async () => {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/`);

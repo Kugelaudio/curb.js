@@ -10,16 +10,15 @@ import { needsIsolation } from "../../scripts/ci-graph.mjs";
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
  * duration cache) instead of leaving workers idle behind a late-starting slow file. */
 const HEAVY_FILES = [
-  "src/cli/dev.test.ts",
   "src/bundler/layered-build.test.ts",
+  "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
+  "src/cli/test-host.test.ts",
+  "src/cli/build-your-own.test.ts",
   "src/bundler/determinism.test.ts",
   "src/cli/typecheck.test.ts",
-  "src/cli/build-your-own.test.ts",
-  "src/cli/test-host.test.ts",
-  "src/bundler/declarations.test.ts",
   "src/cli/run.test.ts",
-  "src/cli/info.test.ts",
+  "src/bundler/declarations.test.ts",
   "src/server/main.test.ts",
   "src/cli/cli-and-call-cleanup.test.ts",
   "src/bundler/verify.test.ts",

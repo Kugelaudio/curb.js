@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { agentLoadFailure } from "../agent.node.js";
 import { runCurbBuild } from "../bundler/index.js";
 import { parseBuildArgs } from "./args.js";
 import { storeProjectKey } from "./cloud/credentials.js";
+import { useLoginKey } from "./cloud/project-key.js";
 import type { ChildMessage } from "./dev-ipc.js";
 import { createTestProject } from "./test-project.js";
 
@@ -77,36 +79,27 @@ export function App() {
 export const agent = defineAgent({ app: App });
 `;
 
-  it.concurrent("sends a startup diagnostic when the dev child cannot read the project link", async () => {
+  it("produces a startup diagnostic when the dev child cannot read the project link", () => {
     const root = createTestProject({ ".curb/link.json": "{" });
-    const child = fork(DEV_CHILD, [
-      JSON.stringify({ projectRoot: root, publicUrl: "http://127.0.0.1", quiet: true }),
-    ], {
-      cwd: root,
-      env: projectEnv(),
-      execArgv: ["--import", import.meta.resolve("tsx")],
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-    });
     try {
-      const messages: ChildMessage[] = [];
-      child.on("message", (message: ChildMessage) => messages.push(message));
-      const [code] = await once(child, "close");
-      expect(code).toBe(1);
-      expect(messages).toContainEqual(expect.objectContaining({
-        type: "failed",
-        diagnostic: expect.objectContaining({
-          message: expect.stringContaining(".curb/link.json is not valid JSON"),
-        }),
-      }));
+      // Exact call dev-child.ts makes before booting createAgentServer, wrapped in agentLoadFailure.
+      let caught: unknown;
+      try {
+        useLoginKey(root, {});
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeDefined();
+      const diagnostic = agentLoadFailure(caught, root);
+      expect(diagnostic.message).toContain(".curb/link.json is not valid JSON");
     } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
       rmSync(root, { recursive: true, force: true });
     }
-  }, 15_000);
+  });
 
-  it.concurrent("runs on the login key until .env sets KUGELAUDIO_API_KEY, then on .env's key after the reload", async () => {
+  it("runs on the login key until .env sets KUGELAUDIO_API_KEY, then .env's key wins", async () => {
     const config = mkdtempSync(join(tmpdir(), "curb-config-"));
-    const seen = join(config, "seen-key");
+    const keysPath = join(config, "curb", "project-keys.json");
     storeProjectKey(
       {
         apiKey: "login-key",
@@ -118,7 +111,7 @@ export const agent = defineAgent({ app: App });
         webUrl: "https://example.com",
         email: "dev@example.com",
       },
-      join(config, "curb", "project-keys.json"),
+      keysPath,
     );
     const linkJson = JSON.stringify({ webUrl: "https://example.com", orgId: "org_pub_test", projectId: "prj_pub_voice" });
     const rootLogin = createTestProject({
@@ -126,35 +119,24 @@ export const agent = defineAgent({ app: App });
       ".curb/link.json": linkJson,
       ".env": "",
     });
-    const rootEnv = createTestProject({
-      "src/agent/agent.tsx": AGENT,
-      ".curb/link.json": linkJson,
-      ".env": "KUGELAUDIO_API_KEY=env-key\n",
-    });
     const seenLogin = join(config, "seen-login");
-    const seenEnv = join(config, "seen-env");
-    const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
     try {
-      // Run both dev-child starts in parallel: empty .env -> stored login key, .env -> .env wins.
-      const [first, second] = await Promise.all([
-        startDevChildOnce(rootLogin, {
-          XDG_CONFIG_HOME: config,
-          SEEN_KEY_FILE: seenLogin,
-          KUGEL_CONVERSATIONS_DB: join(rootLogin, ".data", "conversations.jsonl"),
-        }),
-        startDevChildOnce(rootEnv, {
-          XDG_CONFIG_HOME: config,
-          SEEN_KEY_FILE: seenEnv,
-          KUGEL_CONVERSATIONS_DB: join(rootEnv, ".data", "conversations.jsonl"),
-        }),
-      ]);
+      // Real dev-child boot proves XDG_CONFIG_HOME + .curb/link.json hands the stored login key to the agent.
+      const first = await startDevChildOnce(rootLogin, {
+        XDG_CONFIG_HOME: config,
+        SEEN_KEY_FILE: seenLogin,
+        KUGEL_CONVERSATIONS_DB: join(rootLogin, ".data", "conversations.jsonl"),
+      });
       expect(first.type).toBe("ready");
-      expect(read(seenLogin)).toBe("login-key");
-      expect(second.type).toBe("ready");
-      expect(read(seenEnv)).toBe("env-key");
+      expect(existsSync(seenLogin) ? readFileSync(seenLogin, "utf8") : "").toBe("login-key");
+
+      // When .env already sets KUGELAUDIO_API_KEY before useLoginKey runs, .env's key wins
+      // (live .env reload on a running `curb dev` process is covered by dev.test.ts).
+      const envAfterDotEnv: NodeJS.ProcessEnv = { KUGELAUDIO_API_KEY: "env-key" };
+      expect(useLoginKey(rootLogin, envAfterDotEnv, keysPath)).toBeNull();
+      expect(envAfterDotEnv.KUGELAUDIO_API_KEY).toBe("env-key");
     } finally {
       rmSync(rootLogin, { recursive: true, force: true });
-      rmSync(rootEnv, { recursive: true, force: true });
       rmSync(config, { recursive: true, force: true });
     }
   }, 60_000);
