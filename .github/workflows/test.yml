@@ -5,11 +5,12 @@ name: test
 # on a nightly schedule and on workflow_dispatch. Windows is supported through WSL, which is Linux.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
-# affect (scripts/affected.mjs), except that a change inside the framework, not its public surface,
-# does not ask for the suites built on it (examples, compat, smoke, browser, package); main asks for
-# all of them. Of those, a check runs only when no green result exists for the hash of its inputs. A
-# check that passes uploads that proof; a push that leaves a suite's inputs alone reuses it, main
-# reuses pull request proofs, and publish.yml's verify job reuses main's full-suite proofs.
+# affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
+# or package, and a change inside the framework, not its public surface, not for browser either; main
+# asks for all of them, and publish.yml tags only a commit on which each of them is green. Of those,
+# a check runs only when no green result exists for the hash of its inputs. A check that passes
+# uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
+# proofs, and publish.yml's verify job reuses main's full-suite proofs.
 # gate is the required check: it always reports, so a pull request whose checks are all reused or not
 # needed can merge.
 #
@@ -61,31 +62,35 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22.12'
-      # Which checks this run needs (scripts/ci-key.mjs), in this job rather than one of its own.
+      # Which checks this run needs (scripts/ci-key.mjs), in this job rather than one of its own. The
+      # runner's own Node runs it, so a run with nothing to do sets up nothing.
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
           CI_NODE: '22.12'
         run: node scripts/ci-key.mjs
+      # Node and node_modules arrive side by side. The installed node_modules come back whole when the
+      # lockfile, every workspace manifest, Node, the OS and the install's environment are the same as
+      # in main's last install; npm ci runs only when they are not, so a manifest the lockfile
+      # disagrees with still fails it. The install scripts root allows (esbuild, sharp, ...) write only
+      # inside node_modules. Only main saves.
+      - parallel:
+          - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+            if: ${{ steps.decide.outputs.checks != ' ' }}
+            with:
+              node-version: '22.12'
+          - id: modules
+            if: ${{ steps.decide.outputs.checks != ' ' }}
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - run: npm run check:independence
-      # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
-      # the OS and the install's environment are the same as in main's last install; npm ci runs only
-      # when they are not, so a manifest the lockfile disagrees with still fails it. The install
-      # scripts root allows (esbuild, sharp, ...) write only inside node_modules. Only main saves.
-      - id: modules
-        if: ${{ steps.decide.outputs.checks != ' ' }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
@@ -105,33 +110,65 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      - id: framework
-        name: npm test --workspace packages/framework
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
-        # On a pull request, runs the unit test files its change reaches; on main, runs all files
-        # (or only the integration files when the pull request already proved every unit test for
-        # this exact tree). vitest.config.ts runs shared files with isolate:false and stateful
-        # files with isolate:true in one slowest-first pass across all cores.
-        env:
-          FILES: ${{ steps.decide.outputs.files_framework }}
-          ALL: ${{ steps.decide.outputs.files_framework == '' }}
-        run: |
-          if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
-          exec npm test --workspace packages/framework -- $FILES
-      - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # The type check is incremental: its build info and output (never the package's dist/) come back
+      # from main's last run with the same lockfile, tsconfig and Node, and tsc checks again only what
+      # changed since. A push to main or a dispatch saves them (a push whose type check was reused saves
+      # nothing, so a fresh dispatch warms it); pull requests only read, so they take no cache space.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: pass-${{ steps.decide.outputs.key_framework }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          path: ~/.cache/curb-tsc
+          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
+      # What most pull requests run, side by side.
+      - parallel:
+          - id: framework
+            name: npm test --workspace packages/framework
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
+            # On a pull request, runs the unit test files its change reaches; on main, runs all files
+            # (or only the integration files when the pull request already proved every unit test
+            # for this exact tree). vitest.config.ts runs shared files with isolate:false and
+            # stateful files with isolate:true in one slowest-first pass across all cores.
+            env:
+              FILES: ${{ steps.decide.outputs.files_framework }}
+              ALL: ${{ steps.decide.outputs.files_framework == '' }}
+            run: |
+              if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
+              exec npm test --workspace packages/framework -- $FILES
+          - id: types
+            name: npm run build
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+            run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+      - parallel:
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework_unit }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_types }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: pass-${{ steps.decide.outputs.key_framework_unit }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
+          path: ~/.cache/curb-tsc
+          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
       - id: scaffolders
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
@@ -153,9 +190,44 @@ jobs:
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
-      - id: examples
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
-        run: npm run check:examples
+      - id: browser
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
+        run: npm run check:browser
+      - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_browser }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      # The long ones, side by side. Not with them: scripts (its npm pack test builds the same dist/
+      # as package) and smoke (it builds the same example as examples).
+      - parallel:
+          - id: examples
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
+            run: npm run check:examples
+          - id: compat
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
+            run: npm run check:compat
+          # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
+          # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
+          # a preview so that the channel's own paths run.
+          - id: package
+            name: Pack, install and dry-run the tarballs
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
+            env:
+              VERSION: 0.0.0-preview.0
+            run: |
+              mkdir out
+              node scripts/npm-package.mjs "$VERSION" out
+              node scripts/release-install-test.mjs out
+              # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
+              pids=()
+              for name in curb.js create-curb.js create-curb create-kugelaudio; do
+                npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
+                pids+=($!)
+              done
+              for pid in "${pids[@]}"; do wait "$pid"; done
       - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -163,13 +235,17 @@ jobs:
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
-      - id: compat
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
-        run: npm run check:compat
       - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pass-${{ steps.decide.outputs.key_compat }}
+          path: ${{ runner.temp }}/pass.txt
+          retention-days: 90
+          overwrite: true
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.decide.outputs.key_package }}
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
@@ -183,72 +259,6 @@ jobs:
           path: ${{ runner.temp }}/pass.txt
           retention-days: 90
           overwrite: true
-      - id: browser
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
-        run: npm run check:browser
-      - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_browser }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
-      # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
-      # a preview so that the channel's own paths run.
-      - id: package
-        name: Pack, install and dry-run the tarballs
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
-        env:
-          VERSION: 0.0.0-preview.0
-        run: |
-          mkdir out
-          node scripts/npm-package.mjs "$VERSION" out
-          node scripts/release-install-test.mjs out
-          # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
-          pids=()
-          for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
-            pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
-      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_package }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      # Last: tsc writes packages/framework/dist/, which no check before it should see.
-      # The type check is incremental: its build info and output come back from main's last run with
-      # the same lockfile, tsconfig and Node, and tsc checks again only what changed since. A push to
-      # main or a dispatch saves them (a push whose type check was reused saves nothing, so a fresh
-      # dispatch warms it); pull requests only read, so they take no cache space.
-      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-tsc
-          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
-          restore-keys: |
-            curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
-      - id: types
-        name: npm run build
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
-        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
-      - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_types }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-tsc
-          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
 
   # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
   # the website suite is affected and unproven.

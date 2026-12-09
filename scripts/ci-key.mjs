@@ -6,9 +6,11 @@
 // this script and affected.mjs themselves, the runner label, the Node version and the image of the
 // runner deciding.
 //
-// What a pull request asks for: the suites its changes can affect, except that a change inside the
-// framework (not its public surface) does not ask for the suites built on it (examples, compat, smoke,
-// browser, package). Main runs all Linux suites on Node 22.12; Node 24 Linux and macOS run in
+// What a pull request asks for: the suites its changes can affect, except that a framework source
+// change never asks for the ones that build or pack whole projects (examples, compat, smoke,
+// package), and one inside the framework (not its public surface) does not ask for the browser build
+// either. Main runs all Linux suites on Node 22.12, and publish.yml's verify job needs a green result
+// for each of them before anything is tagged; Node 24 Linux and macOS run in
 // compat-nightly.yml on a nightly schedule and on workflow_dispatch.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
@@ -112,21 +114,31 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/vite\//,
 ];
 
+/** The suites that build or pack whole projects, about 100 s together. A pull request does not ask for
+ * them because of framework source: every push to main runs them, and publish.yml runs any of them
+ * that has no proof for the commit before it tags. */
+export const MAIN_ONLY = ["examples", "compat", "smoke", "package"];
+
+/** The framework files whose changes wait for main for those suites. What builds the tarball
+ * (scripts/, tsconfig, the manifest, licenses) still asks for them on the pull request. */
+const FRAMEWORK_SOURCE = /^packages\/framework\/(src|bin)\//;
+
 /** The suites affected.mjs gives any framework file with no rule of its own. */
 const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join(" ");
 
 /** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
- * framework rule covers and that is not its public surface asks only for the framework's own suites.
- * A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
+ * framework rule covers asks for no MAIN_ONLY suite when it is source, and for the framework's own
+ * suites only when it is not public surface. A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
   for (const file of files) {
-    const internal =
-      file.startsWith("packages/framework/") &&
-      affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT &&
-      !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
+    const generic = file.startsWith("packages/framework/") && affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT;
+    const internal = generic && !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
+    const source = generic && FRAMEWORK_SOURCE.test(file);
     for (const suite of affectedSuites([file])) {
-      if (!(internal && DEPENDENTS.includes(suite))) suites.add(suite);
+      if (internal && DEPENDENTS.includes(suite)) continue;
+      if (source && MAIN_ONLY.includes(suite)) continue;
+      suites.add(suite);
     }
   }
   return SUITES.filter((suite) => suites.has(suite));
