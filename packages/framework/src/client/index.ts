@@ -67,6 +67,9 @@ export class AgentUnavailableError extends Error {
   }
 }
 
+/** The app's side of a call, as {@link connectAgent} returns it. Each request waits for the agent
+ * to join and answer, and rejects with {@link AgentUnavailableError} or
+ * {@link AgentRefusedError}. */
 export interface AgentClient {
   /** Send an app message; resolves once the agent's handlers took it. */
   send(key: string, payload?: unknown): Promise<void>;
@@ -80,6 +83,7 @@ export interface AgentClient {
   close(): void;
 }
 
+/** What {@link connectAgent} takes besides the room. */
 export interface ConnectAgentOptions {
   /** The agent participant's identity. Default: the first remote participant of kind AGENT. */
   agentIdentity?: string;
