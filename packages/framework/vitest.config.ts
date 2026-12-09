@@ -12,12 +12,12 @@ import { needsIsolation } from "../../scripts/ci-graph.mjs";
 const HEAVY_FILES = [
   "src/bundler/layered-build.test.ts",
   "src/cli/dev.test.ts",
-  "src/cli/typecheck.test.ts",
-  "src/cli/run.test.ts",
+  "src/server/voice/s2s/s2s-call.test.tsx",
   "src/cli/test-host.test.ts",
   "src/cli/build-your-own.test.ts",
+  "src/cli/typecheck.test.ts",
+  "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
-  "src/server/voice/s2s/s2s-call.test.tsx",
   "src/cli/test.test.ts",
   "src/server/main.test.ts",
   "src/bundler/verify.test.ts",
@@ -95,7 +95,7 @@ export default defineConfig({
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    maxConcurrency: 12,
+    maxConcurrency: 8,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },
