@@ -18,7 +18,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,16 @@ import { parseArgs } from "node:util";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 // The order matters: create-curb.js pins curb.js, so curb.js reaches npm first.
 export const PACKAGES = ["packages/framework", "packages/create-curb.js"];
+export const SHIPPED = {
+  "packages/framework": ["LICENSE", "NOTICE", "README.md", "THIRD_PARTY_NOTICES.md", "bin", "dist", "docs", "package.json"],
+  "packages/create-curb.js": ["LICENSE", "NOTICE", "README.md", "bin", "package.json", "templates"],
+};
+export const PACKAGE_DIRECTORY = {
+  "curb.js": "packages/framework",
+  "create-curb.js": "packages/create-curb.js",
+  "create-curb": "packages/create-curb.js",
+  "create-kugelaudio": "packages/create-curb.js",
+};
 const NPM_NAMES = { curb: ["curb.js"], "create-curb.js": ["create-curb.js", "create-curb", "create-kugelaudio"] };
 const MANIFEST = "package.json";
 const NOTES = "RELEASE_NOTES.md";
@@ -159,6 +169,62 @@ export function stampTarball(tarball, outDir, { version, notes, name }) {
   const destination = join(resolve(outDir), `${manifest.name}-${version}.tgz`);
   copyFileSync(result, destination);
   return destination;
+}
+
+/** Verifies an already-packed release tarball's top-level contents, npm page metadata, and exported files. */
+export function verifyPackedTarball(tarball, directory, expectedName) {
+  const unpacked = mkdtempSync(join(tmpdir(), "curb-npm-verify-"));
+  try {
+    execFileSync("tar", ["-xzf", resolve(tarball), "-C", unpacked]);
+    const packed = join(unpacked, "package");
+    const entries = readdirSync(packed).sort();
+    const expectedEntries = SHIPPED[directory];
+    if (!expectedEntries) throw new Error(`unknown package directory: ${directory}`);
+    if (entries.join("\n") !== expectedEntries.join("\n")) {
+      throw new Error(`${expectedName} top-level files [${entries.join(", ")}] did not match expected [${expectedEntries.join(", ")}]`);
+    }
+    const manifest = JSON.parse(readFileSync(join(packed, MANIFEST), "utf8"));
+    if (manifest.name !== expectedName) {
+      throw new Error(`tarball manifest name is ${manifest.name}, expected ${expectedName}`);
+    }
+    const readme = readFileSync(join(packed, README), "utf8");
+    const problems = npmPageProblems(manifest, readme);
+    if (problems.length > 0) {
+      throw new Error(`${expectedName} npm page problems: ${problems.join(", ")}`);
+    }
+    if (new Set(manifest.keywords).size !== manifest.keywords.length) {
+      throw new Error(`${expectedName} has duplicate keywords`);
+    }
+    if (manifest.homepage !== "https://curbjs.com") {
+      throw new Error(`${expectedName} homepage is ${manifest.homepage}, expected https://curbjs.com`);
+    }
+    if (manifest.repository?.directory !== directory) {
+      throw new Error(`${expectedName} repository.directory is ${manifest.repository?.directory}, expected ${directory}`);
+    }
+    if (manifest.license !== "Apache-2.0") {
+      throw new Error(`${expectedName} license is ${manifest.license}, expected Apache-2.0`);
+    }
+    if ("private" in manifest) {
+      throw new Error(`${expectedName} must not set private`);
+    }
+    // The framework ships compiled: every export it publishes is a file in the tarball's dist/.
+    const targets = Object.values(manifest.exports ?? {}).flatMap((target) => (typeof target === "string" ? [target] : Object.values(target)));
+    for (const target of targets) {
+      if (!existsSync(join(packed, target))) {
+        throw new Error(`${target} is exported by ${expectedName} but not packed`);
+      }
+    }
+    if (directory === "packages/framework") {
+      if (!targets.filter((target) => target !== "./package.json").every((target) => target.startsWith("./dist/"))) {
+        throw new Error(`${expectedName} exports must point under ./dist/`);
+      }
+      if ("publishConfig" in manifest) {
+        throw new Error(`${expectedName} must not retain publishConfig after stamping`);
+      }
+    }
+  } finally {
+    rmSync(unpacked, { recursive: true, force: true });
+  }
 }
 
 function main() {

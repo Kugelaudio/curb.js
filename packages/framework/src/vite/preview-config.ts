@@ -30,6 +30,7 @@ export function createPreviewConfig(options: {
   attachTo: HttpServer;
 }): InlineConfig {
   const { projectRoot, attachTo } = options;
+  const skipWarmup = process.env.CURB_DEV_SKIP_WARMUP === "1";
   return {
     configFile: false,
     root: packageRoot,
@@ -43,25 +44,27 @@ export function createPreviewConfig(options: {
       // copy wins even if the install ever stops hoisting.
       dedupe: ["react", "react-dom"],
     },
-    optimizeDeps: {
-      // The framework is served as source. When the package is truly
-      // installed (not workspace-linked), its files live under node_modules,
-      // and Vite late-registers no dependency an import from them reaches, so
-      // a CJS package the scan does not find is served raw and breaks named
-      // imports. Force-prebundle the CJS/dual entries the scan misses. The
-      // agent runtime's own (react-reconciler, zustand, zod, the MCP SDK) are
-      // not among them: the page never loads the agent.
-      include: [
-        "react",
-        "react-dom/client",
-        "use-sync-external-store/shim",
-        "use-sync-external-store/shim/with-selector",
-        "use-sync-external-store/shim/with-selector.js",
-      ],
-      // The scan follows the preview's own `@/` imports into the framework source, so
-      // what its components import is found and pre-bundled when the server starts.
-      rolldownOptions: { plugins: [scanAliasPlugin(join(packageRoot, "src"))] },
-    },
+    optimizeDeps: skipWarmup
+      ? { noDiscovery: true, include: [] }
+      : {
+          // The framework is served as source. When the package is truly
+          // installed (not workspace-linked), its files live under node_modules,
+          // and Vite late-registers no dependency an import from them reaches, so
+          // a CJS package the scan does not find is served raw and breaks named
+          // imports. Force-prebundle the CJS/dual entries the scan misses. The
+          // agent runtime's own (react-reconciler, zustand, zod, the MCP SDK) are
+          // not among them: the page never loads the agent.
+          include: [
+            "react",
+            "react-dom/client",
+            "use-sync-external-store/shim",
+            "use-sync-external-store/shim/with-selector",
+            "use-sync-external-store/shim/with-selector.js",
+          ],
+          // The scan follows the preview's own `@/` imports into the framework source, so
+          // what its components import is found and pre-bundled when the server starts.
+          rolldownOptions: { plugins: [scanAliasPlugin(join(packageRoot, "src"))] },
+        },
     plugins: [
       // Exclude the prebundled deps cache from the Babel pass: it lives in
       // .curb/vite (not node_modules), so plugin-react's default vendor
@@ -75,7 +78,7 @@ export function createPreviewConfig(options: {
       // Transform the preview's module graph when the server starts, not when the
       // first page asks for it: in a hosted workspace every request crosses the
       // network, and a cold page otherwise waits on hundreds of transforms.
-      warmup: { clientFiles: ["./src/preview/main.tsx"] },
+      ...(skipWarmup ? {} : { warmup: { clientFiles: ["./src/preview/main.tsx"] } }),
       // Scope HMR to its own path so the agent server's single-port upgrade
       // dispatcher can hand HMR to Vite and keep chat/voice for itself.
       hmr: { server: attachTo, path: VITE_HMR_PATH },

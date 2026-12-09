@@ -10,12 +10,13 @@ import {
   fileHashes,
   npmManifest,
   npmNames,
-  npmPack,
   npmPageProblems,
   PACKAGES,
   readmeLinks,
+  SHIPPED,
   stampTarball,
   unexpectedDifferences,
+  verifyPackedTarball,
 } from "./npm-package.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -244,39 +245,20 @@ test("refuses a tarball that would lose its npm page, and leaves nothing behind"
   assert.deepEqual(readdirSync(out), []);
 });
 
-const SHIPPED = {
-  "packages/framework": ["LICENSE", "NOTICE", "README.md", "THIRD_PARTY_NOTICES.md", "bin", "dist", "docs", "package.json"],
-  "packages/create-curb.js": ["LICENSE", "NOTICE", "README.md", "bin", "package.json", "templates"],
-};
-
-const packedTarballs = new Map();
-const packOnce = (directory) => {
-  if (!packedTarballs.has(directory)) packedTarballs.set(directory, npmPack(join(ROOT, directory)));
-  return packedTarballs.get(directory);
-};
-
 for (const directory of PACKAGES) {
   const source = JSON.parse(readFileSync(join(ROOT, directory, "package.json"), "utf8"));
+  const readme = readFileSync(join(ROOT, directory, "README.md"), "utf8");
   for (const name of npmNames(source)) {
-    test(`${directory} packs as ${name} with its whole npm page, and nothing extra at its top level`, () => {
-      const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-      const tarball = stampTarball(packOnce(directory), work, { version: "1.15.0", name });
-      const unpacked = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-      execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
-      const packed = join(unpacked, "package");
-
-      assert.deepEqual(readdirSync(packed).sort(), SHIPPED[directory]);
-      const manifest = JSON.parse(readFileSync(join(packed, "package.json"), "utf8"));
+    test(`${directory} stamps as ${name} with its whole npm page and valid export targets`, () => {
+      const manifest = npmManifest(source, "1.15.0", name);
       assert.equal(manifest.name, name);
-      assert.deepEqual(npmPageProblems(manifest, readFileSync(join(packed, "README.md"), "utf8")), []);
+      assert.deepEqual(npmPageProblems(manifest, readme), []);
       assert.equal(new Set(manifest.keywords).size, manifest.keywords.length);
       assert.equal(manifest.homepage, "https://curbjs.com");
       assert.equal(manifest.repository.directory, directory);
       assert.equal(manifest.license, "Apache-2.0");
       assert.equal("private" in manifest, false);
-      // The framework ships compiled: every export it publishes is a file in the tarball's dist/.
       const targets = Object.values(manifest.exports ?? {}).flatMap((target) => (typeof target === "string" ? [target] : Object.values(target)));
-      for (const target of targets) assert.ok(existsSync(join(packed, target)), `${target} is exported but not packed`);
       if (directory === "packages/framework") {
         assert.ok(targets.filter((target) => target !== "./package.json").every((target) => target.startsWith("./dist/")));
         assert.equal("publishConfig" in manifest, false);
@@ -284,6 +266,63 @@ for (const directory of PACKAGES) {
     });
   }
 }
+
+test("verifyPackedTarball accepts a valid tarball and rejects extra files, missing exports, or leftover publishConfig", () => {
+  const makeTarball = (directory, name, files, manifestOverrides = {}) => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const pkg = join(work, "package");
+    mkdirSync(pkg, { recursive: true });
+    for (const [rel, body] of Object.entries(files)) {
+      const full = join(pkg, rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, body);
+    }
+    const manifest = {
+      name,
+      version: "1.15.0",
+      ...PAGE,
+      repository: { type: "git", url: REPOSITORY_URL, directory },
+      exports: directory === "packages/framework" ? { ".": "./dist/index.js", "./package.json": "./package.json" } : undefined,
+      ...manifestOverrides,
+    };
+    writeFileSync(join(pkg, "package.json"), JSON.stringify(manifest));
+    const tgz = join(work, `${name}-1.15.0.tgz`);
+    execFileSync("tar", ["-czf", tgz, "-C", work, "package"]);
+    return tgz;
+  };
+  const frameworkFiles = Object.fromEntries(
+    SHIPPED["packages/framework"]
+      .filter((entry) => entry !== "package.json")
+      .map((entry) =>
+        ["bin", "dist", "docs"].includes(entry)
+          ? [`${entry}/${entry === "dist" ? "index.js" : "keep.txt"}`, "ok\n"]
+          : [entry, entry === "README.md" ? "# Curb\n" : "ok\n"],
+      ),
+  );
+  verifyPackedTarball(makeTarball("packages/framework", "curb.js", frameworkFiles), "packages/framework", "curb.js");
+  assert.throws(
+    () => verifyPackedTarball(makeTarball("packages/framework", "curb.js", { ...frameworkFiles, "extra.txt": "nope\n" }), "packages/framework", "curb.js"),
+    /top-level files/,
+  );
+  assert.throws(
+    () =>
+      verifyPackedTarball(
+        makeTarball("packages/framework", "curb.js", frameworkFiles, { exports: { ".": "./dist/missing.js" } }),
+        "packages/framework",
+        "curb.js",
+      ),
+    /exported by curb\.js but not packed/,
+  );
+  assert.throws(
+    () =>
+      verifyPackedTarball(
+        makeTarball("packages/framework", "curb.js", frameworkFiles, { publishConfig: { access: "public" } }),
+        "packages/framework",
+        "curb.js",
+      ),
+    /must not retain publishConfig/,
+  );
+});
 
 test("stamps the version into the tarball and ships the release notes", () => {
   const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));

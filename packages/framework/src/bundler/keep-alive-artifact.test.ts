@@ -34,7 +34,7 @@ beforeAll(async () => {
   writeFileSync(
     sourcePath,
     [
-      'import { runAiSdkAgent as twoTurnsRun } from "../src/orchestration.js";',
+      'import { runAiSdkAgent as twoTurnsRun } from "../src/llm/ai-sdk.js";',
       'import { kugelaudio as twoTurnsKugelaudio } from "../src/providers.js";',
       // Verify the artifact's dispatcher snapshot captured Node's real default dispatcher before
       // anything else ran, and that model calls use keepAliveFetch's own 30 s pool rather than
