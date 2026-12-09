@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../../agent-session.js";
 import { createBackOffice, type VoiceBackChannel } from "./back-office.js";
 
@@ -100,16 +100,12 @@ describe("the back office takes the whole caller turn", () => {
 
   it("takes a longer line later on as a turn of its own", async () => {
     const { backOffice, ran, finish } = office();
-    const realNow = Date.now;
+    const base = Date.now();
     void backOffice.delegated("del_1", "Hello");
     await finish();
-    try {
-      Date.now = () => realNow() + 10_000;
-      backOffice.heard("user", "Hello again, it's me");
-      await backOffice.settled();
-    } finally {
-      Date.now = realNow;
-    }
+    vi.spyOn(Date, "now").mockReturnValue(base + 10_000);
+    backOffice.heard("user", "Hello again, it's me");
+    await backOffice.settled();
     expect(ran).toEqual(["Hello"]);
   });
 });

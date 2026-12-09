@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_USAGE, runScript } from "./run.js";
 import { createTestProject } from "./test-project.js";
 
@@ -163,18 +163,22 @@ it("books through a call", async () => {
     }
   }, 120_000);
 
-  it.concurrent("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
+  it("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
     const root = createTestProject({ "src/agent/agent.tsx": AGENT, "boom.ts": `throw new Error("the harness broke");\n` });
+    const errors: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => void errors.push(...args));
     try {
-      const thrown = await curb(root, ["run", "boom.ts"], {});
-      expect(thrown.status).toBe(1);
-      expect(thrown.stderr).toContain("Error: the harness broke");
+      // Test runScript error/missing-file handling and RUN_USAGE in-process (real bin/curb.js
+      // dispatch and exit-code forwarding are covered by the CLI spawns above).
+      const status = await runScript("boom.ts", [], root);
+      expect(status).toBe(1);
+      expect(errors.map(String).join("\n")).toContain("Error: the harness broke");
 
-      // Missing script and usage text are pure run.ts checks (bin/curb.js dispatch is covered above).
       await expect(runScript("nope.ts", [], root)).rejects.toThrow("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
       expect(RUN_USAGE).toContain("Usage: curb run <script> [args...]");
     } finally {
+      errorSpy.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 });

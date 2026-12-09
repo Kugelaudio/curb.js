@@ -33,6 +33,8 @@ const HEAVY_FILES = [
   "src/server/voice/kugel-tts.test.ts",
   "src/cli/review.test.ts",
   "src/testing/project-host-mcp.test.ts",
+  "src/cli/args.test.ts",
+  "src/bundler/merge-frames-plugin.test.ts",
 ];
 const HEAVY_RANK = new Map(HEAVY_FILES.map((file, index) => [file, index]));
 
