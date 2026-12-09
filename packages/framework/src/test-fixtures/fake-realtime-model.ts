@@ -85,12 +85,12 @@ async function respond(send, ev, step, state, id) {
     send({ type: "conversation.item.added", item });
     send({ type: "response.content_part.added", response_id: rid, item_id: itemId, output_index: 0, content_index: 0, part: { type: "audio", transcript: "" } });
     const words = step.text.split(" ");
-    const msPerWord = step.msPerWord ?? 20;
+    const msPerWord = step.msPerWord ?? 5;
     for (const w of words) {
       if (cancelled()) break;
       send({ type: "response.output_audio_transcript.delta", response_id: rid, item_id: itemId, output_index: 0, content_index: 0, delta: w + " " });
       // 24 kHz PCM16 mono: msPerWord of low tone
-      const samples = new Int16Array(24 * (step.audioMsPerWord ?? 200));
+      const samples = new Int16Array(24 * (step.audioMsPerWord ?? 20));
       for (let i = 0; i < samples.length; i++) samples[i] = Math.round(800 * Math.sin(i / 20));
       send({ type: "response.output_audio.delta", response_id: rid, item_id: itemId, output_index: 0, content_index: 0, delta: Buffer.from(samples.buffer).toString("base64") });
       await new Promise((r) => setTimeout(r, msPerWord));

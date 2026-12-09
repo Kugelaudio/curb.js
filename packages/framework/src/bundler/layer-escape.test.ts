@@ -116,6 +116,56 @@ describe("findLayerEscape", () => {
     expect(escapeOf(inputs)).toBeUndefined();
   });
 
+  it("escapes on a new bare edge to an already-recorded package", () => {
+    const inputs = recordedInputs();
+    inputs["app/src/agent/extra.ts"] = input([
+      { path: "app/node_modules/foo/index.js", kind: "import-statement", original: "foo" },
+    ]);
+    expect(escapeOf(inputs)).toMatchObject({
+      code: "layer_escape",
+      reason: "unrecorded_edge",
+      path: "foo",
+    });
+  });
+
+  it("escapes when a recorded import resolves to a nested version instead", () => {
+    const inputs = recordedInputs();
+    inputs["app/src/agent/agent.tsx"] = input([
+      { path: "app/node_modules/bar/node_modules/foo/index.js", kind: "import-statement", original: "foo" },
+      { path: "app/src/agent/local.ts", kind: "import-statement", original: "./local.ts" },
+      { path: "fs", kind: "require-call", external: true },
+    ]);
+    expect(escapeOf(inputs)).toMatchObject({
+      code: "layer_escape",
+      reason: "unrecorded_edge",
+      path: "foo",
+    });
+  });
+
+  it("escapes on a node_modules directory in project source", () => {
+    const inputs = recordedInputs();
+    inputs["app/src/agent/node_modules/foo/index.js"] = input();
+    expect(escapeOf(inputs)).toMatchObject({
+      code: "layer_escape",
+      reason: "node_modules_in_source",
+      path: "src/agent/node_modules/foo/index.js",
+    });
+  });
+
+  it("escapes on an external the layer never recorded", () => {
+    const inputs = recordedInputs();
+    inputs["app/src/agent/agent.tsx"].imports.push({
+      path: "vitest",
+      kind: "import-statement",
+      external: true,
+    });
+    expect(escapeOf(inputs)).toMatchObject({
+      code: "layer_escape",
+      reason: "unrecorded_external",
+      path: "vitest",
+    });
+  });
+
 });
 
 describe("unresolvedImportEscape", () => {

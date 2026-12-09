@@ -1,12 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  ArtifactVerificationError,
   WORKER_START_MARKER,
-  verificationIsolationRoot,
   readManifestEntrypoint,
   verifyArtifactStarts,
 } from "./verify.js";
@@ -19,21 +16,20 @@ import {
  * a file other than the runnable one.
  */
 
-let root: string;
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "curb-verify-test-"));
-});
-
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
-});
+async function withTempRoot<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), "curb-verify-test-"));
+  try {
+    return await fn(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 
 /** An artifact root: a manifest naming `entrypoint`, and files at their declared paths. */
 function writeArtifact(
+  parent: string,
   manifest: Record<string, unknown>,
   files: Record<string, string> = {},
-  parent = root,
 ): string {
   const outDir = join(parent, "artifact");
   mkdirSync(outDir, { recursive: true });
@@ -61,7 +57,7 @@ const STARTS_A_WORKER = [
 /** The library-entry shape: exits cleanly, starts nothing. */
 const EXITS_WITHOUT_STARTING = `console.log("bundled 41 modules");\nprocess.exit(0);\n`;
 
-const verify = (outDir: string, timeoutMs = 20_000) =>
+const verify = (root: string, outDir: string, timeoutMs = 20_000) =>
   verifyArtifactStarts({ outDir, timeoutMs, isolationRoot: root });
 
 /**
@@ -71,98 +67,107 @@ const verify = (outDir: string, timeoutMs = 20_000) =>
 const workerReporting = (files: string[], errors: string[] = []): string =>
   [
     `if (process.argv.includes("curb-render-check")) {`,
-    `  console.log("curb-render-check " + JSON.stringify({`,
+    `  process.stdout.write("curb-render-check " + JSON.stringify({`,
     `    skills: ["/"],`,
     `    contextFiles: ${JSON.stringify(files)},`,
     `    contextDocs: ${JSON.stringify(files.map((src) => ({ skill: "/", src, chars: 12 })))},`,
     `    errors: ${JSON.stringify(errors)},`,
-    `  }));`,
-    `  process.exit(${errors.length > 0 ? 1 : 0});`,
+    `  }) + "\\n", () => process.exit(${errors.length > 0 ? 1 : 0}));`,
+    `} else {`,
+    `  ${STARTS_A_WORKER.replaceAll("\n", "\n  ")}`,
     `}`,
-    STARTS_A_WORKER,
   ].join("\n");
 
-const verifyRendering = (outDir: string, expectedContextFiles: string[], timeoutMs = 20_000) =>
+const verifyRendering = (root: string, outDir: string, expectedContextFiles: string[], timeoutMs = 20_000) =>
   verifyArtifactStarts({ outDir, timeoutMs, isolationRoot: root, expectedContextFiles });
 
 describe("verifyArtifactStarts", () => {
-  it("passes when the declared entrypoint starts a worker", async () => {
-    const outDir = writeArtifact(
-      { entrypoint: "packages/framework/entry/worker.mjs" },
-      { "packages/framework/entry/worker.mjs": STARTS_A_WORKER },
-    );
+  it.concurrent("passes when the declared entrypoint starts a worker", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(
+        root,
+        { entrypoint: "packages/framework/entry/worker.mjs" },
+        { "packages/framework/entry/worker.mjs": STARTS_A_WORKER },
+      );
 
-    const result = await verify(outDir);
+      const result = await verify(root, outDir);
 
-    expect(result.entrypoint).toBe("packages/framework/entry/worker.mjs");
-    expect(result.output).toContain(WORKER_START_MARKER);
-  });
+      expect(result.entrypoint).toBe("packages/framework/entry/worker.mjs");
+      expect(result.output).toContain(WORKER_START_MARKER);
+    }));
 
-  it("fails when the entrypoint exits without starting a worker", async () => {
-    const outDir = writeArtifact(
-      { entrypoint: "entry/hosted.mjs" },
-      { "entry/hosted.mjs": EXITS_WITHOUT_STARTING },
-    );
+  it.concurrent("fails when the entrypoint exits without starting a worker", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(
+        root,
+        { entrypoint: "entry/hosted.mjs" },
+        { "entry/hosted.mjs": EXITS_WITHOUT_STARTING },
+      );
 
-    await expect(verify(outDir)).rejects.toThrowError(
-      /exited with code 0 without starting a worker/,
-    );
-  });
+      await expect(verify(root, outDir)).rejects.toThrowError(
+        /exited with code 0 without starting a worker/,
+      );
+    }));
 
-  it("fails when the entrypoint runs forever without starting a worker", async () => {
-    const outDir = writeArtifact(
-      { entrypoint: "entry/hosted.mjs" },
-      { "entry/hosted.mjs": `console.log("thinking about it");\nsetInterval(() => {}, 100);\n` },
-    );
+  it.concurrent("fails when the entrypoint runs forever without starting a worker", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(
+        root,
+        { entrypoint: "entry/hosted.mjs" },
+        { "entry/hosted.mjs": `console.log("thinking about it");\nsetInterval(() => {}, 100);\n` },
+      );
 
-    await expect(verify(outDir, 2_000)).rejects.toThrowError(/did not start a worker within 2s/);
-  });
+      await expect(verify(root, outDir, 600)).rejects.toThrowError(/did not start a worker within 1s/);
+    }));
 
   // The manifest naming the wrong file IS one of the bugs, so the check must follow the
   // manifest even when a runnable entry sits right next to the one it names.
-  it("runs the entrypoint the manifest declares, not the runnable neighbour", async () => {
-    const outDir = writeArtifact(
-      { entrypoint: "entry/hosted.mjs" },
-      {
-        "entry/hosted.mjs": EXITS_WITHOUT_STARTING,
-        "entry/worker.mjs": STARTS_A_WORKER,
-      },
-    );
+  it.concurrent("runs the entrypoint the manifest declares, not the runnable neighbour", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(
+        root,
+        { entrypoint: "entry/hosted.mjs" },
+        {
+          "entry/hosted.mjs": EXITS_WITHOUT_STARTING,
+          "entry/worker.mjs": STARTS_A_WORKER,
+        },
+      );
 
-    await expect(verify(outDir)).rejects.toThrowError(/"entry\/hosted\.mjs"/);
-  });
+      await expect(verify(root, outDir)).rejects.toThrowError(/"entry\/hosted\.mjs"/);
+    }));
 
-  it("fails when the declared entrypoint is missing from the artifact", async () => {
-    const outDir = writeArtifact({ entrypoint: "entry/worker.mjs" });
+  it.concurrent("fails when the declared entrypoint is missing from the artifact", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(root, { entrypoint: "entry/worker.mjs" });
 
-    await expect(verify(outDir)).rejects.toThrowError(/does not exist in the artifact/);
-  });
+      await expect(verify(root, outDir)).rejects.toThrowError(/does not exist in the artifact/);
+    }));
 
-  it("runs the artifact outside the directory it was built in", async () => {
-    // Whatever the entrypoint sees as its own location must not be the build output:
-    // in place, Node resolves against the real install above it and a missing package
-    // still loads.
-    const buildRoot = join(root, "build");
-    mkdirSync(join(buildRoot, "node_modules"), { recursive: true });
-    const outDir = writeArtifact(
-      { entrypoint: "entry/worker.mjs" },
-      {
-        "entry/worker.mjs": [
-          `console.log("ran from " + import.meta.dirname);`,
-          `console.log(JSON.stringify({ level: 30, msg: "starting worker" }));`,
-          `setInterval(() => {}, 1000);`,
-        ].join("\n"),
-      },
-      buildRoot,
-    );
+  it.concurrent("runs the artifact outside the directory it was built in", () =>
+    withTempRoot(async (root) => {
+      // Whatever the entrypoint sees as its own location must not be the build output:
+      // in place, Node resolves against the real install above it and a missing package
+      // still loads.
+      const buildRoot = join(root, "build");
+      mkdirSync(join(buildRoot, "node_modules"), { recursive: true });
+      const outDir = writeArtifact(
+        buildRoot,
+        { entrypoint: "entry/worker.mjs" },
+        {
+          "entry/worker.mjs": [
+            `console.log("ran from " + import.meta.dirname);`,
+            `console.log(JSON.stringify({ level: 30, msg: "starting worker" }));`,
+            `setInterval(() => {}, 1000);`,
+          ].join("\n"),
+        },
+      );
 
-    const result = await verify(outDir);
+      const result = await verify(root, outDir);
 
-    expect(result.output).toContain("ran from ");
-    expect(result.output).not.toContain(`ran from ${join(outDir, "entry")}`);
-    expect(result.isolatedDir).not.toBe(outDir);
-  });
-
+      expect(result.output).toContain("ran from ");
+      expect(result.output).not.toContain(`ran from ${join(outDir, "entry")}`);
+      expect(result.isolatedDir).not.toBe(outDir);
+    }));
 });
 
 /**
@@ -171,72 +176,79 @@ describe("verifyArtifactStarts", () => {
  * because the project's context/ markdown was never packaged.
  */
 describe("verifyArtifactStarts render check", () => {
-  const artifact = (worker: string): string =>
-    writeArtifact({ entrypoint: "entry/worker.mjs" }, { "entry/worker.mjs": worker });
+  const artifact = (root: string, worker: string): string =>
+    writeArtifact(root, { entrypoint: "entry/worker.mjs" }, { "entry/worker.mjs": worker });
 
-  it("reports what the artifact rendered", async () => {
-    const outDir = artifact(workerReporting(["policy/coverage-basics.md"]));
+  it.concurrent("reports what the artifact rendered", () =>
+    withTempRoot(async (root) => {
+      const outDir = artifact(root, workerReporting(["policy/coverage-basics.md"]));
 
-    const result = await verifyRendering(outDir, ["policy/coverage-basics.md"]);
+      const result = await verifyRendering(root, outDir, ["policy/coverage-basics.md"]);
 
-    expect(result.render?.contextFiles).toEqual(["policy/coverage-basics.md"]);
-    expect(result.render?.contextDocs).toHaveLength(1);
-  });
+      expect(result.render?.contextFiles).toEqual(["policy/coverage-basics.md"]);
+      expect(result.render?.contextDocs).toHaveLength(1);
+    }));
 
-  it("fails when the artifact carries none of the project's context markdown", async () => {
-    // The shape of the bug verbatim: the worker starts, and every <Text src=…> in it
-    // would raise inside a live call.
-    const outDir = artifact(workerReporting([]));
+  it.concurrent("fails when the artifact carries none of the project's context markdown", () =>
+    withTempRoot(async (root) => {
+      // The shape of the bug verbatim: the worker starts, and every <Text src=…> in it
+      // would raise inside a live call.
+      const outDir = artifact(root, workerReporting([]));
 
-    await expect(verifyRendering(outDir, ["policy/coverage-basics.md"])).rejects.toThrowError(
-      /missing context markdown[\s\S]*context\/policy\/coverage-basics\.md/,
-    );
-  });
+      await expect(verifyRendering(root, outDir, ["policy/coverage-basics.md"])).rejects.toThrowError(
+        /missing context markdown[\s\S]*context\/policy\/coverage-basics\.md/,
+      );
+    }));
 
-  it("fails when only some of the context markdown made it", async () => {
-    const outDir = artifact(workerReporting(["policy/coverage-basics.md"]));
+  it.concurrent("fails when only some of the context markdown made it", () =>
+    withTempRoot(async (root) => {
+      const outDir = artifact(root, workerReporting(["policy/coverage-basics.md"]));
 
-    await expect(
-      verifyRendering(outDir, ["policy/coverage-basics.md", "member/unlocked-context.md"]),
-    ).rejects.toThrowError(/member\/unlocked-context\.md/);
-  });
+      await expect(
+        verifyRendering(root, outDir, ["policy/coverage-basics.md", "member/unlocked-context.md"]),
+      ).rejects.toThrowError(/member\/unlocked-context\.md/);
+    }));
 
-  it("fails on an error-severity authoring diagnostic", async () => {
-    const outDir = artifact(workerReporting([], ["[AGENT_AUTHORING_RENDER_FAILED] ERROR: …"]));
+  it.concurrent("fails on an error-severity authoring diagnostic", () =>
+    withTempRoot(async (root) => {
+      const outDir = artifact(root, workerReporting([], ["[AGENT_AUTHORING_RENDER_FAILED] ERROR: …"]));
 
-    await expect(verifyRendering(outDir, [])).rejects.toThrowError(
-      /AGENT_AUTHORING_RENDER_FAILED/,
-    );
-  });
+      await expect(verifyRendering(root, outDir, [])).rejects.toThrowError(
+        /AGENT_AUTHORING_RENDER_FAILED/,
+      );
+    }));
 
-  it("fails when the artifact starts but never reports a render", async () => {
-    const outDir = artifact(STARTS_A_WORKER);
+  it.concurrent("fails when the artifact starts but never reports a render", () =>
+    withTempRoot(async (root) => {
+      const outDir = artifact(root, STARTS_A_WORKER);
 
-    await expect(verifyRendering(outDir, [], 3_000)).rejects.toThrowError(
-      /did not finish rendering/,
-    );
-  });
-
+      await expect(verifyRendering(root, outDir, [], 600)).rejects.toThrowError(
+        /did not finish rendering/,
+      );
+    }));
 });
 
 describe("readManifestEntrypoint", () => {
-  it("rejects an artifact with no manifest", async () => {
-    mkdirSync(join(root, "empty"), { recursive: true });
+  it.concurrent("rejects an artifact with no manifest", () =>
+    withTempRoot(async (root) => {
+      mkdirSync(join(root, "empty"), { recursive: true });
 
-    await expect(readManifestEntrypoint(join(root, "empty"))).rejects.toThrowError(
-      /has no curb\.bundle\.json/,
-    );
-  });
+      await expect(readManifestEntrypoint(join(root, "empty"))).rejects.toThrowError(
+        /has no curb\.bundle\.json/,
+      );
+    }));
 
-  it("rejects a manifest with no entrypoint", async () => {
-    const outDir = writeArtifact({ schemaVersion: 1 });
+  it.concurrent("rejects a manifest with no entrypoint", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(root, { schemaVersion: 1 });
 
-    await expect(readManifestEntrypoint(outDir)).rejects.toThrowError(/declares no "entrypoint"/);
-  });
+      await expect(readManifestEntrypoint(outDir)).rejects.toThrowError(/declares no "entrypoint"/);
+    }));
 
-  it("rejects an entrypoint that points outside the artifact", async () => {
-    const outDir = writeArtifact({ entrypoint: "../elsewhere/worker.mjs" });
+  it.concurrent("rejects an entrypoint that points outside the artifact", () =>
+    withTempRoot(async (root) => {
+      const outDir = writeArtifact(root, { entrypoint: "../elsewhere/worker.mjs" });
 
-    await expect(readManifestEntrypoint(outDir)).rejects.toThrowError(/points outside the artifact/);
-  });
+      await expect(readManifestEntrypoint(outDir)).rejects.toThrowError(/points outside the artifact/);
+    }));
 });

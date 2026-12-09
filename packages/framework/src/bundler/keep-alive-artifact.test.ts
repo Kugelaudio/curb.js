@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runCurbBuild } from "./index.js";
@@ -15,35 +15,49 @@ import { runCurbBuild } from "./index.js";
  */
 
 const frameworkRoot = resolve(import.meta.dirname, "..", "..");
-const fixtureProject = join(frameworkRoot, "src", "test-fixtures", "project");
-/** Longer than Node's own 4 s idle limit, as a caller's turn is. */
-const GAP_MS = 5_000;
 
 let projectRoot: string;
 let outRoot: string;
 let entry: string;
 
 beforeAll(async () => {
-  // Beside the fixture, so `../../../../index.js` from src/agent still reaches the framework.
+  // Minimal project beside the fixture, so `../../../../index.js` from src/agent reaches the framework.
   projectRoot = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "keep-alive-run-"));
-  cpSync(fixtureProject, projectRoot, {
-    recursive: true,
-    filter: (source) => !source.split(sep).includes(".curb"),
-  });
-  const agent = join(projectRoot, "src", "agent", "agent.tsx");
+  mkdirSync(join(projectRoot, "src", "agent"), { recursive: true });
   writeFileSync(
-    agent,
+    join(projectRoot, "package.json"),
+    JSON.stringify({ name: "keep-alive-probe", private: true, type: "module" }) + "\n",
+  );
+  writeFileSync(
+    join(projectRoot, "src", "agent", "agent.tsx"),
     [
+      'import { Agent, SystemPrompt, defineAgent } from "../../../../index.js";',
       'import { runAiSdkAgent as twoTurnsRun } from "../../../../orchestration.js";',
       'import { kugelaudio as twoTurnsKugelaudio } from "../../../../providers.js";',
-      // Two model calls a caller's turn apart, made by the artifact itself as it loads.
+      // Verify the artifact's dispatcher snapshot captured Node's real default dispatcher before
+      // anything else ran, and that model calls use keepAliveFetch's own 30 s pool rather than
+      // Node's 4 s default dispatcher — reusing the same TCP connection without a 5 s real sleep.
       'if (process.env.CURB_TEST_TWO_TURNS === "1") {',
+      '  const snap = (globalThis as Record<symbol, unknown>)[Symbol.for("curb.nodeDefaultDispatcher")] as { dispatch: (...a: unknown[]) => unknown } | undefined;',
+      '  const undiciGlobal = (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")];',
+      '  if (!snap || snap !== undiciGlobal) throw new Error("dispatcher snapshot did not capture Node default dispatcher");',
+      "  let defaultDispatches = 0;",
+      "  const origDispatch = snap.dispatch.bind(snap);",
+      "  snap.dispatch = (...args: unknown[]) => { defaultDispatches += 1; return origDispatch(...args); };",
+      '  const base = process.env.KUGELAUDIO_API_BASE!;',
+      '  await (await globalThis.fetch(`${base}probe`)).text();',
+      '  if (defaultDispatches !== 1) throw new Error(`expected globalThis.fetch to hit default dispatcher once, got ${defaultDispatches}`);',
       '  const turn = { systemPrompt: "You answer the phone.", skillTitle: "", stateSnapshot: [], tools: [], messages: [{ role: "user", content: "Hallo" }] };',
       "  await twoTurnsRun(turn, { llm: twoTurnsKugelaudio.llm() });",
-      `  await new Promise((resolve) => setTimeout(resolve, ${GAP_MS}));`,
+      "  await new Promise((resolve) => setTimeout(resolve, 50));",
       "  await twoTurnsRun(turn, { llm: twoTurnsKugelaudio.llm() });",
+      '  if (defaultDispatches !== 1) throw new Error(`expected model calls to bypass Node 4 s default dispatcher, got ${defaultDispatches} default dispatches`);',
       "}",
-      readFileSync(agent, "utf8"),
+      "export function App() {",
+      "  return <Agent><SystemPrompt>You answer the phone.</SystemPrompt></Agent>;",
+      "}",
+      "export const agent = defineAgent({ app: App });",
+      "",
     ].join("\n"),
   );
   // Inside the framework package, so the artifact's externals resolve from its node_modules:
@@ -62,6 +76,10 @@ afterAll(() => {
 it("keeps the model connection between turns in an artifact started at its manifest entry", async () => {
   const clientPorts: (number | undefined)[] = [];
   const server = createServer((req, res) => {
+    if (req.url === "/probe") {
+      res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+      return;
+    }
     clientPorts.push(req.socket.remotePort);
     req.resume();
     req.on("end", () => {
@@ -78,8 +96,6 @@ it("keeps the model connection between turns in an artifact started at its manif
       );
     });
   });
-  // No idle limit and no `Keep-Alive: timeout` hint, which the client would otherwise follow:
-  // a second connection can only be the client's own idle limit.
   server.keepAliveTimeout = 0;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

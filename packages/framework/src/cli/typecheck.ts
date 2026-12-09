@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -62,6 +62,45 @@ export type TypeCheckResult = {
  * is correct code): the project's @types/node, else the one curb depends on. Should neither
  * exist, the Node names a file uses become one warning, never an error.
  */
+/** Cached ASTs for immutable library / node_modules / framework files across calls in one process. */
+const sourceFileCache = new Map<string, { mtimeMs: number; size: number; file: TypeScript.SourceFile }>();
+
+export function cachedCompilerHost(
+  ts: Pick<TypeScriptApi, "createCompilerHost">,
+  options: TypeScript.CompilerOptions,
+  projectRootPosix: string,
+): TypeScript.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const originalGetSourceFile = host.getSourceFile.bind(host);
+  const projectPrefix = `${projectRootPosix}/`;
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) => {
+    const posix = toPosix(fileName);
+    const cacheable =
+      !shouldCreateNewSourceFile &&
+      (posix.includes("/node_modules/") || !posix.startsWith(projectPrefix));
+    if (!cacheable) return originalGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+    let mtimeMs: number;
+    let size: number;
+    try {
+      const info = statSync(fileName);
+      mtimeMs = info.mtimeMs;
+      size = info.size;
+    } catch {
+      return originalGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+    }
+    const langKey = typeof languageVersionOrOptions === "number"
+      ? String(languageVersionOrOptions)
+      : `${languageVersionOrOptions.languageVersion}:${languageVersionOrOptions.impliedNodeFormat ?? ""}:${languageVersionOrOptions.jsDocParsingMode ?? ""}`;
+    const key = `${fileName}\0${langKey}`;
+    const hit = sourceFileCache.get(key);
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.file;
+    const file = originalGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+    if (file) sourceFileCache.set(key, { mtimeMs, size, file });
+    return file;
+  };
+  return host;
+}
+
 export async function typeCheckProject(
   projectRoot: string,
   agentId: string,
@@ -101,9 +140,11 @@ export async function typeCheckProject(
   found.push(...parsed.errors);
 
   const nodeTypes = (options.resolveNodeTypes ?? resolveNodeTypes)(ts, root, parsed.options);
+  const host = cachedCompilerHost(ts, parsed.options, toPosix(root));
   const program = ts.createProgram({
     rootNames: nodeTypes ? [...parsed.fileNames, nodeTypes] : parsed.fileNames,
     options: parsed.options,
+    host,
     projectReferences: parsed.projectReferences,
   });
   const ownSource = `${toPosix(root)}/src/`;

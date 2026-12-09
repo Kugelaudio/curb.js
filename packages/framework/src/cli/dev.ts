@@ -78,32 +78,49 @@ export async function runDev(options: { projectRoot: string; baseEnv: NodeJS.Pro
     }
     forwarder.upgrade(request, socket, head);
   });
-  preview = await previewHandler(projectRoot, httpServer);
-
   const port = await listenWithPortWalk(httpServer, plan);
   const url = `http://${plan.host}:${port}`;
+
+  // Start the preview server concurrently with the first agent child so Vite's boot overlaps
+  // with tsx + agent loading; the Ready banner waits until both are up.
+  const previewReady = previewHandler(projectRoot, httpServer).then((handler) => {
+    preview = handler;
+  });
+  previewReady.catch(() => {});
 
   const supervisor = new AgentServerSupervisor({
     spawn: ({ quiet }) =>
       spawnAgentServer({ projectRoot, publicUrl: url, quiet }, { ...baseEnv, AGENT_PROJECT_DIR: projectRoot }),
     target: (target, files) => forwarder.setTarget(target, files),
     firstStart: (outcome) => {
-      if ("report" in outcome) {
-        printBootBanner({ url, preview: true, banner: outcome.report.banner });
-      } else {
-        for (const diagnostic of outcome.failure.diagnostics) console.error(formatAuthoringDiagnostic(diagnostic));
-        printBootBanner({ url, preview: true, banner: { failed: `${outcome.failure.message} The preview shows where; save a fix to reload.` } });
-      }
-      // Land the human in the preview.
-      if (options.open) openBrowser(url);
-      notifyIfUpdateAvailable(projectRoot);
+      void previewReady.then(
+        () => {
+          if ("report" in outcome) {
+            printBootBanner({ url, preview: true, banner: outcome.report.banner });
+          } else {
+            for (const diagnostic of outcome.failure.diagnostics) console.error(formatAuthoringDiagnostic(diagnostic));
+            printBootBanner({ url, preview: true, banner: { failed: `${outcome.failure.message} The preview shows where; save a fix to reload.` } });
+          }
+          // Land the human in the preview.
+          if (options.open) openBrowser(url);
+          notifyIfUpdateAvailable(projectRoot);
+        },
+        (error) => {
+          logError("dev", `preview failed to start: ${error instanceof Error ? error.message : String(error)}`);
+          process.exit(1);
+        },
+      );
     },
     log: (level, message) => (level === "error" ? logError("dev", message) : logInfo("dev", message)),
   });
+  const rawDebounce = process.env.CURB_DEV_WATCH_DEBOUNCE_MS;
+  const parsedDebounce = rawDebounce !== undefined && /^\d+$/.test(rawDebounce) ? Number(rawDebounce) : undefined;
   const watcher = watchProject(projectRoot, (paths) => supervisor.filesChanged(paths), {
+    ...(parsedDebounce !== undefined ? { debounceMs: parsedDebounce } : {}),
     onError: (message) => logError("dev", message),
   });
   supervisor.start();
+  await previewReady;
 
   process.once("exit", () => {
     watcher.close();

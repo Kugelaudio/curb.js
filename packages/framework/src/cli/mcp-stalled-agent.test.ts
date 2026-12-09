@@ -14,10 +14,10 @@ describe("curb mcp snapshot in a process of its own", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   it("reports the deadline and exits 1 when an agent module stalls without keeping the process alive", () => {
-    // The command exactly as `curb mcp snapshot` runs it, with a 1 s deadline instead of 30 s.
+    // The command exactly as `curb mcp snapshot` runs it, with a 250 ms deadline instead of 30 s.
     const mcp = fileURLToPath(new URL("./mcp.ts", import.meta.url));
     const script = `const { mcpCommand } = await import(${JSON.stringify(mcp)});
-const code = await mcpCommand(["snapshot"], ${JSON.stringify(root)}, { timeoutMs: 1000 });
+const code = await mcpCommand(["snapshot"], ${JSON.stringify(root)}, { timeoutMs: 250 });
 process.stdout.write("exit " + code + "\\n");
 process.exitCode = code;`;
     const env: NodeJS.ProcessEnv = { ...process.env, AGENT_PROJECT_DIR: root };
@@ -25,7 +25,7 @@ process.exitCode = code;`;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: root, env, encoding: "utf8", timeout: 60_000 });
     const output = `${result.stdout}\n${result.stderr}`;
 
-    expect(result.stderr, output).toContain("Loading the agent and rendering its skills did not finish within 1 s");
+    expect(result.stderr, output).toContain("Loading the agent and rendering its skills did not finish within 0.25 s");
     expect(result.stdout, output).toContain("exit 1");
     expect(result.status, output).toBe(1);
   });

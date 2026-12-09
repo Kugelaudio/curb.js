@@ -238,9 +238,10 @@ export async function bundleAgentDeclarations(options: {
   projectRoot: string;
   dependencyLayer: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<BundleAgentDeclarations> {
   const timeoutMs = options.timeoutMs ?? DECLARATIONS_TIMEOUT_MS;
-  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs);
+  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs, options.signal);
   if (report.ok) return { goals: report.goals, experiments: report.experiments, hooks: report.hooks };
 
   if (options.dependencyLayer) {
@@ -277,7 +278,9 @@ export async function bundleAgentDeclarations(options: {
 function runDeclarationsChild(
   projectRoot: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ report: DeclarationsReport; output: string }> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
   const env: NodeJS.ProcessEnv = { ...process.env, AGENT_PROJECT_DIR: projectRoot };
   // The shim writes the spanning tsconfig for its working directory, the project, itself.
   delete env.TSX_TSCONFIG_PATH;
@@ -297,14 +300,21 @@ function runDeclarationsChild(
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
 
+    const onAbort = (): void => {
+      settle({ error: new Error("curb build: aborted reading agent declarations") });
+    };
+
     const settle = (outcome: { report: DeclarationsReport } | { error: Error }): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       stopChild(child.pid);
       if ("error" in outcome) rejectPromise(outcome.error);
       else resolvePromise({ report: outcome.report, output });
     };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(() => {
       settle({

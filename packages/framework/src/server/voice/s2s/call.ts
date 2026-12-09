@@ -60,6 +60,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     voice: () => modelVoice?.channel() ?? null,
     reporter: options.reporter,
     verbatim: descriptor.protocol === "live" && descriptor.options.verbatim === true,
+    ...(options.s2sTimings?.answerWindowMs !== undefined ? { answerWindowMs: options.s2sTimings.answerWindowMs } : {}),
   });
   /** The caller's microphone carries speech now, whether or not the model sent words for it yet. */
   let callerAudio = false;
@@ -79,7 +80,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
       callerAudio = speaking;
       silence.cancel();
     },
-  });
+  }, options.s2sTimings?.connOptions);
   const { model: voiceModel, tools } = modelVoice;
 
   const session = new voice.AgentSession(voiceSessionOptions({ llm: voiceModel }, options.pipeline));
@@ -191,10 +192,11 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
         session.off(voice.AgentSessionEventTypes.AgentStateChanged, follow);
         resolve();
       };
+      const goodbyeStoppedMs = options.s2sTimings?.goodbyeStoppedMs ?? GOODBYE_STOPPED_MS;
       const follow = (change: { newState: string }) => {
         clearTimeout(stopped);
         if (change.newState === "speaking") spoke = true;
-        else if (spoke) stopped = setTimeout(done, GOODBYE_STOPPED_MS);
+        else if (spoke) stopped = setTimeout(done, goodbyeStoppedMs);
       };
       const timer = setTimeout(done, GOODBYE_MS);
       session.on(voice.AgentSessionEventTypes.AgentStateChanged, follow);

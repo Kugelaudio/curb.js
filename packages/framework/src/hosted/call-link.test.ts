@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+const fastWaitFor = <T,>(cb: () => T | Promise<T>, opts?: Parameters<typeof vi.waitFor>[1]): Promise<T> =>
+  vi.waitFor(cb, typeof opts === "number" ? { interval: 2, timeout: opts } : { interval: 2, ...opts });
 import { z } from "zod";
 import { AppMessages } from "../messages.js";
 import { kugelaudio } from "../providers.js";
@@ -63,7 +65,7 @@ describe("the job link (curb start)", () => {
     const b = job();
     const handleA = await serveCall({ sessionId: "room-a", bundle: a.bundle, registrar: linkRegistrar(link.path) }, a.start);
     await serveCall({ sessionId: "room-b", bundle: b.bundle, registrar: linkRegistrar(link.path) }, b.start);
-    await vi.waitFor(() => expect(registry.list().map((call) => [call.sessionId, call.state])).toEqual([
+    await fastWaitFor(() => expect(registry.list().map((call) => [call.sessionId, call.state])).toEqual([
       ["room-a", "connected"],
       ["room-b", "connected"],
     ]));
@@ -71,14 +73,14 @@ describe("the job link (curb start)", () => {
     // The job's records reach the parent's journal under the call's own producer and sequence.
     a.served().reporter?.turn({ speaker: "caller", text: "hello", final: true });
     a.messages.send.toHost("lead", { score: 0.9 });
-    await vi.waitFor(() => expect(records(journal).filter((record) => record.producer === "room-a")).toHaveLength(2));
+    await fastWaitFor(() => expect(records(journal).filter((record) => record.producer === "room-a")).toHaveLength(2));
     const [turn, host] = records(journal).filter((record) => record.producer === "room-a");
     expect(turn).toMatchObject({ class: "conversation", seq: 1, body: { type: "turn", text: "hello" } });
     expect(host).toMatchObject({ class: "host", seq: 2, body: { name: "lead", payload: { score: 0.9 } } });
 
     // The job's call ends: it leaves the registry, and the terminal record is written.
     await handleA.close();
-    await vi.waitFor(() => expect(registry.list().map((call) => call.sessionId)).toEqual(["room-b"]));
+    await fastWaitFor(() => expect(registry.list().map((call) => call.sessionId)).toEqual(["room-b"]));
     expect(records(journal).at(-1)).toMatchObject({ producer: "room-a", body: { kind: "curb.ended", payload: { reason: "completed" } } });
   });
 
@@ -89,7 +91,7 @@ describe("the job link (curb start)", () => {
     const heard: unknown[] = [];
     a.messages.subscribe("host", "note", { schema: z.object({ text: z.string() }), onMessage: (payload) => void heard.push(payload) });
     await serveCall({ sessionId: "room-a", bundle: a.bundle, registrar: linkRegistrar(link.path) }, a.start);
-    await vi.waitFor(() => expect(registry.get("room-a")?.state).toBe("connected"));
+    await fastWaitFor(() => expect(registry.get("room-a")?.state).toBe("connected"));
 
     expect(await registry.deliver("room-a", { id: "m1", name: "note", payload: { text: "hi" } })).toEqual({ ok: true, delivered: true });
     expect(heard).toEqual([{ text: "hi" }]);
@@ -118,10 +120,10 @@ describe("the job link (curb start)", () => {
     link = await startJobLink(registry, { log: () => {} });
     const a = job();
     await serveCall({ sessionId: "room-a", bundle: a.bundle, registrar: linkRegistrar(link.path) }, a.start);
-    await vi.waitFor(() => expect(registry.list()).toHaveLength(1));
+    await fastWaitFor(() => expect(registry.list()).toHaveLength(1));
     await link.close(); // every job socket is cut, as when the job process dies
     link = null;
-    await vi.waitFor(() => expect(registry.list()).toEqual([]));
+    await fastWaitFor(() => expect(registry.list()).toEqual([]));
   });
 
   it("runs a call unregistered when its room is already registered, and says so", async () => {
@@ -152,7 +154,7 @@ describe("serveCall in one process (curb dev)", () => {
     a.messages.send.toHost("lead", {});
     expect(records(journal).at(-1)).toMatchObject({ producer: "curb-1", class: "host" });
     await handle.close();
-    await vi.waitFor(() => expect(registry.list()).toEqual([]));
+    await fastWaitFor(() => expect(registry.list()).toEqual([]));
     // After the call, nothing carries host messages any more.
     await expect(a.messages.send.askHost("late")).rejects.toThrow(/no host/);
   });
@@ -171,7 +173,7 @@ describe("serveCall in one process (curb dev)", () => {
     reach = "phone_call";
     a.messages.send.toClient("show-form", { form: "again" });
     await handle.close();
-    await vi.waitFor(() => expect(registry.list()).toEqual([]));
+    await fastWaitFor(() => expect(registry.list()).toEqual([]));
 
     const kinds = records(journal).map((record) => [(record.body as { kind?: string }).kind, (record.body as { payload?: unknown }).payload]);
     expect(kinds).toEqual([
@@ -191,7 +193,7 @@ describe("serveCall in one process (curb dev)", () => {
     const handle = await serveCall({ sessionId: "room-a", bundle: a.bundle, registrar: linkRegistrar(link.path) }, a.start);
     a.messages.send.toClient("early");
     await handle.close();
-    await vi.waitFor(() => expect(registry.list()).toEqual([]));
+    await fastWaitFor(() => expect(registry.list()).toEqual([]));
     expect(records(journal).map((record) => (record.body as { kind?: string }).kind)).toEqual(["curb.messages", "curb.ended"]);
     expect(records(journal)[0]?.body).toMatchObject({ payload: { undeliveredToClient: { early: 1 } } });
   });

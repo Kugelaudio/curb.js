@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, ProxyAgent, setGlobalDispatcher } from "undici";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createKeepAliveFetch, keepAliveFetch, usesDefaultTransport } from "./keep-alive-fetch.js";
+
+const execFileAsync = promisify(execFile);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const servers: Server[] = [];
@@ -26,7 +29,7 @@ afterEach(async () => {
 
 /** An HTTP server that answers every request and records the client port and request target.
  * `keepAliveTimeout` is also the `Keep-Alive: timeout` hint it sends; 0 sends none. */
-async function listen(keepAliveTimeout: number) {
+async function listen(keepAliveTimeout: number, managed = false) {
   const ports: (number | undefined)[] = [];
   const targets: string[] = [];
   const server = createServer((req, res) => {
@@ -35,9 +38,19 @@ async function listen(keepAliveTimeout: number) {
     res.end("ok");
   });
   server.keepAliveTimeout = keepAliveTimeout;
-  servers.push(server);
+  if (!managed) servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ports, targets };
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    ports,
+    targets,
+    close: async () => {
+      const idx = servers.indexOf(server);
+      if (idx !== -1) servers.splice(idx, 1);
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 
 async function get(fetch: typeof globalThis.fetch, url: string) {
@@ -47,25 +60,33 @@ async function get(fetch: typeof globalThis.fetch, url: string) {
 }
 
 describe("createKeepAliveFetch", () => {
-  it("closes an idle connection when the server's hint is shorter than its own window", async () => {
-    const server = await listen(3_000); // hint 3 s, which undici reads as 1 s
-    const fetch = createKeepAliveFetch(30_000);
-    await get(fetch, server.url);
-    await sleep(1_500);
-    await get(fetch, server.url);
-    expect(server.ports[1]).not.toBe(server.ports[0]);
+  it.concurrent("closes an idle connection when the server's hint is shorter than its own window", async () => {
+    const server = await listen(2_000, true); // hint 2 s, which undici reads as 1 s
+    try {
+      const fetch = createKeepAliveFetch(30_000);
+      await get(fetch, server.url);
+      await sleep(1_150);
+      await get(fetch, server.url);
+      expect(server.ports[1]).not.toBe(server.ports[0]);
+    } finally {
+      await server.close();
+    }
   });
 
-  it("cuts a longer server hint to its own window", async () => {
-    const server = await listen(120_000);
-    const fetch = createKeepAliveFetch(1_000);
-    await get(fetch, server.url);
-    await sleep(300);
-    await get(fetch, server.url);
-    await sleep(1_500);
-    await get(fetch, server.url);
-    expect(server.ports[1]).toBe(server.ports[0]);
-    expect(server.ports[2]).not.toBe(server.ports[1]);
+  it.concurrent("cuts a longer server hint to its own window", async () => {
+    const server = await listen(120_000, true);
+    try {
+      const fetch = createKeepAliveFetch(120);
+      await get(fetch, server.url);
+      await sleep(30);
+      await get(fetch, server.url);
+      await sleep(180);
+      await get(fetch, server.url);
+      expect(server.ports[1]).toBe(server.ports[0]);
+      expect(server.ports[2]).not.toBe(server.ports[1]);
+    } finally {
+      await server.close();
+    }
   });
 
   it("sends requests through a proxy the application installed", async () => {
@@ -121,19 +142,21 @@ describe("bin/dispatcher-snapshot.js", () => {
     `const node = globalThis[Symbol.for("curb.nodeDefaultDispatcher")];`,
     `process.stdout.write(String(node !== undefined && node === globalThis[Symbol.for("undici.globalDispatcher.1")]));`,
   ].join("\n");
-  const run = (preloads: string[], env: NodeJS.ProcessEnv = {}) =>
-    execFileSync(process.execPath, [...preloads.flatMap((url) => ["--import", url]), "--input-type=module", "-e", check], {
+  const run = async (preloads: string[], env: NodeJS.ProcessEnv = {}) => {
+    const { stdout } = await execFileAsync(process.execPath, [...preloads.flatMap((url) => ["--import", url]), "--input-type=module", "-e", check], {
       encoding: "utf8",
       env: { ...process.env, NODE_USE_ENV_PROXY: undefined, ...env },
     });
+    return stdout;
+  };
 
-  it("records Node's default dispatcher when nothing installed one first", () => {
-    expect(run([snapshot])).toBe("true");
+  it.concurrent("records Node's default dispatcher when nothing installed one first", async () => {
+    expect(await run([snapshot])).toBe("true");
   });
 
-  it("records nothing when a preload installed a dispatcher first", () => {
+  it.concurrent("records nothing when a preload installed a dispatcher first", async () => {
     const preload = `data:text/javascript,globalThis[Symbol.for("undici.globalDispatcher.1")] = { dispatch() {} };`;
-    expect(run([preload, snapshot])).toBe("false");
+    expect(await run([preload, snapshot])).toBe("false");
   });
 
   const envProxy = { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://127.0.0.1:9" };
@@ -144,7 +167,7 @@ describe("bin/dispatcher-snapshot.js", () => {
       env: { ...process.env, ...envProxy },
     }) === "true";
 
-  it.runIf(nodeInstallsEnvProxy)("records nothing when Node installed a proxy from the environment", () => {
-    expect(run([snapshot], envProxy)).toBe("false");
+  it.runIf(nodeInstallsEnvProxy).concurrent("records nothing when Node installed a proxy from the environment", async () => {
+    expect(await run([snapshot], envProxy)).toBe("false");
   });
 });

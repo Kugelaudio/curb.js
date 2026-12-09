@@ -99,7 +99,10 @@ export function createBackOffice(options: {
   reporter?: CallReporter;
   /** The model says each reply as written (`openai.live({ verbatim: true })`). */
   verbatim?: boolean;
+  /** Override for `ANSWER_WINDOW_MS` (defaults to 4000 ms). */
+  answerWindowMs?: number;
 }) {
+  const answerWindowMs = options.answerWindowMs ?? ANSWER_WINDOW_MS;
   /** Turns running or done for words, so a delegation and a held answer share one. */
   const turns = new Map<string, Promise<string>>();
   /** Words a turn recorded itself, so the transcript does not take them twice. */
@@ -300,7 +303,7 @@ export function createBackOffice(options: {
 
   const answerSoon = () =>
     new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ANSWER_WINDOW_MS);
+      const timer = setTimeout(resolve, answerWindowMs);
       answerArrived = () => {
         clearTimeout(timer);
         answerArrived = null;
@@ -318,7 +321,7 @@ export function createBackOffice(options: {
     },
     /** The model called its tool: the same turn, with the outcome as the tool's result. */
     async asked(request: string): Promise<string> {
-      const recent = () => answer && (!answer.done || Date.now() - answer.at < ANSWER_WINDOW_MS);
+      const recent = () => answer && (!answer.done || Date.now() - answer.at < answerWindowMs);
       if (!recent() && !options.session().pendingConfirmation) return counted(turnFor(request, { request: true }).then((reply) => reply || NOTHING_TO_ADD));
       if (!recent()) await answerSoon();
       if (!recent()) return NO_ANSWER;

@@ -2,6 +2,8 @@ import { once } from "node:events";
 import { initializeLogger, voice } from "@livekit/agents";
 import { WebSocketServer } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
+const fastWaitFor = <T,>(cb: () => T | Promise<T>, opts?: Parameters<typeof vi.waitFor>[1]): Promise<T> =>
+  vi.waitFor(cb, typeof opts === "number" ? { interval: 2, timeout: opts } : { interval: 2, ...opts });
 import { phoneCallInfo } from "../../phone-call.js";
 import {
   Agent,
@@ -97,7 +99,7 @@ describe("useTransferCall", () => {
   it("sends call.transfer, then resolves with the matching call.transfer.result", async () => {
     const { runtime, sent, transfer } = phoneCall({ reply: () => ({ transferId: "t-1" }) });
     const pending = transfer()({ to: "+49 30 1234 5678", ringTimeoutSeconds: 15 });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ name: "call.transfer", expectsReply: true, payload: { to: "+49 30 1234 5678", ringTimeoutSeconds: 15 } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "other", outcome: "answered", dialStatus: "ANSWER" });
@@ -183,7 +185,7 @@ describe("useTransferCall", () => {
     // Nothing is dialed while the announcement still plays.
     expect(log).toEqual([`announce ${ANNOUNCE}`]);
     played();
-    await vi.waitFor(() => expect(log).toContain("send call.transfer"));
+    await fastWaitFor(() => expect(log).toContain("send call.transfer"));
     expect(log).toEqual([`announce ${ANNOUNCE}`, "announce played", "ringback", "send call.transfer"]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-5", outcome: "answered", dialStatus: "ANSWER" });
@@ -249,7 +251,7 @@ describe("useTransferCall", () => {
     const { audio } = fakeAudio(log);
     const { runtime, sent, transfer } = phoneCall({ audio, reply: () => ({ transferId: "t-6" }) });
     const pending = transfer()({ to: "+493012345678" });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.payload).toEqual({ to: "+493012345678" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-6", outcome: "no_answer", dialStatus: "NOANSWER" });
@@ -270,7 +272,7 @@ describe("useTransferCall", () => {
       const { audio } = fakeAudio(log);
       const call = phoneCall({ audio, reply: () => reply });
       const pending = call.transfer()({ to: "+493012345678" });
-      await vi.waitFor(() => expect(call.sent).toHaveLength(1));
+      await fastWaitFor(() => expect(call.sent).toHaveLength(1));
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (payload) await result(call.runtime, payload);
       await expect(pending).resolves.toMatchObject({ outcome });
@@ -314,7 +316,7 @@ describe("useTransferCall", () => {
         return { action: "end_call" };
       },
     });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-5", outcome: "answered", dialStatus: "ANSWER" });
     await expect(pending).resolves.toMatchObject({ outcome: "answered" });
@@ -330,7 +332,7 @@ describe("TransferCallTool", () => {
     const { runtime, sent } = phoneCall({ reply: () => ({ transferId: "t-4" }) });
     expect(runtime.snapshot().context.tools.map((tool) => tool.name)).toContain("transfer_call");
     const call = runtime.callTool("transfer_call", { announce: ANNOUNCE });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.payload).toEqual({ to: "+493012345678", ringTimeoutSeconds: 20 });
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-4", outcome: "no_answer", dialStatus: "NOANSWER" });
@@ -343,14 +345,14 @@ describe("TransferCallTool", () => {
     const { runtime, sent } = phoneCall({ onEnded: goodbye, reply: () => ({ transferId: `t-${sent.length}` }) });
 
     const busy = runtime.callTool("transfer_call", { announce: ANNOUNCE });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-1", outcome: "busy", dialStatus: "BUSY" });
     await busy;
     await expect(decideTransferEnded(runtime.info)).resolves.toEqual({ action: "continue" });
 
     const answered = runtime.callTool("transfer_call", { announce: ANNOUNCE });
-    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await fastWaitFor(() => expect(sent).toHaveLength(2));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-2", outcome: "answered", dialStatus: "ANSWER" });
     await answered;
@@ -360,7 +362,7 @@ describe("TransferCallTool", () => {
   it("applies its onEnded when the target leaves before the answered result arrives", async () => {
     const { runtime, sent } = phoneCall({ onEnded: { action: "end_call" }, reply: () => ({ transferId: "t-6" }) });
     const call = runtime.callTool("transfer_call", { announce: ANNOUNCE });
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     // Accepted, the target joined and left; the result is still on its way.
     await expect(decideTransferEnded(runtime.info)).resolves.toEqual({ action: "end_call" });
@@ -387,7 +389,7 @@ describe("TransferCallTool", () => {
     expect(log).toEqual([`announce ${ANNOUNCE}`]);
     expect(sent).toHaveLength(0);
     played();
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await fastWaitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.payload).toEqual({ to: "+493012345678", ringTimeoutSeconds: 20 });
     await new Promise((resolve) => setTimeout(resolve, 0));
     await result(runtime, { transferId: "t-8", outcome: "busy", dialStatus: "BUSY" });

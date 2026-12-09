@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { projectHost } from "../testing/host.js";
 import type { ScenarioResult } from "./scenarios/run.js";
 import { createTestProject } from "./test-project.js";
 import { testCommand, type TestReport } from "./test.js";
@@ -51,7 +52,16 @@ async function chatEndpoint(refuse: (request: number) => number | null) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { origin: `http://127.0.0.1:${port}`, bodies, answered, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    bodies,
+    answered,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      }),
+  };
 }
 
 const HELLO = `import { scenario } from "curb/testing";
@@ -64,6 +74,7 @@ describe("curb test on the project's own host", () => {
   const projects: string[] = [];
   afterEach(() => {
     for (const root of projects.splice(0)) rmSync(root, { recursive: true, force: true });
+    projectHost().throttle?.reset();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });

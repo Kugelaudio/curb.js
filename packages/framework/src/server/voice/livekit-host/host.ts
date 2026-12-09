@@ -195,7 +195,15 @@ export function startLivekitVoiceAgent(options: LivekitVoiceStartOptions): Promi
 }
 
 /** {@link LivekitVoiceStartOptions} on any transport: a LiveKit room or the page's socket. */
-export type VoiceAgentStartOptions = Omit<LivekitVoiceStartOptions, "room"> & { room: VoiceCallRoom };
+export type VoiceAgentStartOptions = Omit<LivekitVoiceStartOptions, "room"> & {
+  room: VoiceCallRoom;
+  /** Internal timing overrides for speech-to-speech tests. */
+  s2sTimings?: {
+    answerWindowMs?: number;
+    goodbyeStoppedMs?: number;
+    connOptions?: { maxRetry: number; retryIntervalMs: number; timeoutMs: number };
+  };
+};
 
 /** Run the voice session on a call (see `../call-room.ts`) until it empties. Returns a
  * handle for explicit teardown. */

@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants, copyFile, cp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -346,7 +346,56 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
 
   const entryFiles = [outFile];
 
-  const bundle = await esbuild.build({
+  // Start reading the agent's goals, experiments and hooks alongside esbuild (declarations.ts):
+  // it imports src/agent/agent.tsx in its own child process and does not depend on the bundle.
+  // Aborted cleanly if esbuild or the layer escape checks fail first, so esbuild's error wins
+  // and no orphan child is left behind.
+  const declarationsAbort = new AbortController();
+  const declarationsPromise = bundleAgentDeclarations({
+    projectRoot,
+    dependencyLayer: descriptor !== undefined,
+    signal: declarationsAbort.signal,
+  });
+  // Avoid an unhandled rejection if esbuild or findLayerEscape throws before we await this.
+  declarationsPromise.catch(() => {});
+
+  // For full builds (never --dependency-layer, which must never load @vercel/nft), start tracing
+  // the external seeds concurrently with esbuild: the trace reads only the framework's declared
+  // external packages, never the bundle itself.
+  const tracePromise =
+    !options.skipTrace && !descriptor
+      ? (async () => {
+          const seeds: string[] = [];
+          const frameworkRequire = createRequire(join(frameworkDir, "index.js"));
+          for (const name of NATIVE_PACKAGES) {
+            const packageRoot = resolvePackageRoot(name, frameworkDir);
+            if (!packageRoot) continue;
+            try {
+              seeds.push(frameworkRequire.resolve(name));
+            } catch {
+              seeds.push(join(packageRoot, "package.json"));
+            }
+          }
+          for (const name of RUNTIME_REQUIRED_PACKAGES) {
+            const packageRoot = resolvePackageRoot(name, frameworkDir);
+            if (!packageRoot) {
+              throw new Error(
+                `curb build: ${name}, which the bundled framework loads by name at runtime, is not ` +
+                  `resolvable from the framework, so the artifact would fail where it is required.\n` +
+                  `  Run npm install, then build again.`,
+              );
+            }
+            seeds.push(frameworkRequire.resolve(name));
+          }
+          const { nodeFileTrace } = await import("@vercel/nft");
+          return nodeFileTrace(seeds, { base: traceBase });
+        })()
+      : undefined;
+  tracePromise?.catch(() => {});
+
+  let bundle: esbuild.BuildResult<{ metafile: true }>;
+  try {
+    bundle = await esbuild.build({
     // Every path esbuild PRINTS -- the `// <module path>` comment it writes above each
     // bundled module -- is relative to this directory. Left at process.cwd() the emitted
     // comments are relative to wherever `curb build` was invoked from, so the same
@@ -368,7 +417,7 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     target: "node24",
     external: externalPackages(),
     // Last, so `?raw` is claimed first; see the plugin for the crash it prevents.
-    plugins: [rawLoaderPlugin(traceBase), runtimeHttpPlugin(), mergeFramesPlugin(), packageSideEffectsPlugin()],
+    plugins: [rawLoaderPlugin(traceBase), runtimeHttpPlugin(), mergeFramesPlugin(), packageSideEffectsPlugin(externalPackages())],
     logLevel: "silent",
     metafile: true,
     // A dependency-layer build keeps the output in memory until its escape checks pass.
@@ -410,7 +459,6 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
   });
   timer.mark("esbuild", "compile the project and the framework into one bundle");
 
-  const warnings = bundle.warnings.map((w) => w.text);
   if (descriptor || emitLayersDir) {
     const outputs = Object.keys(bundle.metafile.outputs).map((output) => resolve(traceBase, output));
     assertBundleOutputsAreEntries(outputs, entryFiles);
@@ -423,11 +471,17 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     if (escape) throw escape;
     timer.mark("escape", "prove the bundle read only the recorded build inputs");
   }
+  } catch (error) {
+    declarationsAbort.abort();
+    throw error;
+  }
 
-  // 3b. The agent's goals, experiments and hooks, for the manifest (declarations.ts). After the
-  //     escape checks, so a dependency-layer build that reaches past its inputs reports esbuild's
-  //     reason; before that build writes --out, so an escape here leaves --out alone too.
-  const agentDeclarations = await bundleAgentDeclarations({ projectRoot, dependencyLayer: descriptor !== undefined });
+  const warnings = bundle.warnings.map((w) => w.text);
+
+  // 3b. The agent's goals, experiments and hooks, for the manifest (declarations.ts). Awaited
+  //     after the escape checks, so a dependency-layer build that reaches past its inputs reports
+  //     esbuild's reason; before that build writes --out, so an escape here leaves --out alone too.
+  const agentDeclarations = await declarationsPromise;
   timer.mark("declarations", "import the agent to read its goals and experiments");
 
   if (descriptor) {
@@ -530,34 +584,8 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     // from an isolated copy it resolves no package, and from its real place it would resolve
     // the checkout's node_modules instead of the framework's. Leaving it out also keeps the
     // dependency layer a function of the install alone, since no seed carries agent code.
-    const seeds: string[] = [];
-    for (const name of NATIVE_PACKAGES) {
-      const packageRoot = resolvePackageRoot(name, frameworkDir);
-      if (!packageRoot) continue;
-      const require = createRequire(join(frameworkDir, "index.js"));
-      try {
-        seeds.push(require.resolve(name));
-      } catch {
-        // No resolvable main; the whole-copy already placed its files, and its
-        // dependencies are reached through whatever else imports them.
-        seeds.push(join(packageRoot, "package.json"));
-      }
-    }
-    for (const name of RUNTIME_REQUIRED_PACKAGES) {
-      const packageRoot = resolvePackageRoot(name, frameworkDir);
-      if (!packageRoot) {
-        throw new Error(
-          `curb build: ${name}, which the bundled framework loads by name at runtime, is not ` +
-            `resolvable from the framework, so the artifact would fail where it is required.\n` +
-            `  Run npm install, then build again.`,
-        );
-      }
-      seeds.push(createRequire(join(frameworkDir, "index.js")).resolve(name));
-    }
-    // Loaded here, not at the top of the module: a --dependency-layer build never traces and
-    // must not pay to load the tracer either (layer contract L1).
-    const { nodeFileTrace } = await import("@vercel/nft");
-    const traced = await nodeFileTrace(seeds, { base });
+    // Await the @vercel/nft trace started alongside esbuild above.
+    const traced = await tracePromise!;
     timer.mark("trace", "@vercel/nft over the external seeds");
 
     // Traced files land at the artifact ROOT, preserving their node_modules/... path,
@@ -566,6 +594,7 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
     // resolving against whatever node_modules happens to sit above the artifact --
     // which on a dev machine is the real install, making any smoke test a false green.
     const runtimeDir = outDir;
+    const toCopy: Array<{ file: string; absolute: string; destination: string }> = [];
     for (const file of traced.fileList) {
       // Traced paths are relative to `base`, not to the project.
       const absolute = join(base, file);
@@ -582,21 +611,45 @@ export async function runCurbBuild(options: BuildOptions): Promise<BuildResult> 
       // different nested versions of one dependency, and collapsing them ships one and
       // breaks whichever needed the other. That failure is silent at build time and
       // surfaces as "Class extends value undefined" at import.
-      const destination = join(runtimeDir, file);
-      await mkdir(dirname(destination), { recursive: true });
-      try {
-        await cp(absolute, destination, { recursive: true, dereference: true });
-        tracedFiles += 1;
-        // The size from stat rather than a second full read of a file cp just copied. A
-        // directory counts 0 bytes, exactly as the failed read that used to measure it did.
-        tracedBytes += await stat(absolute).then((info) => (info.isFile() ? info.size : 0));
-      } catch {
-        // A traced path that cannot be copied is reported, never skipped silently:
-        // a file missing from the artifact is a runtime MODULE_NOT_FOUND later, and
-        // "later" means inside a live call.
-        warnings.push(`could not copy traced file: ${file}`);
-      }
+      toCopy.push({ file, absolute, destination: join(runtimeDir, file) });
     }
+    const createdDirs = new Map<string, Promise<void>>();
+    const ensureDir = (dir: string): Promise<void> => {
+      let pending = createdDirs.get(dir);
+      if (!pending) {
+        pending = mkdir(dir, { recursive: true }).then(() => undefined);
+        createdDirs.set(dir, pending);
+      }
+      return pending;
+    };
+    let copyIndex = 0;
+    const copyWorker = async (): Promise<void> => {
+      for (;;) {
+        const idx = copyIndex++;
+        if (idx >= toCopy.length) return;
+        const { file, absolute, destination } = toCopy[idx]!;
+        await ensureDir(dirname(destination));
+        try {
+          const info = await stat(absolute);
+          if (info.isFile()) {
+            await copyFile(absolute, destination, fsConstants.COPYFILE_FICLONE).catch(() =>
+              cp(absolute, destination, { recursive: true, dereference: true }),
+            );
+            tracedFiles += 1;
+            tracedBytes += info.size;
+          } else {
+            await cp(absolute, destination, { recursive: true, dereference: true });
+            tracedFiles += 1;
+          }
+        } catch {
+          // A traced path that cannot be copied is reported, never skipped silently:
+          // a file missing from the artifact is a runtime MODULE_NOT_FOUND later, and
+          // "later" means inside a live call.
+          warnings.push(`could not copy traced file: ${file}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(32, toCopy.length) }, copyWorker));
 
     for (const warning of traced.warnings) {
       warnings.push(String((warning as Error).message ?? warning).split("\n")[0]);

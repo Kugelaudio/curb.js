@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InvalidToolInputError, NoSuchToolError, type TextStreamPart, type ToolSet } from "ai";
-import { getGlobalDispatcher } from "undici";
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentAuthoringError } from "../authoring.js";
 import { kugelaudio, openai, openaiCompatible } from "../providers.js";
@@ -481,22 +481,29 @@ describe("kugelaudio.llm request", () => {
     }
   });
 
-  it("sends the next turn over the same connection when the caller took longer than Node's 4 s idle limit", async () => {
+  it("sends the next turn over the same connection when the caller took longer than the default dispatcher's idle limit", async () => {
     const endpoint = await fakeChatEndpoint();
     vi.stubEnv("KUGELAUDIO_API_BASE", `${endpoint.origin}/`);
     vi.stubEnv("KUGELAUDIO_API_KEY", "test-kugel-key");
-    // As bin/dispatcher-snapshot.js records it when the CLI starts.
+    // Install a short-idle default dispatcher (100 ms) and record it as Node's default, the way
+    // bin/dispatcher-snapshot.js does at CLI startup: falling back to globalThis.fetch closes the
+    // socket after 100 ms, while keepAliveFetch keeps it open past 250 ms without a 6 s real sleep.
     const nodeDefault = Symbol.for("curb.nodeDefaultDispatcher");
-    (globalThis as Record<symbol, unknown>)[nodeDefault] = getGlobalDispatcher();
+    const previous = getGlobalDispatcher();
+    const shortDefault = new Agent({ keepAliveTimeout: 100, keepAliveMaxTimeout: 100 });
+    setGlobalDispatcher(shortDefault);
+    (globalThis as Record<symbol, unknown>)[nodeDefault] = shortDefault;
     try {
       await drain(streamAiSdkAgent(turn, { llm: kugelaudio.llm() }));
-      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      await new Promise((resolve) => setTimeout(resolve, 250));
       await drain(streamAiSdkAgent(turn, { llm: kugelaudio.llm() }));
 
       expect(endpoint.clientPorts).toHaveLength(2);
       expect(endpoint.clientPorts[1]).toBe(endpoint.clientPorts[0]);
     } finally {
       delete (globalThis as Record<symbol, unknown>)[nodeDefault];
+      setGlobalDispatcher(previous);
+      await shortDefault.close();
       await endpoint.close();
     }
   }, 15_000);

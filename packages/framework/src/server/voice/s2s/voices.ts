@@ -66,7 +66,9 @@ function endpoint(descriptor: S2sDescriptor, env: Env): { apiKey: string; baseUR
   return { apiKey, ...(baseURL ? { baseURL } : {}) };
 }
 
-export function s2sVoice(descriptor: S2sDescriptor, env: Env, hooks: S2sHooks): S2sVoice {
+export type S2sConnOptions = { maxRetry: number; retryIntervalMs: number; timeoutMs: number };
+
+export function s2sVoice(descriptor: S2sDescriptor, env: Env, hooks: S2sHooks, connOptions?: S2sConnOptions): S2sVoice {
   const connection = endpoint(descriptor, env);
   const { model, voice } = descriptor.options;
   const named = { ...(model ? { model } : {}), ...(voice ? { voice } : {}) };
@@ -136,7 +138,7 @@ export function s2sVoice(descriptor: S2sDescriptor, env: Env, hooks: S2sHooks): 
     }
   }
   return {
-    model: new AttachedLiveModel({ ...connection, ...named, delegation: "client" }),
+    model: new AttachedLiveModel({ ...connection, ...named, delegation: "client", ...(connOptions ? { connOptions } : {}) }),
     tools: undefined,
     channel: () => live,
   };

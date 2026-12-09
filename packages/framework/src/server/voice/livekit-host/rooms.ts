@@ -14,7 +14,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { AccessToken } from "livekit-server-sdk";
 
 export type LivekitCredentials = {
   url: string;
@@ -40,6 +39,7 @@ export async function mintToken(
   credentials: LivekitCredentials,
   options: { roomName: string; identity: string; agent?: boolean },
 ): Promise<string> {
+  const { AccessToken } = await import("livekit-server-sdk");
   const token = new AccessToken(credentials.apiKey, credentials.apiSecret, {
     identity: options.identity,
     ttl: "2h",

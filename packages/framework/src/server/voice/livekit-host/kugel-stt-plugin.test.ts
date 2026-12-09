@@ -60,7 +60,7 @@ class FakeAsrServer {
   }
 
   async until(predicate: () => boolean): Promise<void> {
-    for (let i = 0; i < 200 && !predicate(); i += 1) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 1000 && !predicate(); i += 1) await new Promise((r) => setTimeout(r, 2));
     expect(predicate()).toBe(true);
   }
 
@@ -102,12 +102,12 @@ describe("kugel stt plugin", () => {
   });
 
   /** Opens a stream, feeds it audio, and collects its events until it closes. */
-  function open(overrides: Partial<KugelSttPluginConfig> = {}, maxRetry = 0) {
+  function open(overrides: Partial<KugelSttPluginConfig> = {}, maxRetry = 0, timeoutMs = 1000) {
     const plugin = new KugelSTT({ ...config, ...overrides });
     const errors: Error[] = [];
     plugin.on("error", (event: { error: Error }) => errors.push(event.error));
     // No retries unless a test asks: a retryable failure would otherwise reconnect for seconds.
-    const stream = plugin.stream({ connOptions: { maxRetry, retryIntervalMs: 0, timeoutMs: 1000 } });
+    const stream = plugin.stream({ connOptions: { maxRetry, retryIntervalMs: 0, timeoutMs } });
     const events: stt.SpeechEvent[] = [];
     const done = (async () => {
       for await (const event of stream) events.push(event);
@@ -117,7 +117,7 @@ describe("kugel stt plugin", () => {
       try {
         stream.pushFrame(frame());
       } catch {}
-    }, 20);
+    }, 5);
     const close = async () => {
       clearInterval(feeder);
       stream.endInput();
@@ -369,7 +369,7 @@ describe("kugel stt plugin", () => {
     const stalled = createServer(() => {});
     await new Promise<void>((resolve) => stalled.listen(0, "127.0.0.1", resolve));
     const port = (stalled.address() as { port: number }).port;
-    const call = open({ apiBase: `http://127.0.0.1:${port}` });
+    const call = open({ apiBase: `http://127.0.0.1:${port}` }, 0, 150);
     const started = Date.now();
     await call.done;
     call.stop();

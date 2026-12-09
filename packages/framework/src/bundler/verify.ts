@@ -577,7 +577,7 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
       settle(new ArtifactVerificationError(`curb build: could not run the artifact: ${error.message}`, captured));
     });
 
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       if (code === 0) return settle();
       const how = signal !== null ? `was killed by ${signal}` : `exited with code ${code ?? "null"}`;
       settle(

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,11 +89,19 @@ describe("help", () => {
   const cwd = mkdtempSync(join(tmpdir(), "curb-help-"));
   afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 
-  function curb(...args: string[]) {
+  function curb(...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
     const env = { ...process.env };
     delete env.AGENT_PROJECT_DIR;
     delete env.TSX_TSCONFIG_PATH;
-    return spawnSync(process.execPath, [bin, ...args], { cwd, env, encoding: "utf8", timeout: 60_000 });
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [bin, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
   }
 
   it("recognizes --help and -h anywhere", () => {
@@ -102,9 +110,12 @@ describe("help", () => {
     expect(wantsHelp(["say", "what does --help do"])).toBe(false);
   });
 
-  it("prints the usage and exits 0 for curb --help, curb help and curb <command> --help", () => {
-    for (const args of [["--help"], ["help"], ["dev", "--help"], ["check", "-h"]]) {
-      const result = curb(...args);
+  it.concurrent("prints the usage and exits 0 for curb --help, curb help and curb <command> --help", async () => {
+    const cases = [["--help"], ["help"], ["dev", "--help"], ["check", "-h"]];
+    const results = await Promise.all(cases.map((args) => curb(...args)));
+    for (let i = 0; i < cases.length; i += 1) {
+      const args = cases[i]!;
+      const result = results[i]!;
       expect(result.status, `curb ${args.join(" ")}: ${result.stderr}`).toBe(0);
       expect(result.stdout).toContain("Usage: curb <command>");
       expect(result.stdout).toContain("say ");
@@ -113,14 +124,14 @@ describe("help", () => {
 
   // Onboarding dry run 2026-10-26: a fresh coding agent ran `curb whoami`, which curb does not
   // have, and was told only that the command is unknown.
-  it("names curb login for curb whoami", () => {
-    const result = curb("whoami");
+  it.concurrent("names curb login for curb whoami", async () => {
+    const result = await curb("whoami");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Unknown command "whoami". To see or change the KugelAudio account, run `npx curb login`');
   }, 60_000);
 
-  it("prints the say usage for curb say --help", () => {
-    const result = curb("say", "--help");
+  it.concurrent("prints the say usage for curb say --help", async () => {
+    const result = await curb("say", "--help");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Usage: curb say [--new] [--json] "<what the caller says>"');
   }, 60_000);

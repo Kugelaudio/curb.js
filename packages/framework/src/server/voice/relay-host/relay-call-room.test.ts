@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { initializeLogger, voice } from "@livekit/agents";
 import { AudioFrame, ParticipantKind, RpcError } from "@livekit/rtc-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const fastWaitFor = <T,>(cb: () => T | Promise<T>, opts?: Parameters<typeof vi.waitFor>[1]): Promise<T> =>
+  vi.waitFor(cb, typeof opts === "number" ? { interval: 2, timeout: opts } : { interval: 2, ...opts });
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
   isRelayUrl,
@@ -141,7 +143,7 @@ describe("openRelayCall", () => {
       r.say({ type: "participant_connected", participant: CALLER });
     });
     const opened = await open();
-    await vi.waitFor(() => expect([...opened.room.participants()]).toEqual([CALLER]));
+    await fastWaitFor(() => expect([...opened.room.participants()]).toEqual([CALLER]));
   });
 
   it("rejects with the relay's reason when it cannot join", async () => {
@@ -166,11 +168,11 @@ describe("participants and loss", () => {
     opened.room.onParticipantConnected((p) => joined.push(p));
     opened.room.onParticipantDisconnected((p) => left.push(p));
     relay.say({ type: "participant_connected", participant: CALLER });
-    await vi.waitFor(() => expect(joined).toEqual([CALLER]));
+    await fastWaitFor(() => expect(joined).toEqual([CALLER]));
     relay.say({ type: "participant_updated", participant: { ...CALLER, attributes: { a: "b" } } });
-    await vi.waitFor(() => expect([...opened.room.participants()]).toEqual([{ ...CALLER, attributes: { a: "b" } }]));
+    await fastWaitFor(() => expect([...opened.room.participants()]).toEqual([{ ...CALLER, attributes: { a: "b" } }]));
     relay.say({ type: "participant_disconnected", identity: "caller" });
-    await vi.waitFor(() => expect(left).toEqual([{ ...CALLER, attributes: { a: "b" } }]));
+    await fastWaitFor(() => expect(left).toEqual([{ ...CALLER, attributes: { a: "b" } }]));
     expect([...opened.room.participants()]).toEqual([]);
   });
 
@@ -179,7 +181,7 @@ describe("participants and loss", () => {
     const lost: string[] = [];
     opened.room.onDisconnected((reason) => lost.push(reason));
     relay.say({ type: "room_lost", reason: "server shut down" });
-    await vi.waitFor(() => expect(lost).toEqual(["server shut down"]));
+    await fastWaitFor(() => expect(lost).toEqual(["server shut down"]));
     relay.socket?.close();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(lost).toEqual(["server shut down"]);
@@ -190,7 +192,7 @@ describe("participants and loss", () => {
     const lost: string[] = [];
     opened.room.onDisconnected((reason) => lost.push(reason));
     relay.socket?.terminate();
-    await vi.waitFor(() => expect(lost).toEqual([expect.stringContaining("socket closed")]));
+    await fastWaitFor(() => expect(lost).toEqual([expect.stringContaining("socket closed")]));
   });
 
   it("ends the call when the relay stops answering heartbeats", async () => {
@@ -202,7 +204,7 @@ describe("participants and loss", () => {
     const opened = await open({ heartbeatMs: 5 });
     const lost: string[] = [];
     opened.room.onDisconnected((reason) => lost.push(reason));
-    await vi.waitFor(() => expect(lost).toHaveLength(1), { timeout: 2000 });
+    await fastWaitFor(() => expect(lost).toHaveLength(1), { timeout: 2000 });
   });
 
   it("leaves the room on disconnect and reports it once", async () => {
@@ -253,7 +255,7 @@ describe("the session's audio", () => {
     opened.room.onDisconnected((reason) => lost.push(reason));
     await startSession(opened);
     relay.socket?.send(Buffer.of(9, 0, 0), { binary: true });
-    await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+    await fastWaitFor(() => expect(console.error).toHaveBeenCalled());
     expect(lost).toEqual([]);
   });
 
@@ -291,7 +293,7 @@ describe("the session's audio", () => {
   it("answers typed text as a caller turn", async () => {
     const { session, onTypedText } = await startSession(await open());
     relay.say({ type: "typed_text", text: "hi there" });
-    await vi.waitFor(() => expect(onTypedText).toHaveBeenCalledWith(session, "hi there"));
+    await fastWaitFor(() => expect(onTypedText).toHaveBeenCalledWith(session, "hi there"));
   });
 });
 
@@ -317,7 +319,7 @@ describe("publishTransferTrack", () => {
   it("sends audio on its own stream, waits for playout to a caller, clears and closes", async () => {
     const opened = await open();
     relay.say({ type: "participant_connected", participant: CALLER });
-    await vi.waitFor(() => expect([...opened.room.participants()]).toHaveLength(1));
+    await fastWaitFor(() => expect([...opened.room.participants()]).toHaveLength(1));
     const pending = opened.room.publishTransferTrack();
     await relay.until(() => relay.received.some((m) => m.type === "transfer_open"));
     relay.say({ type: "transfer_ready" });
@@ -392,14 +394,14 @@ describe("publishTransferTrack", () => {
   async function played(inCall: Who[], leaving: Who, when: "before" | "mid-line") {
     const opened = await open();
     for (const who of inCall) relay.say({ type: "participant_connected", participant: who });
-    await vi.waitFor(() => expect([...opened.room.participants()]).toHaveLength(inCall.length));
+    await fastWaitFor(() => expect([...opened.room.participants()]).toHaveLength(inCall.length));
     const pending = opened.room.publishTransferTrack();
     await relay.message("transfer_open");
     relay.say({ type: "transfer_ready" });
     const sink = await pending;
     const leave = async () => {
       relay.say({ type: "participant_disconnected", identity: leaving.identity });
-      await vi.waitFor(() => expect([...opened.room.participants()]).toHaveLength(inCall.length - 1));
+      await fastWaitFor(() => expect([...opened.room.participants()]).toHaveLength(inCall.length - 1));
     };
     if (when === "before") await leave();
     await sink.captureFrame(frame(20));

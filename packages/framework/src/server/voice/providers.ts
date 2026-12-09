@@ -10,9 +10,6 @@ import {
   type SttDescriptor,
   type TtsDescriptor,
 } from "../../providers.js";
-import { AzureSTT } from "./livekit-host/azure-stt-plugin.js";
-import { KugelSTT } from "./livekit-host/kugel-stt-plugin.js";
-import { KugelTTS } from "./livekit-host/kugel-tts-plugin.js";
 import type { CallReporter } from "../../hosted/call-reporter.js";
 import { DEFAULT_AZURE_SPEECH_REGION, hostKeyPendingFix, kugelaudioSpeechBase, SPEECH_KEYS } from "../../provider-keys.js";
 
@@ -219,6 +216,7 @@ export async function buildVoiceStt(options: {
 
   switch (descriptor.provider) {
     case "kugelaudio": {
+      const { KugelSTT } = await import("./livekit-host/kugel-stt-plugin.js");
       const language = kugelSttLanguages(descriptor.options);
       return new KugelSTT({
         apiBase: kugelaudioSpeechBase(env),
@@ -236,7 +234,8 @@ export async function buildVoiceStt(options: {
         }),
       });
     }
-    case "azure":
+    case "azure": {
+      const { AzureSTT } = await import("./livekit-host/azure-stt-plugin.js");
       return new AzureSTT({
         key: apiKey,
         region:
@@ -248,6 +247,7 @@ export async function buildVoiceStt(options: {
         segmentationSilenceTimeoutMs: descriptor.options.segmentationMs ?? 300,
         ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
       });
+    }
     case "deepgram": {
       const STT = await pluginConstructor<stt.STT>(load, "deepgram", "STT");
       return new STT({
@@ -307,7 +307,8 @@ export async function buildVoiceTts(options: {
   const apiKey = requireKey(descriptor, env);
 
   switch (descriptor.provider) {
-    case "kugelaudio":
+    case "kugelaudio": {
+      const { KugelTTS } = await import("./livekit-host/kugel-tts-plugin.js");
       return new KugelTTS({
         apiBase: kugelaudioSpeechBase(env),
         apiKey,
@@ -318,6 +319,7 @@ export async function buildVoiceTts(options: {
         proxyUrl: env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
         ...kugelDictionarySelection(descriptor.options),
       });
+    }
     case "cartesia": {
       const TTS = await pluginConstructor<tts.TTS>(load, "cartesia", "TTS");
       return new TTS({

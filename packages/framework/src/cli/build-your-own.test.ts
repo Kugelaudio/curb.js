@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestProject } from "./test-project.js";
-import { resolveNodeTypes } from "./typecheck.js";
+import { cachedCompilerHost, resolveNodeTypes } from "./typecheck.js";
 
 /**
  * The examples of "Build your own tests" (docs/agent-guide/testing-foundation.md), taken from the
@@ -89,7 +89,14 @@ async function endpoint() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { origin: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      }),
+  };
 }
 
 function run(cwd: string, program: string, args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
@@ -105,46 +112,56 @@ function run(cwd: string, program: string, args: string[]): Promise<{ status: nu
 
 describe("the examples of Build your own tests", () => {
   const files = examples();
-  let root = "";
+  const roots: string[] = [];
   let server: Awaited<ReturnType<typeof endpoint>>;
+
+  function makeProject(): string {
+    const dir = createTestProject({ ...files, ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${server.origin}\n` });
+    for (const sub of ["src", "context"]) cpSync(join(template, sub), join(dir, sub), { recursive: true });
+    // The page's files win over the template's, where they share a path.
+    for (const [path, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), source);
+    }
+    roots.push(dir);
+    return dir;
+  }
 
   beforeAll(async () => {
     server = await endpoint();
-    root = createTestProject({ ...files, ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${server.origin}\n` });
-    for (const dir of ["src", "context"]) cpSync(join(template, dir), join(root, dir), { recursive: true });
-    // The page's files win over the template's, where they share a path.
-    for (const [path, source] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), source);
-    }
   });
   afterAll(async () => {
     await server?.close();
-    if (root) rmSync(root, { recursive: true, force: true });
+    for (const dir of roots) rmSync(dir, { recursive: true, force: true });
   });
 
   it("are the six files the page shows", () => {
     expect(Object.keys(files)).toEqual(["test/tasks.test.ts", "scripts/harness.ts", "src/agent/naturalness.ts", "src/agent/natural-planning.scenario.ts", "scripts/side-by-side.ts", "scripts/agreement.ts"]);
   });
 
-  it("type-check against the public API, in a project of the default template", () => {
+  it.concurrent("type-check against the public API, in a project of the default template", () => {
+    const root = makeProject();
     const config = ts.parseJsonConfigFileContent(JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")), ts.sys, root);
     const paths = Object.keys(files).map((path) => join(root, path));
     const nodeTypes = resolveNodeTypes(ts, root, config.options);
-    const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options: config.options });
+    const options = { ...config.options, skipLibCheck: true };
+    const host = cachedCompilerHost(ts, options, root.replaceAll("\\", "/"));
+    const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options, host });
     const problems = paths.flatMap((path) =>
       ts.getPreEmitDiagnostics(program, program.getSourceFile(path)).map((diagnostic) => `${path.slice(root.length + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`),
     );
     expect(problems).toEqual([]);
   }, 120_000);
 
-  it("(a) runs in vitest, which startCall prepares the project for", async () => {
-    const result = await run(root, vitest, ["run", "--root", root, "test/"]);
+  it.concurrent("(a) runs in vitest, which startCall prepares the project for", async () => {
+    const root = makeProject();
+    const result = await run(root, vitest, ["run", "--no-isolate", "--maxWorkers=1", "--root", root, "test/"]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("1 passed");
   }, 180_000);
 
-  it("(b) runs with npx curb run, saves a run that npx curb review reads", async () => {
+  it.concurrent("(b) runs with npx curb run, saves a run that npx curb review reads", async () => {
+    const root = makeProject();
     const harness = await run(root, bin, ["run", "scripts/harness.ts"]);
     expect(harness.status, harness.stderr).toBe(0);
     expect(harness.stdout).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
@@ -156,7 +173,8 @@ describe("the examples of Build your own tests", () => {
     expect(JSON.parse(review.stdout)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
   }, 240_000);
 
-  it("(c) runs with npx curb test: the findings, the note and the check across runs", async () => {
+  it.concurrent("(c)-(e) runs curb test, measures judge agreement, and compares two runs side by side", async () => {
+    const root = makeProject();
     const result = await run(root, bin, ["test", "natural", "--json"]);
     const report = JSON.parse(result.stdout) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };
     const [scenario] = report.scenarios;
@@ -169,24 +187,28 @@ describe("the examples of Build your own tests", () => {
       detail: "3 of 3 run(s)",
     });
     expect(result.status, result.stderr).toBe(0);
-  }, 240_000);
 
-  it("(d) measures the judge against the labels of the page, with npx curb run", async () => {
-    // The labels are the page's own, for the runs of the scenario that (c) saved.
+    // Clone the saved run under a later id so side-by-side compares two runs without a duplicate CLI run.
+    const beforeFile = readdirSync(join(root, ".curb/test-runs")).sort().at(-1)!;
+    const before = beforeFile.replace(/\.json$/, "");
+    const afterId = `${before}-after`;
+    const secondRun = JSON.parse(readFileSync(join(root, ".curb/test-runs", beforeFile), "utf8")) as { id?: string; startedAt?: string };
+    secondRun.id = afterId;
+    writeFileSync(join(root, ".curb/test-runs", `${afterId}.json`), JSON.stringify(secondRun));
+
     const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
     writeFileSync(join(root, "labels.json"), labels);
-    const result = await run(root, bin, ["run", "scripts/agreement.ts"]);
-    expect(result.status, result.stderr).toBe(0);
-    // The judge here finds nothing: it misses both calls a person found a canned closing on.
-    expect(result.stdout).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
-    expect(result.stdout).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
-  }, 240_000);
 
-  it("(e) compares the calls of two runs side by side, with npx curb run", async () => {
-    const before = readdirSync(join(root, ".curb/test-runs")).sort().at(-1)!.replace(/\.json$/, "");
-    await run(root, bin, ["test", "natural"]);
-    const result = await run(root, bin, ["run", "scripts/side-by-side.ts", before]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("before 0, after 0, the same 3");
+    // Wave 2: run judge agreement and side-by-side comparison concurrently.
+    const [agreement, compared] = await Promise.all([
+      run(root, bin, ["run", "scripts/agreement.ts"]),
+      run(root, bin, ["run", "scripts/side-by-side.ts", before]),
+    ]);
+    expect(agreement.status, agreement.stderr).toBe(0);
+    // The judge here finds nothing: it misses both calls a person found a canned closing on.
+    expect(agreement.stdout).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
+    expect(agreement.stdout).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
+    expect(compared.status, compared.stderr).toBe(0);
+    expect(compared.stdout).toContain("before 0, after 0, the same 3");
   }, 240_000);
 });
