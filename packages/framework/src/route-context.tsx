@@ -7,6 +7,7 @@ export function RouteProvider({ path, children }: { path: string; children: Reac
   return <RoutePathContext.Provider value={path}>{children}</RoutePathContext.Provider>;
 }
 
+/** The path of the skill this component belongs to, or `null` outside a skill. */
 export function useRoutePath() {
   return useContext(RoutePathContext);
 }
