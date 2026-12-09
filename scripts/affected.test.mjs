@@ -37,6 +37,10 @@ test("the manifests the site checks run the website suite with their own suites"
   assert.ok(!affectedSuites(["packages/framework/src/index.ts"]).includes("website"));
 });
 
+test("create-curb tests run only the scaffolder checks", () => {
+  assert.deepEqual(affectedSuites(["packages/create-curb.js/test/scaffold.test.mjs"]), ["scaffolders"]);
+});
+
 test("framework code runs what is built on it", () => {
   assert.deepEqual(affectedSuites(["packages/framework/src/index.ts"]), [
     "framework",
