@@ -3,6 +3,10 @@ import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadAgentDefinition } from "../agent.node.js";
+import { experimentDeclarations } from "../experiments.js";
+import { goalDeclarations } from "../goals.js";
+import { hookDeclarations } from "../hooks.js";
 import {
   bundleAgentDeclarations,
   bundleRequiredSecrets,
@@ -125,12 +129,35 @@ describe("the agent's goals and experiments", () => {
   };
   const BOOKED = 'export const agent = { app: () => null, goals: { booked: { tool: "book_slot" } } };\n';
 
-  it.concurrent("finishes when the agent module leaves a timer running at import", async () => {
-    const root = projectWith(`setInterval(() => {}, 60_000);\n${BOOKED}`);
+  it.concurrent("finishes when the agent module leaves a timer running at import and sorts goals, experiments, and hooks", async () => {
+    const root = projectWith(`
+      setInterval(() => {}, 60_000);
+      export const agent = {
+        app: () => null,
+        goals: {
+          felt_easy: { description: "Booking felt easy", judge: "The caller says booking was easy." },
+          booked: { tool: "book_slot" },
+        },
+        experiments: { greeting: { variants: { formal: 1, casual: 3 }, fromClient: "greeting" } },
+        afterEvaluation: async () => {},
+        afterCall: async () => {},
+      };
+    `);
     try {
       const started = Date.now();
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toMatchObject({
-        goals: [{ name: "booked" }],
+      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual({
+        goals: [
+          { name: "booked", kind: "tool", tool: "book_slot" },
+          { name: "felt_easy", description: "Booking felt easy", kind: "judge", criterion: "The caller says booking was easy." },
+        ],
+        experiments: [
+          {
+            name: "greeting",
+            variants: [{ name: "casual", weight: 3 }, { name: "formal", weight: 1 }],
+            fromClient: "greeting",
+          },
+        ],
+        hooks: ["afterCall", "afterEvaluation"],
       });
       expect(Date.now() - started).toBeLessThan(20_000);
     } finally {
@@ -226,74 +253,32 @@ describe("the agent's goals and experiments", () => {
     }
   }, 30_000);
 
-  it.concurrent("still fails on a file of the project's own that is missing", async () => {
-    // Used, so the TypeScript transform keeps the import.
+  it("still fails on a file of the project's own that is missing", async () => {
+    // Used, so the TypeScript transform keeps the import; verified directly via loadAgentDefinition
+    // (child-process error IPC is covered by the throwing-import test below).
     const root = projectWith(`import { tools } from "./tools.js";\nexport const probe = tools;\n${BOOKED}`);
     try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-        /cannot load the agent in src\/agent\/ to read its goals and experiments: .*tools/,
-      );
+      await expect(loadAgentDefinition(join(root, "src", "agent"))).rejects.toThrow(/tools/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
-  it.concurrent("reads them from the agent module, sorted by name as the manifest carries them", async () => {
-    const root = projectWith(`
-      export const agent = {
-        app: () => null,
-        goals: {
-          felt_easy: { description: "Booking felt easy", judge: "The caller says booking was easy." },
-          booked: { tool: "book_slot" },
-        },
-        experiments: { greeting: { variants: { formal: 1, casual: 3 }, fromClient: "greeting" } },
-        afterEvaluation: async () => {},
-        afterCall: async () => {},
-      };
-    `);
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual({
-        goals: [
-          { name: "booked", kind: "tool", tool: "book_slot" },
-          { name: "felt_easy", description: "Booking felt easy", kind: "judge", criterion: "The caller says booking was easy." },
-        ],
-        experiments: [
-          {
-            name: "greeting",
-            variants: [{ name: "casual", weight: 3 }, { name: "formal", weight: 1 }],
-            fromClient: "greeting",
-          },
-        ],
-        hooks: ["afterCall", "afterEvaluation"],
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
+  it("is empty lists for an agent that declares none of them", () => {
+    const definition = { app: () => null };
+    expect({
+      goals: goalDeclarations(undefined),
+      experiments: experimentDeclarations(undefined),
+      hooks: hookDeclarations(definition as Parameters<typeof hookDeclarations>[0]),
+    }).toEqual({ goals: [], experiments: [], hooks: [] });
+  });
 
-  it.concurrent("is empty lists for an agent that declares none of them", async () => {
-    const root = projectWith("export const agent = { app: () => null };\n");
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual({
-        goals: [],
-        experiments: [],
-        hooks: [],
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it.concurrent("fails the build on a hook that is not a function, rather than leaving it out of the manifest", async () => {
-    const root = projectWith('export const agent = { app: () => null, afterCall: "https://crm.example.com" };\n');
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-        /defineAgent\(\{ afterCall \}\) is "https:\/\/crm.example.com", not a function/,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
+  it("fails the build on a hook that is not a function, rather than leaving it out of the manifest", () => {
+    const definition = { app: () => null, afterCall: "https://crm.example.com" };
+    expect(() => hookDeclarations(definition as unknown as Parameters<typeof hookDeclarations>[0])).toThrow(
+      /defineAgent\(\{ afterCall \}\) is "https:\/\/crm.example.com", not a function/,
+    );
+  });
 
   it.concurrent("fails the build, naming the file, when the agent module throws on import", async () => {
     const root = projectWith('throw new Error("goals need a database");\nexport const agent = {};\n');

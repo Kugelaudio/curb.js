@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, treeDigest } from "./bundle-digest.js";
-import { runCurbBuild, type BuildResult } from "./index.js";
+import { runCurbBuild } from "./index.js";
 import {
   AGENT,
   DECLARED,
@@ -135,13 +135,13 @@ const edit = (root: string, path: string, next: (current: string) => string): ((
 };
 
 let plainManifest: Buffer;
+let plainTreeDigest: string;
 let plainTraced: { files: number; bytes: number };
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
 let materializedPromise: Promise<void>;
 let cliEscapePromise: Promise<void>;
-let hitMcpPromise: Promise<void>;
 const execFileAsync = promisify(execFile);
 
 /** Native `rm -rf` on POSIX avoids walking tens of thousands of hardlinked node_modules entries
@@ -268,11 +268,15 @@ async function runMaterializedBuild(): Promise<void> {
     const control = join(probe, "control.txt");
     const loads = join(probe, "hit.txt");
     const outDir = join(outRoot, "materialized-hit");
+    // Also mutate mcp.servers.json in the materialized project so one --dependency-layer CLI build
+    // proves strict materialization, changed mcp.servers.json as app content (not a layer escape),
+    // exact updated manifest/treeDigest with unchanged entryDigest, no @vercel/nft load, and clean timer exit.
+    const changedMcp = '{"servers":[{"id":"changed","url":"https://example.invalid/mcp"}]}\n';
+    writeFileSync(join(materializedProject, "mcp.servers.json"), changedMcp);
     const started = Date.now();
 
     // Run the @vercel/nft probe control alongside the materialized CLI build (with an active
-    // timer on agent import) so one CLI build verifies strict materialization, app-only output,
-    // manifest byte-identity, no @vercel/nft load, and clean timer exit together.
+    // timer on agent import).
     const [loaded, child] = await Promise.all([
       runNodeAsync(["--import", register, "-e", 'await import("@vercel/nft")'], {
         cwd: frameworkRoot,
@@ -307,9 +311,15 @@ async function runMaterializedBuild(): Promise<void> {
     expect(written).toContain(layout().mcpServers);
     expect(written.filter((path) => !isApp(path))).toEqual([]);
 
+    const expected = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest;
+    const mcpEntry = expected.files.find((file) => file.path === layout().mcpServers);
+    expect(mcpEntry).toBeDefined();
+    mcpEntry!.digest = sha256(Buffer.from(changedMcp));
+    mcpEntry!.size = Buffer.byteLength(changedMcp);
+    expected.treeDigest = treeDigest(expected.files);
+
     const built = readFileSync(join(outDir, MANIFEST_FILENAME), "utf8");
-    expect(built).toBe(readFileSync(emitManifestPath(), "utf8"));
-    expect((JSON.parse(built) as Manifest).treeDigest).toBe(emitted.treeDigest);
+    expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
     expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
     expect(declaredIn(join(outDir, MANIFEST_FILENAME))).toEqual(DECLARED);
     expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
@@ -331,6 +341,7 @@ beforeAll(async () => {
   spy.recording = false;
   emitReads = [...spy.reads];
   plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
+  plainTreeDigest = plain.treeDigest;
   plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
   removeInBackground(plain.outDir);
 
@@ -380,46 +391,14 @@ beforeAll(async () => {
   })();
   cliEscapePromise.catch(() => {});
 
-  // Now prune projectRoot's node_modules to the recorded build inputs for the --dependency-layer tests,
-  // and kick off the changed-mcp dependency-layer hit build right away while tests begin.
+  // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
   }
-  hitMcpPromise = (async () => {
-    const changed = '{"servers":[{"id":"changed","url":"https://example.invalid/mcp"}]}\n';
-    const undo = edit(projectRoot, "mcp.servers.json", () => changed);
-    try {
-      const hitOut = join(outRoot, "hit-mcp");
-      const hit: BuildResult = await runCurbBuild({ projectRoot, outDir: hitOut, dependencyLayer: descriptorPath });
-      const written = listFiles(hitOut).map((file) => toPosix(relative(hitOut, file)));
-      expect(written).toContain(MANIFEST_FILENAME);
-      expect(written).toContain(layout().mcpServers);
-      expect(written.filter((path) => !isApp(path))).toEqual([]);
-      expect(hit.layers).toEqual({
-        mode: "hit",
-        dependencyFiles: manifest().files.filter((file) => !isApp(file.path)).length,
-        buildInputs: buildInputs().inputs.length,
-      });
-
-      const expected = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as Manifest;
-      const entry = expected.files.find((file) => file.path === layout().mcpServers);
-      expect(entry).toBeDefined();
-      entry!.digest = sha256(Buffer.from(changed));
-      entry!.size = Buffer.byteLength(changed);
-      expected.treeDigest = treeDigest(expected.files);
-
-      const built = readFileSync(join(hitOut, MANIFEST_FILENAME), "utf8");
-      expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
-      expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
-    } finally {
-      undo();
-    }
-  })();
-  hitMcpPromise.catch(() => {});
 }, 600_000);
 
 afterAll(async () => {
-  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise, hitMcpPromise]);
+  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
   await Promise.allSettled([
     ...deferredRemovals,
     fastRm(projectRoot),
@@ -428,8 +407,11 @@ afterAll(async () => {
 });
 
 describe("curb build --emit-layers", () => {
-  it("writes today's artifact byte for byte", () => {
+  it("writes today's artifact byte for byte and reproduces identical treeDigest and files[] across two outDirs", () => {
+    expect(emitted.treeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(emitted.treeDigest).toBe(plainTreeDigest);
     expect(readFileSync(emitManifestPath()).equals(plainManifest)).toBe(true);
+    expect((JSON.parse(plainManifest.toString("utf8")) as Manifest).files).toEqual(manifest().files);
     expect({ files: emitted.tracedFiles, bytes: emitted.tracedBytes }).toEqual(plainTraced);
   });
 
@@ -565,17 +547,13 @@ describe("curb build --dependency-layer", () => {
     expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
   });
 
-  it.concurrent("treats a changed mcp.servers.json as app content, not an escape, writing only app-layer files", async () => {
-    await hitMcpPromise;
-  }, 120_000);
-
   // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the
   // CLI's exit-75 escape contract end to end in a hardlinked sibling copy started in beforeAll.
   it.concurrent("exits 75 from the CLI with one stderr JSON line and leaves --out untouched", async () => {
     await cliEscapePromise;
   }, 180_000);
 
-  it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs", async () => {
+  it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs and treats changed mcp.servers.json as app content", async () => {
     await materializedPromise;
   }, 300_000);
 });
