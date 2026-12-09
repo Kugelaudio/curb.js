@@ -198,7 +198,8 @@ test("steps that write the same files never run side by side", () => {
     .split(/^ {6}- parallel:\n/m)
     .slice(1)
     .map((rest) => [...rest.split(/^ {6}(?! )/m)[0].matchAll(/^ {10}- id: ([\w-]+)/gm)].map((m) => m[1]));
-  assert.ok(groups.some((ids) => ids.includes("framework") && ids.includes("types")));
+  const together = ["framework", "types", "scaffolders", "scripts", "browser"];
+  assert.ok(groups.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
   for (const ids of groups) {
     assert.ok(!(ids.includes("examples") && ids.includes("smoke")), "both build examples/insurance-agent");
     assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
