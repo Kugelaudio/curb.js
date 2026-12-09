@@ -235,7 +235,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }

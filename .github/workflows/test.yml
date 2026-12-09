@@ -62,26 +62,31 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      # Which checks this run needs (scripts/ci-key.mjs), in this job rather than one of its own. The
-      # runner's own Node runs it, so a run with nothing to do sets up nothing.
-      - id: decide
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-          CI_NODE: '22.12'
-        run: node scripts/ci-key.mjs
-      # Node and node_modules arrive side by side. The installed node_modules come back whole when the
-      # lockfile, every workspace manifest, Node, the OS and the install's environment are the same as
-      # in main's last install; npm ci runs only when they are not, so a manifest the lockfile
-      # disagrees with still fails it. The install scripts root allows (esbuild, sharp, ...) write only
-      # inside node_modules. Only main saves.
+      # The setup, side by side. decide picks the checks this run needs (scripts/ci-key.mjs) with the
+      # runner's own Node (setup-node changes the PATH only after the group), in this job rather than
+      # one of its own. The restores do not wait for its answer: waiting costs every run more seconds
+      # than a run with nothing to check spends on them.
+      #
+      # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
+      # the OS and the install's environment are the same as in main's last install; npm ci runs only
+      # when they are not, so a manifest the lockfile disagrees with still fails it. The install
+      # scripts root allows (esbuild, sharp, ...) write only inside node_modules. Only main saves.
+      #
+      # The type check is incremental: its build info and output (never the package's dist/) come back
+      # from main's last run with the same lockfile, tsconfig and Node, and tsgo checks again only what
+      # changed since. A push to main or a dispatch saves them (a push whose type check was reused saves
+      # nothing, so a fresh dispatch warms it); pull requests only read, so they take no cache space.
       - parallel:
+          - id: decide
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+              CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+              CI_NODE: '22.12'
+            run: node scripts/ci-key.mjs
           - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-            if: ${{ steps.decide.outputs.checks != ' ' }}
             with:
               node-version: '22.12'
           - id: modules
-            if: ${{ steps.decide.outputs.checks != ' ' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -89,12 +94,23 @@ jobs:
                 node_modules
                 packages/*/node_modules
                 examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-tsc
+              key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+              restore-keys: |
+                curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
-        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+        run: |
+          npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+          # onnxruntime ships every platform's binaries, about 250 MB that a Linux x64 job never loads
+          # and every later run would download with the cache.
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
       - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -103,25 +119,13 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
       # looks it up by name. Every check runs even after another one failed, so each gets its answer.
       # Runs only when checkout, Node and the install succeeded: every check below needs it, so no
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      # The type check is incremental: its build info and output (never the package's dist/) come back
-      # from main's last run with the same lockfile, tsconfig and Node, and tsc checks again only what
-      # changed since. A push to main or a dispatch saves them (a push whose type check was reused saves
-      # nothing, so a fresh dispatch warms it); pull requests only read, so they take no cache space.
-      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-tsc
-          key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
-          restore-keys: |
-            curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
       # What most pull requests run, side by side, so the job takes about as long as its slowest one.
       # Not with them: package, which builds packages/framework/dist while the scripts suite reads it.
       - parallel:

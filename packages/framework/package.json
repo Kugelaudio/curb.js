@@ -81,7 +81,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsgo -p tsconfig.json",
     "test": "vitest run",
     "server": "node --env-file-if-exists=.env --import tsx src/server/standalone.ts",
     "bridge": "node --env-file-if-exists=.env --import tsx src/server/bridge-main.ts",
@@ -135,6 +135,7 @@
     "@types/react-reconciler": "0.34.1",
     "@types/semver": "7.8.0",
     "@types/ws": "^8.18.2",
+    "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "@vercel/nft": "1.11.15",
     "@vitejs/plugin-react": "6.3.0",
     "@xyflow/react": "12.12.1",
