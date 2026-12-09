@@ -477,6 +477,7 @@ export function setConversationSink(sink: ConversationSink | null): void {
   registeredSink = sink;
   registeredSinkSource = sink ? "registered in code (setConversationSink)" : null;
   sinkLoad = sink ? Promise.resolve() : null;
+  if (sink === null) defaultStore = undefined;
 }
 
 /**
