@@ -273,6 +273,12 @@ async function runMaterializedBuild(): Promise<void> {
     const control = join(probe, "control.txt");
     const loads = join(probe, "hit.txt");
     const outDir = join(outRoot, "materialized-hit");
+    if (!hasStandIns) {
+      // On Node < 22.15 (no stand-ins), this CLI build escapes on `sharp`; pre-seed a sentinel file
+      // so this one CLI run also verifies `--out` is left untouched on exit 75.
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "sentinel"), "left alone\n");
+    }
     // Also mutate mcp.servers.json in the materialized project so one --dependency-layer CLI build
     // proves strict materialization, changed mcp.servers.json as app content (not a layer escape),
     // exact updated manifest/treeDigest with unchanged entryDigest, no @vercel/nft load, and clean timer exit.
@@ -303,8 +309,10 @@ async function runMaterializedBuild(): Promise<void> {
       // Nothing stands in for the natives, so this is the escape, and the build the builder
       // falls back to is the full one beforeAll ran, which holds the declarations.
       expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
+      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
+      expect(lines).toHaveLength(1);
       expect(escapeLines(child.stderr)).toEqual([{ code: "layer_escape", reason: "unresolved_import", path: "sharp" }]);
-      expect(existsSync(outDir)).toBe(false);
+      expect(readdirSync(outDir)).toEqual(["sentinel"]);
       expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
       return;
     }
@@ -362,30 +370,36 @@ beforeAll(async () => {
   managedRunnerOutput.catch(() => {});
   materializedPromise = runMaterializedBuild();
   materializedPromise.catch(() => {});
-  cliEscapePromise = (async () => {
-    const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
-    clonePrunedProject(projectRoot, escapeProject, keep);
-    edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
-    const outDir = join(outRoot, "cli-out");
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, "sentinel"), "left alone\n");
-    try {
-      const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
-        cwd: escapeProject,
-      });
-      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-      expect(lines).toHaveLength(1);
-      expect(JSON.parse(lines[0])).toEqual({
-        code: "layer_escape",
-        reason: "unresolved_import",
-        path: "layer-unused",
-      });
-      expect(readdirSync(outDir)).toEqual(["sentinel"]);
-    } finally {
-      removeInBackground(escapeProject);
-    }
-  })();
+  // On Node < 22.15 (`!hasStandIns`), `runMaterializedBuild()` already exercises the full CLI
+  // exit-75 escape path (including single-line JSON stderr and leaving `sentinel` in `--out`
+  // untouched), so only Node >= 22.15 (where the materialized build succeeds) needs a second CLI
+  // escape build.
+  cliEscapePromise = hasStandIns
+    ? (async () => {
+        const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
+        clonePrunedProject(projectRoot, escapeProject, keep);
+        edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
+        const outDir = join(outRoot, "cli-out");
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, "sentinel"), "left alone\n");
+        try {
+          const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
+            cwd: escapeProject,
+          });
+          expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
+          const lines = child.stderr.split("\n").filter((line) => line.length > 0);
+          expect(lines).toHaveLength(1);
+          expect(JSON.parse(lines[0])).toEqual({
+            code: "layer_escape",
+            reason: "unresolved_import",
+            path: "layer-unused",
+          });
+          expect(readdirSync(outDir)).toEqual(["sentinel"]);
+        } finally {
+          removeInBackground(escapeProject);
+        }
+      })()
+    : materializedPromise;
   cliEscapePromise.catch(() => {});
 
   // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.

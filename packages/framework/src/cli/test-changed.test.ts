@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { says, tasksBundle, steps } from "../test-fixtures/tasks.js";
 import { createTestProject } from "./test-project.js";
 import { parseTestArgs, testCommand, type TestHost, type TestReport } from "./test.js";
@@ -25,7 +25,7 @@ const META = `export const meta = { title: "Orders", description: "Use for order
 
 describe("curb test --changed", () => {
   const roots: string[] = [];
-  afterEach(() => {
+  afterAll(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
@@ -58,7 +58,7 @@ describe("curb test --changed", () => {
     skipped: report.changed?.skipped.map((entry) => `${entry.name}: ${entry.why}`),
   });
 
-  it("runs nothing when nothing the agent runs on changed, and passes", async () => {
+  it.concurrent("runs nothing when nothing the agent runs on changed, and passes", async () => {
     const { root, write } = repository();
     write("README.md", "# notes\n");
     const { code, printed } = await test(root, ["--changed", "HEAD", "--json"]);
@@ -69,7 +69,7 @@ describe("curb test --changed", () => {
     expect(picked(report).skipped).toEqual(["greets: nothing it runs on changed", "orders: nothing it runs on changed"]);
   });
 
-  it("runs a changed skill's scenarios, and those no saved run played, then only those its saved runs opened", async () => {
+  it.concurrent("runs a changed skill's scenarios, and those no saved run played, then only those its saved runs opened", async () => {
     const { root, write } = repository();
     // Changed since the commit before: everything, and no scenario has a saved run yet.
     const first = JSON.parse((await test(root, ["--changed", "HEAD~1", "--json"])).printed) as TestReport;
@@ -94,7 +94,7 @@ describe("curb test --changed", () => {
     expect(text).toContain("  skipped  greets (src/agent/greets.scenario.ts): its saved runs opened no skill");
   });
 
-  it("runs every scenario when the agent level or a skill's meta changed, and only the skill's when its body did", async () => {
+  it.concurrent("runs every scenario when the agent level or a skill's meta changed, and only the skill's when its body did", async () => {
     const { root, write } = repository();
     await test(root, []);
     write("src/agent/orders/skill.tsx", `${META}export default function Orders() { return "changed"; }\n`);
@@ -112,7 +112,7 @@ describe("curb test --changed", () => {
     expect((JSON.parse((await test(root, ["--changed", "HEAD", "--json"])).printed) as TestReport).scenarios.map((entry) => entry.name)).toEqual(["greets", "orders"]);
   });
 
-  it("keeps the filter, and says how to fix a ref git cannot find", async () => {
+  it.concurrent("keeps the filter, and says how to fix a ref git cannot find", async () => {
     const { root, write } = repository();
     write("src/agent/agent.tsx", "export default function App() { return 'changed'; }\n");
     const filtered = JSON.parse((await test(root, ["orders", "--changed", "HEAD", "--json"])).printed) as TestReport;
