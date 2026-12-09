@@ -132,6 +132,30 @@ const readCached = (path) => {
   if (!texts.has(path)) texts.set(path, readFileSync(join(ROOT, path), "utf8"));
   return texts.get(path);
 };
+/** Per-file resolved imports and static flags, cached once per process for default disk reads. */
+const moduleMetaCache = new Map();
+function moduleMeta(file) {
+  let meta = moduleMetaCache.get(file);
+  if (meta) return meta;
+  const text = readCached(file);
+  const specifiers = importsOf(text);
+  const targets = [];
+  for (const specifier of specifiers) {
+    const target = resolve(file, specifier);
+    if (target) targets.push(target);
+  }
+  meta = {
+    targets,
+    spawns: SPAWNS.test(text),
+    locatesItself: LOCATES_ITSELF.test(text),
+    readsLayoutAssets:
+      !(file in LOCATES_ONLY) &&
+      READS_DISK.test(text) &&
+      specifiers.some((specifier) => /(^|\/)layout(\.js)?$/.test(specifier)),
+  };
+  moduleMetaCache.set(file, meta);
+  return meta;
+}
 /** Each test's closure once per list of tracked files (the same list for one decision). */
 const closures = new WeakMap();
 
@@ -176,37 +200,48 @@ function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles
   // Every test runs with the fixture project as its agent project (AGENT_PROJECT_DIR), loaded by a
   // computed import the graph cannot follow: its code, and the framework it imports, count for all.
   for (const path of tracked) if (path.startsWith(FIXTURE_PROJECT) && /\.(ts|tsx|js|mjs)$/.test(path)) add(path);
+  const useMetaCache = read === readCached && !exists;
+  const pkgAssets = packageAssets(tracked);
+  const previewTracked = tracked.filter((path) => PREVIEW_SOURCES.some((prefix) => path.startsWith(prefix)));
   while (queue.length) {
     const file = queue.pop();
-    const text = file === testFile ? testText : read(file);
+    const meta = useMetaCache ? moduleMeta(file) : null;
+    const text = meta ? null : file === testFile ? testText : read(file);
     if (file !== testFile) {
       if (file === BUNDLER) {
         // A build bundles the framework: its entry modules and all they import, and package files.
         for (const root of roots) add(root);
-        for (const path of packageAssets(tracked)) add(path, false);
+        for (const path of pkgAssets) add(path, false);
       } else if (file === PREVIEW_CONFIG) {
         // Vite serves and builds the preview page from these.
         // Code among them runs in the page, so what it imports counts too.
-        for (const path of tracked) if (PREVIEW_SOURCES.some((prefix) => path.startsWith(prefix))) add(path, !/\.test\.tsx?$/.test(path));
+        for (const path of previewTracked) add(path, !/\.test\.tsx?$/.test(path));
       } else if (file.startsWith(`${PACKAGE}bin/`)) {
         // The CLI shim finds the package to read its manifest and run src/cli/main.ts (a root).
-        for (const path of packageAssets(tracked)) add(path, false);
+        for (const path of pkgAssets) add(path, false);
       } else if (file.startsWith(`${PACKAGE}src/test-fixtures/`)) {
         // A fixture that finds files of its own reads fixtures, which every key holds.
-      } else if (judge && LOCATES_ITSELF.test(text) && !(file in LOCATES_ONLY)) {
+      } else if (judge && (meta ? meta.locatesItself : LOCATES_ITSELF.test(text)) && !(file in LOCATES_ONLY)) {
         return { files: seen, broad: true, why: `${file} finds files of its package at run time` };
       }
-      if (!(file in LOCATES_ONLY) && READS_DISK.test(text) && importsOf(text).some((specifier) => /(^|\/)layout(\.js)?$/.test(specifier))) {
-        for (const path of packageAssets(tracked)) add(path, false);
+      const readsLayout = meta
+        ? meta.readsLayoutAssets
+        : !(file in LOCATES_ONLY) && READS_DISK.test(text) && importsOf(text).some((specifier) => /(^|\/)layout(\.js)?$/.test(specifier));
+      if (readsLayout) {
+        for (const path of pkgAssets) add(path, false);
       }
     }
     // A module that starts a process (often the CLI shim) reaches what that process loads.
-    if (file !== testFile && SPAWNS.test(text)) for (const root of roots) add(root);
-    for (const specifier of importsOf(text)) {
-      const target = resolve(file, specifier, exists);
-      // null: a package (the lockfile is in every key). undefined: text inside a string (a project
-      // a test writes); a real import that resolves to nothing would fail its test.
-      if (target) add(target);
+    if (file !== testFile && (meta ? meta.spawns : SPAWNS.test(text))) for (const root of roots) add(root);
+    if (meta) {
+      for (const target of meta.targets) add(target);
+    } else {
+      for (const specifier of importsOf(text)) {
+        const target = resolve(file, specifier, exists);
+        // null: a package (the lockfile is in every key). undefined: text inside a string (a project
+        // a test writes); a real import that resolves to nothing would fail its test.
+        if (target) add(target);
+      }
     }
   }
   return { files: seen, broad: false };
@@ -230,16 +265,24 @@ export const MAIN_ONLY = {
   [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
 };
 
+const integrationCache = new Map();
+const codeTargetsCache = new Map();
+
 /** An integration test: one that starts Node (the CLI, a fork, a worker) or builds (its own imports reach the bundler).
  * These run on main and in the release; a pull request runs the others. */
 export function isIntegration(testFile, options = {}) {
   const read = options.read ?? readCached;
+  if (read === readCached && integrationCache.has(testFile)) return integrationCache.get(testFile);
   // By what the test does, never because the graph cannot judge it (that only makes it run on
   // every pull request): it starts Node itself, or its own imports reach the bundler.
-  if (testFile in MAIN_ONLY) return true;
-  const text = read(testFile);
-  if (STARTS_NODE.test(text) && STARTS_PROCESS.test(text)) return true;
-  return importsOnly(testFile, read).has(BUNDLER);
+  let result;
+  if (testFile in MAIN_ONLY) result = true;
+  else {
+    const text = read(testFile);
+    result = (STARTS_NODE.test(text) && STARTS_PROCESS.test(text)) || importsOnly(testFile, read).has(BUNDLER);
+  }
+  if (read === readCached) integrationCache.set(testFile, result);
+  return result;
 }
 
 /** The modules a file imports, and theirs: only import statements, no paths it names as data. */
@@ -249,11 +292,29 @@ function importsOnly(testFile, read) {
   while (queue.length) {
     const file = queue.pop();
     if (!/\.(ts|tsx|js|mjs)$/.test(file)) continue;
-    // Code only: a type-only import or a vi.mock target runs nothing of the module.
-    const code = read(file).replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "").replace(/vi\.(mock|importMock)\([^)]*\)/g, "");
-    for (const specifier of importsOf(code)) {
-      const target = resolve(file, specifier);
-      if (target && !seen.has(target)) {
+    let targets;
+    if (read === readCached) {
+      targets = codeTargetsCache.get(file);
+      if (!targets) {
+        const code = read(file).replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "").replace(/vi\.(mock|importMock)\([^)]*\)/g, "");
+        targets = [];
+        for (const specifier of importsOf(code)) {
+          const target = resolve(file, specifier);
+          if (target) targets.push(target);
+        }
+        codeTargetsCache.set(file, targets);
+      }
+    } else {
+      // Code only: a type-only import or a vi.mock target runs nothing of the module.
+      const code = read(file).replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "").replace(/vi\.(mock|importMock)\([^)]*\)/g, "");
+      targets = [];
+      for (const specifier of importsOf(code)) {
+        const target = resolve(file, specifier);
+        if (target) targets.push(target);
+      }
+    }
+    for (const target of targets) {
+      if (!seen.has(target)) {
         seen.add(target);
         queue.push(target);
       }
