@@ -68,4 +68,10 @@ if (!fromSource) {
 // Dynamic imports so TSX_TSCONFIG_PATH is set before tsx reads it.
 const { register } = await import("tsx/esm/api");
 register();
-await import(fromSource ? "../src/cli/main.ts" : "../dist/cli.js");
+if (fromSource && process.argv[2] === "build-declarations") {
+  // Fast path for the internal declarations probe child: skip loading unrelated CLI commands.
+  const { runDeclarationsChild } = await import("../src/bundler/declarations-child.ts");
+  await runDeclarationsChild(process.argv[3]);
+} else {
+  await import(fromSource ? "../src/cli/main.ts" : "../dist/cli.js");
+}

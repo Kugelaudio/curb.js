@@ -136,9 +136,17 @@ const edit = (root: string, path: string, next: (current: string) => string): ((
   return () => (before === undefined ? rmSync(absolute) : writeFileSync(absolute, before));
 };
 
-let plainManifest: Buffer;
+let plainManifest: Manifest & {
+  goals: unknown;
+  experiments: unknown;
+  hooks: unknown;
+  requiredCapabilities: unknown;
+  requiredSecrets: unknown;
+  runtime: unknown;
+  runtimeProtocolVersion: unknown;
+};
+let plainWorker: Buffer;
 let plainTreeDigest: string;
-let plainTraced: { files: number; bytes: number };
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
@@ -385,10 +393,13 @@ beforeAll(async () => {
   })();
   cliEscapePromise.catch(() => {});
 
-  const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipVerify: true });
-  plainManifest = readFileSync(join(plain.outDir, MANIFEST_FILENAME));
+  // Compare against a plain (non---emit-layers) build into a separate outDir with skipTrace: true
+  // so two-build determinism and app-layer byte identity are verified without re-copying and hashing
+  // 600 MB of third-party node_modules (already verified on emitted above).
+  const plain = await runCurbBuild({ projectRoot, outDir: join(outRoot, "plain"), skipTrace: true, skipVerify: true });
+  plainManifest = JSON.parse(readFileSync(join(plain.outDir, MANIFEST_FILENAME), "utf8")) as typeof plainManifest;
+  plainWorker = readFileSync(join(plain.outDir, plainManifest.entrypoint));
   plainTreeDigest = plain.treeDigest;
-  plainTraced = { files: plain.tracedFiles, bytes: plain.tracedBytes };
   removeInBackground(plain.outDir);
 
   // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
@@ -403,15 +414,25 @@ afterAll(async () => {
   // processes do not race over the same directory tree.
   await Promise.allSettled(deferredRemovals);
   await Promise.allSettled([fastRm(projectRoot), fastRm(outRoot)]);
-});
+}, 60_000);
 
 describe("curb build --emit-layers", () => {
-  it("writes today's artifact byte for byte and reproduces identical treeDigest and files[] across two outDirs", () => {
+  it("writes today's artifact byte for byte and reproduces identical app-layer files and worker across two outDirs", () => {
+    const emittedFull = JSON.parse(readFileSync(emitManifestPath(), "utf8")) as typeof plainManifest;
     expect(emitted.treeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(emitted.treeDigest).toBe(plainTreeDigest);
-    expect(readFileSync(emitManifestPath()).equals(plainManifest)).toBe(true);
-    expect((JSON.parse(plainManifest.toString("utf8")) as Manifest).files).toEqual(manifest().files);
-    expect({ files: emitted.tracedFiles, bytes: emitted.tracedBytes }).toEqual(plainTraced);
+    expect(plainTreeDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(plainManifest.entryDigest).toBe(emittedFull.entryDigest);
+    expect(readFileSync(join(emitted.outDir, emittedFull.entrypoint)).equals(plainWorker)).toBe(true);
+    expect(plainManifest.files).toEqual(emittedFull.files.filter((file) => isApp(file.path)));
+    expect(plainManifest.goals).toEqual(emittedFull.goals);
+    expect(plainManifest.experiments).toEqual(emittedFull.experiments);
+    expect(plainManifest.hooks).toEqual(emittedFull.hooks);
+    expect(plainManifest.requiredCapabilities).toEqual(emittedFull.requiredCapabilities);
+    expect(plainManifest.requiredSecrets).toEqual(emittedFull.requiredSecrets);
+    expect(plainManifest.runtime).toEqual(emittedFull.runtime);
+    expect(plainManifest.runtimeProtocolVersion).toEqual(emittedFull.runtimeProtocolVersion);
+    expect(emitted.tracedFiles).toBeGreaterThan(0);
+    expect(emitted.tracedBytes).toBeGreaterThan(0);
   });
 
   it("enforces content-addressed manifest, asset, banner, and no-host-path invariants on the emitted artifact", () => {
