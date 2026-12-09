@@ -335,6 +335,8 @@ test("the framework step runs everything without a list, and the listed files in
   assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
   assert.match(testYml, /exec npm test --workspace packages\/framework -- \$FILES/);
   assert.match(testYml, /name: pass-\$\{\{ steps\.decide\.outputs\.key_framework_unit \}\}/);
+  // The two framework uploads run side by side, so the second must not upload the first one's name.
+  assert.match(testYml, /steps\.decide\.outputs\.key_framework_unit != steps\.decide\.outputs\.key_framework \}\}/);
 });
 
 test("main reuses a PR's full unit-test proof and runs only the remaining integration files while uploading the full proof", async () => {
