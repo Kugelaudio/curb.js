@@ -90,6 +90,7 @@ export type KugelaudioLlmOptions = {
 /** The `reasoning_effort` values KugelAudio's AI gateway takes. */
 const KUGELAUDIO_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** Options of `kugelaudio.tts()`, all optional. Key: `KUGELAUDIO_API_KEY`. */
 export type KugelaudioTtsOptions = {
   /** KugelAudio voice id. Default: the voice of `language`, {@link defaultKugelVoice}. */
   voice?: number;
