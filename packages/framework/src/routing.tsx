@@ -30,6 +30,7 @@ export type SkillMeta = {
   info?: z.ZodObject;
 };
 
+/** One skill route: its path and the component that renders it. */
 export type AgentRoute = {
   path: string;
   Component: ComponentType;
