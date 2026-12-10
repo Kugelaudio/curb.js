@@ -38,6 +38,7 @@ import type { SemanticNode } from "./types.js";
 
 export type { ProviderSettings };
 
+/** Which provider of a conversation: "llm", "stt" or "tts". */
 export type ProviderSlot = keyof ProviderSettings;
 
 const SLOTS: readonly ProviderSlot[] = ["llm", "stt", "tts"];
