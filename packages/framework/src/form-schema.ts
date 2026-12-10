@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
 import { ToolInputError, type FieldDefinition, type JsonSchemaNode } from "./types.js";
 
+/** Any `z.object(...)` schema, of any shape. */
 export type ZodObjectSchema = z.ZodObject<z.ZodRawShape>;
 
 /** The most problems one refusal lists; the model fixes those and calls again. */
