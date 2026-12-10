@@ -170,6 +170,7 @@ export type OpenaiCompatibleOptions = {
   /** The endpoint's OpenAI-compatible base URL, e.g. "http://127.0.0.1:11434/v1". Its key,
    * when it needs one, is `AGENT_LLM_API_KEY` (else `OPENAI_API_KEY`). */
   baseURL: string;
+  /** The model id, as the endpoint names it. */
   model: string;
   /** How long a reasoning model thinks, sent as `reasoning_effort`. "none" switches thinking
    * off on endpoints that take it (OpenAI, among others). Unset: the endpoint's default. */
