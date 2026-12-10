@@ -34,6 +34,7 @@ export type RegionProps = {
   [key: string]: unknown;
 };
 
+/** One named part of a pattern block, kept structured until the block's compiler reads it. */
 export function Region({ name, children, ...data }: RegionProps) {
   return (
     <agent-region name={name} {...data}>
