@@ -7,6 +7,7 @@
  * components whose selected value actually changed.
  */
 
+/** The external session values `useAgentInfo` selects from, by key. */
 export type AgentInfo = Readonly<Record<string, unknown>>;
 
 export class AgentInfoStore {
