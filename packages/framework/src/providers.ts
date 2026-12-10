@@ -345,6 +345,8 @@ function s2sOptions(factory: string, options: OpenaiS2sOptions | undefined): Ope
 /** A language tag: "de", "de-DE", "pt-BR". */
 const LANGUAGE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
+/** KugelAudio's providers: a language model, web search, text-to-speech, speech-to-text and
+ * turn taking. */
 export const kugelaudio = {
   /** A model of KugelAudio's AI gateway. Key: `KUGELAUDIO_API_KEY`; endpoint:
    * `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com, plus `/v1/ai`. */
