@@ -24,6 +24,8 @@ declare module "react" {
   }
 }
 
+/** What `<Procedure>` takes. `currentStep` makes it controlled; otherwise it starts at
+ * `initialStep` (1) and keeps its own count. Steps count from 1. */
 export type ProcedureProps = SiteElementProps & {
   title: string;
   initialStep?: number;
@@ -41,6 +43,7 @@ export type ProcedureProps = SiteElementProps & {
   completed?: ReactNode;
 };
 
+/** What `<Step>` takes: the step's title, and its instructions as children. */
 export type StepProps = SiteElementProps & {
   title: string;
 };
