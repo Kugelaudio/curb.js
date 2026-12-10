@@ -340,6 +340,7 @@ export function ErrorMessage({ source, children }: ErrorMessageProps) {
   return <agent-error source={source}>{children}</agent-error>;
 }
 
+/** Props of `<Mcp>`: one MCP server, or every registered one. */
 export type McpProps = {
   /** Server id — also the tool namespace (`<id>__<tool>`) and the credential
    * key (OAuth tokens live at `.mcp-auth/<id>.json`; a bearer token can come
