@@ -173,11 +173,15 @@ function mainPush({ event, changed, named }) {
   return !changed && event === "push" && !named;
 }
 
-/** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but the
- * release-only ones and the static browser build, which publish.yml runs. */
+/** The suites a push to main also leaves to the release: they build whole projects (the static
+ * browser build, and the scaffolders suite, which builds every starter template). */
+const NOT_ON_MAIN = [...RELEASE_ONLY, "browser", "scaffolders"];
+
+/** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but
+ * NOT_ON_MAIN, which publish.yml runs. */
 export function runSuites({ event, changed, named }) {
   if (changed) return pullRequestSuites(changed);
-  if (mainPush({ event, changed, named })) return SUITES.filter((suite) => suite !== "browser" && !RELEASE_ONLY.includes(suite));
+  if (mainPush({ event, changed, named })) return SUITES.filter((suite) => !NOT_ON_MAIN.includes(suite));
   return SUITES;
 }
 

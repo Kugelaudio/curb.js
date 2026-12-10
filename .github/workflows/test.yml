@@ -7,8 +7,8 @@ name: test
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
 # or package, and a change inside the framework, not its public surface, not for browser either. A
-# push to main runs unit tests only: every suite but those four and browser, and of the framework the
-# unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
+# push to main runs unit tests only: every suite but those four, browser and scaffolders, and of the
+# framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
 # fails; a dispatch runs everything. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
 # uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
