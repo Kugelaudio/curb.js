@@ -58,6 +58,7 @@ export type AgentToolMessage = {
   contextDiff: string[];
 };
 
+/** One message of the conversation: from the user, from the assistant, or a tool's result. */
 export type AgentChatMessage = AgentUserMessage | AgentAssistantMessage | AgentToolMessage;
 
 export type AgentRunRequest = {
