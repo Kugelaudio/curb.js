@@ -167,13 +167,24 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
 }
 
+/** test.yml's run of a push to main, which keeps to unit tests. publish.yml names its suites in
+ * CI_SUITES, so it still gets those; so does a dispatch of test.yml. */
+function mainPush({ event, changed, named }) {
+  return !changed && event === "push" && !named;
+}
+
 /** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but the
- * release-only ones. publish.yml names its suites in CI_SUITES, so it still gets those; so does a
- * dispatch of test.yml. */
+ * release-only ones and the static browser build, which publish.yml runs. */
 export function runSuites({ event, changed, named }) {
   if (changed) return pullRequestSuites(changed);
-  if (event === "push" && !named) return SUITES.filter((suite) => !RELEASE_ONLY.includes(suite));
+  if (mainPush({ event, changed, named })) return SUITES.filter((suite) => suite !== "browser" && !RELEASE_ONLY.includes(suite));
   return SUITES;
+}
+
+/** The framework test files a push to main runs: the unit tests, since the integration tests run in
+ * the release. null: this run is not a push to main. */
+export function pushedFrameworkFiles({ event, changed, named, unit }) {
+  return mainPush({ event, changed, named }) ? unit : null;
 }
 
 /** The files that may share one module cache per worker (vitest --no-isolate) and those that run
@@ -232,7 +243,7 @@ export async function decide({
       const check =
         original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
       if (check.files && !check.files.length) {
-        return { ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" };
+        return { ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run in the release" };
       }
       const key = checkKey(check, entries, env);
       if (!affected.includes(inputSuite(check.suite))) {
@@ -354,8 +365,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
-  // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
-  // release, which run every test file.
+  // A push to main runs every unit test file. The integration tests (processes, builds) run in the
+  // release and on a dispatch, which run every test file.
   let frameworkFiles = null;
   let frameworkSplit = null;
   let frameworkUnitFiles = null;
@@ -371,8 +382,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       frameworkSplit = { shared, isolated };
       console.log(
         `framework: ${picked} of ${total} test files reach the change; ` +
-          `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
+          `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests in the release`,
       );
+    }
+    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: groups.unit });
+    if (pushed) {
+      frameworkFiles = pushed;
+      frameworkSplit = splitByIsolation(pushed);
+      console.log(`framework: ${pushed.length} unit test files run here, ${groups.integration.length} integration files in the release`);
     }
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
