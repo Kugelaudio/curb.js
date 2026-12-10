@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, decide, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -92,6 +93,7 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
   const site = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
   assert.notEqual(key(site, { "packages/framework/src/cli/main.ts": "m2" }), key(site));
   assert.notEqual(key(site, { "packages/create-curb.js/templates/default/AGENTS.md": "a2" }), key(site));
+  assert.equal(key(site, { "packages/framework/src/index.ts": "src2" }), key(site), "the site is not built on the framework");
   // The site reads CHANGELOG.md, which affected.mjs ignores.
   const website = { suite: "website", runsOn: "ubuntu-24.04", node: "24" };
   assert.notEqual(key(website, { "CHANGELOG.md": "c2" }), key(website));
@@ -103,6 +105,23 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
     const check = { suite, runsOn: "ubuntu-24.04", node: suite === "website" ? "24" : "22.12" };
     assert.equal(key(check, { "packages/framework/src/new.test.ts": "t1" }), key(check), `${suite} ignores framework test`);
     assert.equal(key(check, { "packages/framework/vitest.config.ts": "vc1" }), key(check), `${suite} ignores vitest config`);
+  }
+});
+
+test("the website key holds every repo file a website source names", () => {
+  const root = new URL("../", import.meta.url);
+  const tracked = gitEntries(fileURLToPath(root));
+  const held = new Set(suiteInputs("website", tracked).map(({ path }) => path));
+  const named = new Set();
+  for (const { path } of tracked.filter(({ path }) => /^website\/.*\.(ts|mjs|astro)$/.test(path))) {
+    const source = readFileSync(new URL(path, root), "utf8");
+    for (const [, name] of source.matchAll(/['"`](?:\.\.?\/)*((?:packages\/|CHANGELOG|README)[\w./-]*)['"`]/g)) named.add(name);
+  }
+  assert.ok(named.has("packages/framework/src/cli/main.ts"), "the scan finds the site's reads");
+  for (const name of named) {
+    // A name is a file or a directory the site reads whole; a bare `README.md` may be a guide page.
+    const files = tracked.filter(({ path }) => path === name || path.startsWith(`${name}/`));
+    for (const { path } of files) assert.ok(held.has(path), `${path} is read by the website and not in its key`);
   }
 });
 

@@ -46,7 +46,7 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
 const PACKAGES = /^packages\//;
 /** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
  * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
- * browser, package, or website suites (the `framework`, `types`, and `scripts` suites still hash
+ * browser, or package suites (the `framework`, `types`, and `scripts` suites still hash
  * all of packages/). create-curb's tests are not published either; only `scaffolders` runs them. */
 const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$|packages\/create-curb\.js\/test\/)packages\//;
 export const READS = {
@@ -58,7 +58,15 @@ export const READS = {
   smoke: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
   browser: [PACKAGES_RUNTIME, /^scripts\//],
   package: [PACKAGES_RUNTIME, /^scripts\//],
-  website: [PACKAGES_RUNTIME, /^website\//, /^[^/]+\.md$/],
+  // The site does not build on the framework: it reads these files, and no others.
+  website: [
+    /^website\//,
+    /^[^/]+\.md$/,
+    /^packages\/framework\/docs\/agent-guide\//,
+    /^packages\/(framework|create-curb\.js)\/(package\.json|README\.md)$/,
+    /^packages\/create-curb\.js\/templates\/default\/AGENTS\.md$/,
+    /^packages\/framework\/src\/cli\/main\.ts$/,
+  ],
 };
 
 /** The input entries of a suite, from `gitEntries`. */
