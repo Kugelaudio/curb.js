@@ -39,6 +39,7 @@ export type AuthoringDiagnosticCode =
 
 export type AuthoringDiagnosticSeverity = "error" | "warning";
 
+/** Where an authoring diagnostic points. Every field is optional. */
 export type AuthoringLocation = {
   /** Agent folder id, when the diagnostic belongs to a discovered agent. */
   agentId?: string;
