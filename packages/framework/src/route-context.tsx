@@ -39,6 +39,7 @@ export function RouterProvider({
   return <RouterContext.Provider value={router}>{children}</RouterContext.Provider>;
 }
 
+/** The runtime's router, for loading a skill from code. Throws outside an agent runtime. */
 export function useRouter(): AgentRouterApi {
   const router = useContext(RouterContext);
   if (!router) {
