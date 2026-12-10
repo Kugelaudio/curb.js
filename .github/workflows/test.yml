@@ -7,8 +7,9 @@ name: test
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
 # or package, and a change inside the framework, not its public surface, not for browser either. A
-# push to main asks for every suite but those four: publish.yml runs them on the commit it publishes
-# and publishes nothing when one fails; a dispatch runs everything. Of what a run asks for,
+# push to main runs unit tests only: every suite but those four and browser, and of the framework the
+# unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
+# fails; a dispatch runs everything. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
 # uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
 # proofs, and publish.yml's verify job reuses the proofs of both.
@@ -133,9 +134,8 @@ jobs:
           - id: framework
             name: npm test --workspace packages/framework
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
-            # On a pull request, runs the unit test files its change reaches; on main, runs all files
-            # (or only the integration files when the pull request already proved every unit test
-            # for this exact tree). vitest.config.ts runs shared files with isolate:false and
+            # On a pull request, runs the unit test files its change reaches; on main, every unit
+            # test file; on a dispatch, all files. vitest.config.ts runs shared files with isolate:false and
             # stateful files with isolate:true in one slowest-first pass across all cores.
             env:
               FILES: ${{ steps.decide.outputs.files_framework }}
@@ -351,8 +351,8 @@ jobs:
           echo "test: $TEST, website: $WEBSITE"
           [ "$TEST" = success ]
           [ "$WEBSITE" = success ] || [ "$WEBSITE" = skipped ]
-      # Main runs the integration tests a pull request leaves out, so a failure here belongs to the
-      # pull request that merged it: its author gets a comment with this run.
+      # Main runs the unit tests on the merged result, so a failure here belongs to the pull request
+      # that merged it: its author gets a comment with this run.
       - name: Tell the merged pull request's author
         if: ${{ failure() && github.event_name == 'push' }}
         env:
@@ -363,4 +363,4 @@ jobs:
           pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq 'map(select(.merged_at != null)) | .[0] // empty | "\(.number) \(.user.login)"' 2>/dev/null || true)
           [ -n "$pr" ] || { echo "no merged pull request has $SHA"; exit 0; }
           read -r number author <<< "$pr"
-          gh pr comment "$number" -R "$GITHUB_REPOSITORY" --body "@$author the test workflow failed on main after this pull request merged ($SHA): $RUN. Main runs the integration tests a pull request leaves out; please fix or revert."
+          gh pr comment "$number" -R "$GITHUB_REPOSITORY" --body "@$author the test workflow failed on main after this pull request merged ($SHA): $RUN. Please fix or revert."

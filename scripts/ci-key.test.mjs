@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, runSuites, splitByIsolation } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -192,7 +192,12 @@ test("the release runs what a push to main leaves out, and nothing is published 
     RELEASE_ONLY.filter((suite) => onMain.includes(suite)),
     [],
   );
-  assert.ok(onMain.includes("framework") && onMain.includes("browser"));
+  assert.deepEqual(onMain, ["framework", "scaffolders", "scripts", "website"]);
+  // Of the framework, a push to main runs the unit files; the release and a dispatch run every file.
+  const unit = ["src/a.test.ts"];
+  assert.deepEqual(pushedFrameworkFiles({ event: "push", changed: null, unit }), unit);
+  assert.equal(pushedFrameworkFiles({ event: "push", changed: null, named: ["framework"], unit }), null);
+  assert.equal(pushedFrameworkFiles({ event: "workflow_dispatch", changed: null, unit }), null);
   // A dispatch of test.yml runs everything.
   const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
@@ -204,6 +209,9 @@ test("the release runs what a push to main leaves out, and nothing is published 
     assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
     assert.match(publishYml, new RegExp(`id: ${suite}\n        if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
   }
+  // So are the browser build and the framework's integration tests: verify runs all framework files.
+  assert.ok(verifies.includes("browser") && verifies.includes("framework"));
+  assert.match(publishYml, /\n        run: npm test --workspace packages\/framework\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
   assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|check:compat|smoke:self-host|release-install)/);
@@ -299,14 +307,14 @@ test("a pull request's framework check runs the test files its change reaches, a
   assert.equal(JSON.parse(matrices(all).linux).include[0].files_framework, undefined, "no list: every file");
   const none = await decide({ checks, affected: ["framework"], entries: entries(), env: image, proven: async () => null, frameworkFiles: [] });
   assert.equal(framework(none).run, false);
-  assert.equal(framework(none).why, "no unit test reaches the change; the integration tests run on main");
+  assert.equal(framework(none).why, "no unit test reaches the change; the integration tests run in the release");
   assert.equal(none.find((c) => c.suite === "types").run, true, "the type check still runs");
 });
 
 test("a pull request runs the unit tests its change reaches, and the CLI smoke test only for a CLI change", () => {
   const core = pullRequestFrameworkFiles(["packages/framework/src/components.tsx"]);
   assert.ok(core.files.includes("src/compiler.test.tsx"), "a unit test it reaches");
-  assert.ok(!core.files.includes("src/cli/check.test.ts"), "integration tests run on main");
+  assert.ok(!core.files.includes("src/cli/check.test.ts"), "integration tests run in the release");
   assert.ok(!core.files.includes("src/cli/args.test.ts"), "no smoke without a CLI change");
   const cli = pullRequestFrameworkFiles(["packages/framework/src/cli/info.ts"]);
   assert.ok(cli.files.includes("src/cli/args.test.ts"), "the CLI smoke test");
