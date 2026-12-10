@@ -55,6 +55,7 @@ export interface CallbackRequest {
   summary: string;
 }
 
+/** What `<Handoff>` takes: who to put the caller through to, when, and what to do otherwise. */
 export interface HandoffProps {
   /** The number a person answers, international format: "+493012345678". */
   to: string;
