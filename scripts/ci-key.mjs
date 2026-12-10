@@ -114,12 +114,12 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/vite\//,
 ];
 
-/** The suites that build or pack whole projects, about 100 s together. A pull request does not ask for
- * them because of framework source: every push to main runs them, and publish.yml runs any of them
- * that has no proof for the commit before it tags. */
-export const MAIN_ONLY = ["examples", "compat", "smoke", "package"];
+/** The suites that build or pack whole projects, about 100 s together. A push to main does not run
+ * them, and a pull request does not ask for them because of framework source: publish.yml runs each of
+ * them on the commit it publishes, and a failure blocks the publish. */
+export const RELEASE_ONLY = ["examples", "compat", "smoke", "package"];
 
-/** The framework files whose changes wait for main for those suites. What builds the tarball
+/** The framework files whose changes wait for the release for those suites. What builds the tarball
  * (scripts/, tsconfig, the manifest, licenses) still asks for them on the pull request. */
 const FRAMEWORK_SOURCE = /^packages\/framework\/(src|bin)\//;
 
@@ -127,7 +127,7 @@ const FRAMEWORK_SOURCE = /^packages\/framework\/(src|bin)\//;
 const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join(" ");
 
 /** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
- * framework rule covers asks for no MAIN_ONLY suite when it is source, and for the framework's own
+ * framework rule covers asks for no RELEASE_ONLY suite when it is source, and for the framework's own
  * suites only when it is not public surface. A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
@@ -137,7 +137,7 @@ export function pullRequestSuites(files) {
     const source = generic && FRAMEWORK_SOURCE.test(file);
     for (const suite of affectedSuites([file])) {
       if (internal && DEPENDENTS.includes(suite)) continue;
-      if (source && MAIN_ONLY.includes(suite)) continue;
+      if (source && RELEASE_ONLY.includes(suite)) continue;
       suites.add(suite);
     }
   }
@@ -165,6 +165,15 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
   const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+}
+
+/** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but the
+ * release-only ones. publish.yml names its suites in CI_SUITES, so it still gets those; so does a
+ * dispatch of test.yml. */
+export function runSuites({ event, changed, named }) {
+  if (changed) return pullRequestSuites(changed);
+  if (event === "push" && !named) return SUITES.filter((suite) => !RELEASE_ONLY.includes(suite));
+  return SUITES;
 }
 
 /** The files that may share one module cache per worker (vitest --no-isolate) and those that run
@@ -339,9 +348,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     event === "pull_request"
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
-  const affected = changed ? pullRequestSuites(changed) : SUITES;
-  // A job decides only its own group of Linux suites (test.yml).
+  // publish.yml and the website job name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
+  const affected = runSuites({ event, changed, named: suites });
   const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.

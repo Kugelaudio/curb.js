@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { MAIN_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, splitByIsolation } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, decide, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, runSuites, splitByIsolation } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -166,10 +166,10 @@ test("a framework-internal change asks a pull request for the framework's own su
     for (const suite of ["scaffolders", "scripts", "browser"]) {
       assert.ok(pullRequestSuites([file]).includes(suite), `${file} asks for ${suite}`);
     }
-    // Source waits for main for the suites that build or pack whole projects; what builds or ships
+    // Source waits for the release for the suites that build or pack whole projects; what builds or ships
     // the tarball beside it does not.
     const waits = /^packages\/framework\/(src|bin)\//.test(file);
-    for (const suite of MAIN_ONLY) {
+    for (const suite of RELEASE_ONLY) {
       assert.equal(pullRequestSuites([file]).includes(suite), !waits, `${file} and ${suite}`);
     }
   }
@@ -185,17 +185,31 @@ test("a framework-internal change asks a pull request for the framework's own su
   assert.ok(pullRequestSuites([".github/workflows/test.yml"]).includes("package"));
 });
 
-test("main runs what a pull request leaves out, and nothing is tagged without it", () => {
-  assert.deepEqual(MAIN_ONLY, ["examples", "compat", "smoke", "package"]);
+test("the release runs what a push to main leaves out, and nothing is published without it", () => {
+  assert.deepEqual(RELEASE_ONLY, ["examples", "compat", "smoke", "package"]);
+  const onMain = runSuites({ event: "push", changed: null });
+  assert.deepEqual(
+    RELEASE_ONLY.filter((suite) => onMain.includes(suite)),
+    [],
+  );
+  assert.ok(onMain.includes("framework") && onMain.includes("browser"));
+  // A dispatch of test.yml runs everything.
+  const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
   const verifies = publishYml.match(/CI_SUITES: (.*)/)[1].split(" ");
-  for (const suite of MAIN_ONLY) {
-    assert.ok(checksFor({ event: "push" }).some((c) => c.suite === suite), `a push to main asks for ${suite}`);
-    // package has no step condition in verify: it packs, installs and dry-runs on every release.
-    if (suite !== "package") assert.ok(verifies.includes(suite), `verify runs ${suite} when unproven`);
+  const released = runSuites({ event: "push", changed: null, named: verifies });
+  for (const suite of RELEASE_ONLY) {
+    assert.ok(dispatched.includes(suite), `a dispatch runs ${suite}`);
+    if (suite === "package") continue;
+    assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
+    assert.match(publishYml, new RegExp(`id: ${suite}\n        if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
   }
+  // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
-  assert.match(publishYml, /\n  tag:\n[\s\S]*?needs: \[[^\]]*\bverify\b/);
+  assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|check:compat|smoke:self-host|release-install)/);
+  for (const job of ["tag", "publish"]) {
+    assert.match(publishYml, new RegExp(`\\n  ${job}:\\n[\\s\\S]*?needs: \\[[^\\]]*\\bverify\\b`), `${job} needs verify`);
+  }
 });
 
 test("steps that write the same files never run side by side", () => {
