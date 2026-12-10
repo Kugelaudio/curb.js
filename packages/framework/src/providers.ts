@@ -132,6 +132,7 @@ export type KugelaudioSttOptions = {
    * second pass comes later is taken as first heard: long turns, names and numbers most. */
   revisionWaitMs?: number;
 };
+/** Options of `azure.stt()`, all optional. Key: `AZURE_SPEECH_KEY`. */
 export type AzureSttOptions = {
   /** Recognition language(s), e.g. "en" or "en,de". Default {@link DEFAULT_VOICE_LANGUAGE}. */
   language?: string;
