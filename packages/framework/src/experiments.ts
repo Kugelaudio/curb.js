@@ -14,6 +14,7 @@ import {
  * its variants (the rule is `experiments.node.ts`) and to report goals per variant.
  */
 
+/** One entry of `defineAgent({ experiments })`. */
 export type AgentExperiment = {
   /** What the experiment compares, for the people reading the results. At most 200 characters. */
   description?: string;
