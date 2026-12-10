@@ -192,7 +192,7 @@ test("the release runs what a push to main leaves out, and nothing is published 
     RELEASE_ONLY.filter((suite) => onMain.includes(suite)),
     [],
   );
-  assert.deepEqual(onMain, ["framework", "scaffolders", "scripts", "website"]);
+  assert.deepEqual(onMain, ["framework", "scripts", "website"]);
   // Of the framework, a push to main runs the unit files; the release and a dispatch run every file.
   const unit = ["src/a.test.ts"];
   assert.deepEqual(pushedFrameworkFiles({ event: "push", changed: null, unit }), unit);
@@ -209,8 +209,9 @@ test("the release runs what a push to main leaves out, and nothing is published 
     assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
     assert.match(publishYml, new RegExp(`id: ${suite}\n        if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
   }
-  // So are the browser build and the framework's integration tests: verify runs all framework files.
-  assert.ok(verifies.includes("browser") && verifies.includes("framework"));
+  // So are the browser build, the starter templates and the framework's integration tests.
+  for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite), `verify runs ${suite}`);
+  assert.match(publishYml, /\n        run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /\n        run: npm test --workspace packages\/framework\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
