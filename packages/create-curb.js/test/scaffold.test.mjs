@@ -89,7 +89,7 @@ test("the generated project contains no symbolic link", (t) => {
 test("CLAUDE.md is a regular file that imports AGENTS.md", (t) => {
   const project = scaffold(t);
   assert.ok(lstatSync(join(project, "CLAUDE.md")).isFile());
-  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
+  assert.match(readFileSync(join(project, "CLAUDE.md"), "utf8"), /^@AGENTS\.md\r?\n$/);
   assert.ok(lstatSync(join(project, "AGENTS.md")).isFile());
 });
 
@@ -279,7 +279,7 @@ test("no generated file keeps a template placeholder", (t) => {
   const project = scaffold(t);
   const unfilled = [...files(project)].filter((path) => /\{\{[A-Z_]+\}\}/.test(readFileSync(path, "utf8")));
   assert.deepEqual(unfilled.map((path) => relative(project, path)), []);
-  assert.match(readFileSync(join(project, "README.md"), "utf8"), /^# app\n/);
+  assert.match(readFileSync(join(project, "README.md"), "utf8"), /^# app\r?\n/);
 });
 
 test("the generated project carries no voice session code of its own", (t) => {
@@ -371,7 +371,7 @@ for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
 test("every project ships a workflow that runs curb check and curb test on pull requests", (t) => {
   for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
     const project = scaffold(t, ["--template", name]);
-    const workflow = readFileSync(join(project, ".github/workflows/curb-test.yml"), "utf8");
+    const workflow = readFileSync(join(project, ".github/workflows/curb-test.yml"), "utf8").replace(/\r\n/g, "\n");
     assert.match(workflow, /^on:\n {2}pull_request:\n/m);
     assert.doesNotMatch(workflow, /pull_request_target/);
     assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
@@ -451,7 +451,7 @@ test("each template's simulated scenario runs three times and needs two of them,
   for (const dir of ALL_TEMPLATES) {
     const agentDir = join(dir, "src/agent");
     for (const file of readdirSync(agentDir).filter((name) => name.endsWith(".scenario.ts"))) {
-      const source = readFileSync(join(agentDir, file), "utf8");
+      const source = readFileSync(join(agentDir, file), "utf8").replace(/\r\n/g, "\n");
       if (/\bcaller: \{/.test(source)) {
         assert.match(source, /\n {2}runs: 3,\n {2}minPassRate: 0\.66,\n/, file);
       } else {
@@ -596,7 +596,7 @@ test("a repo checkout links the sibling framework", (t) => {
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(readJson(join(project, "package.json")).dependencies.curb, /^file:.*packages\/framework$/);
+  assert.equal(readJson(join(project, "package.json")).dependencies.curb, `file:${localFramework}`);
 });
 
 // The business templates lay their own src/agent, context and README over templates/default, so

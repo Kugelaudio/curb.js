@@ -166,8 +166,8 @@ describe("the examples of Build your own tests", () => {
         "}",
       ].join("\n"),
     );
-    const reviewMod = fileURLToPath(new URL("./review.ts", import.meta.url));
-    const testMod = fileURLToPath(new URL("./test.ts", import.meta.url));
+    const reviewMod = new URL("./review.ts", import.meta.url).href;
+    const testMod = new URL("./test.ts", import.meta.url).href;
     writeFileSync(
       join(root, "scripts", "run-all-examples.ts"),
       [

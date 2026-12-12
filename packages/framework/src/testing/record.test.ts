@@ -74,7 +74,7 @@ describe("saved test runs", () => {
     mkdirSync(join(root, "exports"));
     writeFileSync(join(root, "exports/calls.json"), JSON.stringify({ calls: [] }));
     expect(() => loadTestRun(root, "exports/calls.json")).toThrow(
-      '[CURB_TEST_RUN_UNREADABLE] exports/calls.json is not a saved test run this version reads: its format is not "curb.test-run".',
+      `[CURB_TEST_RUN_UNREADABLE] ${join("exports", "calls.json")} is not a saved test run this version reads: its format is not "curb.test-run".`,
     );
     writeFileSync(join(root, "exports/newer.json"), JSON.stringify({ ...run("x"), version: 2 }));
     expect(() => loadTestRun(root, "exports/newer.json")).toThrow("it is version 2 of the format, and this is version 1");

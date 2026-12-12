@@ -120,7 +120,7 @@ const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // templates/default is the whole project; every other template is only the part that differs
 // (src/agent, context and README.md) and is laid over it, so the shared files exist once.
 const templatesDir = join(pkgDir, "templates");
-const DEFAULT_STARTER_SENTENCE = "The project starts as Juno, a demo assistant: replace\nher prompt, skills and tools with the user's agent";
+const DEFAULT_STARTER_SENTENCE = /The project starts as Juno, a demo assistant: replace(\r?\n)her prompt, skills and tools with the user's agent/;
 const TEMPLATES = readdirSync(templatesDir).sort((a, b) => (a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b)));
 if (!TEMPLATES.includes(template)) fail(`Invalid --template "${template}". Choose one of: ${TEMPLATES.join(", ")}.`);
 // A repo checkout installs the sibling framework package; a published copy, curb.js from npm.
@@ -368,8 +368,11 @@ try {
     // AGENTS.md is shared; only its sentence about the starting agent depends on the template.
     const guidePath = join(targetDir, "AGENTS.md");
     const guide = readFileSync(guidePath, "utf8");
-    if (!guide.includes(DEFAULT_STARTER_SENTENCE)) fail("create-curb.js: templates/default/AGENTS.md lost the sentence this installer rewrites.");
-    writeFileSync(guidePath, guide.replace(DEFAULT_STARTER_SENTENCE, () => "The project starts as a demo agent (README.md names it): replace\nits prompt, skills and tools with the user's agent"));
+    if (!DEFAULT_STARTER_SENTENCE.test(guide)) fail("create-curb.js: templates/default/AGENTS.md lost the sentence this installer rewrites.");
+    writeFileSync(guidePath, guide.replace(
+      DEFAULT_STARTER_SENTENCE,
+      (_match, newline) => `The project starts as a demo agent (README.md names it): replace${newline}its prompt, skills and tools with the user's agent`,
+    ));
   }
 } catch (error) {
   fail(`Cannot create the project in ${targetDir} (${error.code ?? error.message}). Choose a directory you can write to.`);
