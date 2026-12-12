@@ -29,4 +29,16 @@ describe("curb/client bundle graph", () => {
     const imports = Object.values(result.metafile.outputs).flatMap((output) => output.imports.map((entry) => entry.path));
     expect([...new Set(imports)]).toEqual(["livekit-client"]);
   });
+
+
+  it("builds the order-review example against the browser client", async () => {
+    const result = await build({
+      entryPoints: [fileURLToPath(new URL("../test-fixtures/interactive-ui/browser.ts", import.meta.url))],
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      write: false,
+    });
+    expect(result.outputFiles[0]?.text).toContain("review-order");
+  });
 });

@@ -37,6 +37,7 @@ naming it.
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Your LiveKit server or Cloud project. All three, or `curb dev` names what is missing |
 | `CURB_REALTIME_SESSION_URL` | Asks this URL for each call's room and tokens, in place of the three above |
 | `CURB_AGENT_NAME` | The name a worker registers under. Default: the `name` in `package.json` |
+| `CURB_UI_SECRET` | Secret shared with your [interactive UI token issuer](./interactive-ui.md#authorize-the-browser). At least 32 random bytes. Unset leaves the UI protocol disabled |
 | `LIVEKIT_AGENTS_LOG_LEVEL` | Log level of the LiveKit agent runtime. Default `warn` |
 
 ## Running

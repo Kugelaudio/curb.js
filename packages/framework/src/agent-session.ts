@@ -294,6 +294,7 @@ export class AgentSession {
   reset(): void {
     if (this.turns.running) return;
     this.conversation = [];
+    this.runtime.ui.show(null);
     this.llmLog.clear();
     this.toolCallCounter = 0;
     this.endedOnFallbackLine = false;

@@ -1,3 +1,5 @@
+
+The [interactive UI companion](./interactive-ui.md) runs on its own LiveKit data channel alongside audio.
 # Voice sessions
 
 Curb runs the voice session itself, and it is the same session on every route:

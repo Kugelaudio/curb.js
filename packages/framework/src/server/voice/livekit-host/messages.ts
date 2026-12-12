@@ -31,6 +31,8 @@ import {
   type ClientDelivery,
   type OutgoingClientMessage,
 } from "../../../messages.js";
+import type { InteractiveUi } from "../../../interactive-ui.js";
+import { attachInteractiveUi } from "./interactive-ui.js";
 import type { SessionSettings } from "../../../session-settings.js";
 import { SettingsRefusedError } from "../../../settings-update.js";
 import {
@@ -58,6 +60,7 @@ export const BIND_WAIT_MS = 10_000;
 export interface ClientBridgeTarget {
   messages: AppMessages;
   settings: SessionSettings;
+  ui?: InteractiveUi;
 }
 
 /** The room surface the bridge uses, so a test can hand in a fake participant. */
@@ -65,7 +68,7 @@ export interface MessagingRoom {
   localParticipant?: {
     registerRpcMethod(method: string, handler: (data: RpcInvocationData) => Promise<string>): void;
     unregisterRpcMethod(method: string): void;
-    sendText(text: string, options?: { topic?: string }): Promise<unknown>;
+    sendText(text: string, options?: { topic?: string; destinationIdentities?: string[] }): Promise<unknown>;
   };
   remoteParticipants: Map<string, { kind: ParticipantKind }>;
 }
@@ -76,6 +79,8 @@ export interface ClientBridgeOptions {
   log?: (message: string) => void;
   /** Replaces {@link BIND_WAIT_MS}. */
   bindWaitMs?: number;
+  /** Defaults to CURB_UI_SECRET. A missing secret leaves the UI protocol disabled. */
+  uiSecret?: string;
 }
 
 export interface ClientMessageBridge {
@@ -197,6 +202,11 @@ export function attachClientMessages(
     }
   });
 
+  const uiSecret = options.uiSecret ?? process.env.CURB_UI_SECRET;
+  const uiBridge = uiSecret && options.roomName
+    ? attachInteractiveUi(room, options.roomName, uiSecret, async () => (await target())?.ui, log)
+    : undefined;
+
   return {
     bind(next) {
       if (detached) return;
@@ -204,6 +214,7 @@ export function attachClientMessages(
       previous?.messages.connectClient(null);
       bound = next;
       next.messages.connectClient(transport);
+      uiBridge?.bind(next.ui);
       if (previous !== null && previous.settings !== next.settings) {
         next.settings.restoreOverrides(previous.settings.overridesSnapshot());
       }
@@ -213,6 +224,7 @@ export function attachClientMessages(
       if (detached) return;
       detached = true;
       bound?.messages.connectClient(null);
+      uiBridge?.detach();
       bound = null;
       release(null);
       participant?.unregisterRpcMethod(CURB_MESSAGE_RPC_METHOD);

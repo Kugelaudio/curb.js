@@ -39,6 +39,34 @@ export const CLIENT_MESSAGE_RPC_ERRORS = {
   payload_too_large: 2004,
   not_adjustable: 2005,
   invalid_settings: 2006,
+  ui_forbidden: 2007,
 } as const;
 
 export type ClientRefusalCode = keyof typeof CLIENT_MESSAGE_RPC_ERRORS;
+
+/** Interactive UI protocol v1. Its state is scoped to a single live call. */
+export const CURB_UI_RPC_METHOD = "curb.ui.v1";
+export const CURB_UI_TOPIC = "curb.ui.state.v1";
+export const MAX_UI_STATE_BYTES = 12 * 1024;
+
+export type UiScope = "read" | "act";
+export type UiJson = null | boolean | number | string | UiJson[] | { [key: string]: UiJson };
+export type UiView = {
+  view: string;
+  selection?: string;
+  status?: string;
+  data?: { [key: string]: UiJson };
+};
+export type UiSnapshot = { revision: number; view: UiView | null };
+export type UiRequest =
+  | { operation: "sync"; token: string }
+  | { operation: "action"; token: string; name: string; payload: UiJson };
+
+export function isUiView(value: unknown): value is UiView {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const { view, selection, status, data } = value as Partial<UiView>;
+  return typeof view === "string" && view.length > 0
+    && (selection === undefined || typeof selection === "string")
+    && (status === undefined || typeof status === "string")
+    && (data === undefined || (typeof data === "object" && data !== null && !Array.isArray(data)));
+}

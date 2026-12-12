@@ -4,6 +4,7 @@ import { AUTHORING_DIAGNOSTIC_CODES, mergeAuthoringDiagnostics, type AuthoringDi
 import { AgentStateProvider } from "./agent-state.js";
 import { compileSite, flattenContext } from "./compiler.js";
 import { AgentInfoProvider } from "./info-context.js";
+import { InteractiveUi, InteractiveUiContext } from "./interactive-ui.js";
 import { AppMessages, AppMessagesProvider } from "./messages.js";
 import { RouterProvider, type AgentRouterApi } from "./route-context.js";
 import { AgentInfoStore } from "./info-store.js";
@@ -124,6 +125,9 @@ export class AgentSiteRuntime {
     onDelivered: () => {
       if (!this.toolCallInFlight) this.refresh("update");
     },
+  });
+  readonly ui = new InteractiveUi(() => {
+    if (!this.toolCallInFlight) this.refresh("update");
   });
   /** The providers this conversation runs on (`<Agent llm stt tts>`, the active `<Skill>`'s
    * overrides, outside changes gated by `<Agent adjustable>`). Re-read from the tree after
@@ -683,7 +687,10 @@ export class AgentSiteRuntime {
                 },
                 children: createElement(McpManagerContext.Provider, {
                   value: this.mcp,
-                  children: this.renderSite({ path: this.path, loadedPaths: [...this.loadedPaths] }),
+                  children: createElement(InteractiveUiContext.Provider, {
+                    value: this.ui,
+                    children: this.renderSite({ path: this.path, loadedPaths: [...this.loadedPaths] }),
+                  }),
                 }),
               }),
             }),
