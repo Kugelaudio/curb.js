@@ -471,7 +471,7 @@ function scaffoldFromPublishedCopy(t, version, flags = [], read = (project) => r
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ ...readJson(join(source, "package.json")), version }));
   mkdirSync(join(root, "node_modules"));
   const picocolors = dirname(createRequire(import.meta.url).resolve("picocolors/package.json"));
-  symlinkSync(picocolors, join(root, "node_modules", "picocolors"));
+  symlinkSync(picocolors, join(root, "node_modules", "picocolors"), "junction");
   const project = join(root, "app");
   const result = spawnSync(
     process.execPath,
@@ -532,18 +532,20 @@ test("a relative file: pin is read from the new project, where npm installs it, 
   const parent = dirname(localFramework);
   assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
   const project = join(root, "near");
-  assert.equal(model(root, project, `file:${relative(project, localFramework)}`), "auto");
+  const linkedFramework = join(root, "linked-curb");
+  symlinkSync(localFramework, linkedFramework, "junction");
+  assert.equal(model(root, project, `file:${relative(project, linkedFramework)}`), "auto");
 });
 
 test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  symlinkSync(localFramework, join(home, "curb"));
+  symlinkSync(localFramework, join(home, "curb"), "junction");
   const model = (spec) => {
     const project = join(home, "projects", spec.replace(/\W/g, "-"));
     const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd: home,
-      env: { PATH: process.env.PATH, HOME: home },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
@@ -553,7 +555,7 @@ test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
   // npm drops the dot segments first, which here leaves a directory beside the new project.
   mkdirSync(join(home, "projects"), { recursive: true });
-  symlinkSync(localFramework, join(home, "projects", "curb"));
+  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
   assert.equal(model("file:~/../../curb"), "auto");
 });
 

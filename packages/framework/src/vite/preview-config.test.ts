@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createServer, isFileLoadingAllowed, resolveConfig } from "vite";
+import { createServer, isFileLoadingAllowed, normalizePath, resolveConfig } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPreviewConfig, scanAliasPlugin } from "./preview-config.js";
 
@@ -75,10 +75,10 @@ describe("the preview's file serving", () => {
     const font = join(install, "node_modules", "@fontsource-variable", "inter", "files", "inter.woff2");
     mkdirSync(dirname(font), { recursive: true });
     writeFileSync(font, "");
-    symlinkSync(join(install, "node_modules"), join(project, "node_modules"));
+    symlinkSync(join(install, "node_modules"), join(project, "node_modules"), "junction");
     const config = await resolveConfig(createPreviewConfig({ projectRoot: project, attachTo: createHttpServer() }), "serve");
     // Vite checks a path against one environment's config: the top level with its options.
     const client = { ...config, ...config.environments.client } as Parameters<typeof isFileLoadingAllowed>[0];
-    expect(isFileLoadingAllowed(client, realpathSync(font))).toBe(true);
+    expect(isFileLoadingAllowed(client, normalizePath(realpathSync(font)))).toBe(true);
   });
 });

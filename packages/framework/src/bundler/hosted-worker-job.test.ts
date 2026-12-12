@@ -77,7 +77,7 @@ describe("the hosted worker job", () => {
   it("gives an artifact the transcription synchronizer by path, since no package is left to look it up in", () => {
     const source = entry("concierge");
     expect(source).toContain(
-      `import * as transcriptionSynchronizer from ${JSON.stringify("/framework/node_modules/@livekit/agents/dist/voice/transcription/synchronizer.js")};`,
+      `import * as transcriptionSynchronizer from ${JSON.stringify(join("/framework", "node_modules", "@livekit", "agents", "dist", "voice", "transcription", "synchronizer.js"))};`,
     );
     expect(source).toContain("setBundledSynchronizerModule(transcriptionSynchronizer);");
   });

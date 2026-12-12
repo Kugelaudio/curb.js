@@ -125,21 +125,29 @@ const gateJob = testYml.slice(testYml.indexOf("\n  gate:\n"));
 /** Runs gate's own script, the way a GitHub step does, with these job results. */
 function gate(results) {
   const script = /run: \|\n((?:          .*\n)+)/.exec(gateJob)[1];
-  return spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, ...results } }).status;
+  return spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, WINDOWS: "success", ...results } }).status;
 }
 
 test("gate is skipped only when its script would pass, and waits for every job", () => {
-  assert.match(gateJob, /needs: \[test, website\]/);
+  assert.match(gateJob, /needs: \[test, website, windows\]/);
   const condition = /^ {4}if: \$\{\{ always\(\) && (.*) \}\}$/m.exec(gateJob)[1];
-  const runs = new Function("TEST", "WEBSITE", `return ${condition.replaceAll("needs.test.result", "TEST").replaceAll("needs.website.result", "WEBSITE")};`);
+  const runs = new Function("TEST", "WEBSITE", "WINDOWS", `return ${condition
+    .replaceAll("needs.test.result", "TEST")
+    .replaceAll("needs.website.result", "WEBSITE")
+    .replaceAll("needs.windows.result", "WINDOWS")};`);
   const results = ["success", "failure", "cancelled", "skipped"];
   for (const TEST of results) {
     for (const WEBSITE of results) {
-      assert.equal(runs(TEST, WEBSITE), gate({ TEST, WEBSITE }) !== 0, `test ${TEST}, website ${WEBSITE}`);
+      for (const WINDOWS of results) {
+        const pass = TEST === "success" && WINDOWS === "success" && ["success", "skipped"].includes(WEBSITE);
+        assert.equal(runs(TEST, WEBSITE, WINDOWS), !pass, `test ${TEST}, website ${WEBSITE}, windows ${WINDOWS}`);
+        assert.equal(gate({ TEST, WEBSITE, WINDOWS }), pass ? 0 : 1);
+      }
     }
   }
   assert.match(gateJob, /TEST: \$\{\{ needs\.test\.result \}\}/);
   assert.match(gateJob, /WEBSITE: \$\{\{ needs\.website\.result \}\}/);
+  assert.match(gateJob, /WINDOWS: \$\{\{ needs\.windows\.result \}\}/);
 });
 
 test("gate fails when the website suite fails, and when it is cancelled", () => {

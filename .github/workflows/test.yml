@@ -2,7 +2,7 @@ name: test
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners. Node 24 Linux and macOS run in compat-nightly.yml
-# on a nightly schedule and on workflow_dispatch. Windows is supported through WSL, which is Linux.
+# on a nightly schedule and on workflow_dispatch. Windows gates merges for the framework and scaffolder.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
@@ -332,11 +332,71 @@ jobs:
           retention-days: 90
           overwrite: true
 
+  windows:
+    name: test (Windows, Node 22.12)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_JOB: windows
+          CI_NODE: '22.12'
+        run: node scripts/ci-key.mjs
+      - if: ${{ steps.decide.outputs.checks != ' ' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.12'
+          cache: npm
+      - if: ${{ steps.decide.outputs.checks != ' ' }}
+        run: npm ci --prefer-offline --no-audit --no-fund
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - parallel:
+          - id: framework
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
+            env:
+              FILES: ${{ steps.decide.outputs.files_framework }}
+            run: |
+              if [ -z "$FILES" ]; then exec npm test --workspace packages/framework; fi
+              exec npm test --workspace packages/framework -- $FILES
+          - id: scaffolders
+            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
+            run: npm test --workspace packages/create-curb.js
+      - parallel:
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scaffolders }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+
   # Starts a runner only when something did not pass. A skipped job counts as a passed required check,
   # so a green run needs no second machine, and a failed or cancelled one still fails here.
   gate:
-    needs: [test, website]
-    if: ${{ always() && !(needs.test.result == 'success' && (needs.website.result == 'success' || needs.website.result == 'skipped')) }}
+    needs: [test, website, windows]
+    if: ${{ always() && !(needs.test.result == 'success' && needs.windows.result == 'success' && (needs.website.result == 'success' || needs.website.result == 'skipped')) }}
     permissions:
       contents: read
       # On main, to tell the merged pull request's author that main failed after it.
@@ -347,9 +407,11 @@ jobs:
       - env:
           TEST: ${{ needs.test.result }}
           WEBSITE: ${{ needs.website.result }}
+          WINDOWS: ${{ needs.windows.result }}
         run: |
-          echo "test: $TEST, website: $WEBSITE"
+          echo "test: $TEST, website: $WEBSITE, windows: $WINDOWS"
           [ "$TEST" = success ]
+          [ "$WINDOWS" = success ]
           [ "$WEBSITE" = success ] || [ "$WEBSITE" = skipped ]
       # Main runs the unit tests on the merged result, so a failure here belongs to the pull request
       # that merged it: its author gets a comment with this run.

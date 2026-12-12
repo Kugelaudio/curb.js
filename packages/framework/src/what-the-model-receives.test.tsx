@@ -129,7 +129,7 @@ function guideBlock(name: string): string {
   const page = readFileSync(
     fileURLToPath(new URL("../docs/agent-guide/what-the-model-receives.md", import.meta.url)),
     "utf8",
-  );
+  ).replace(/\r\n/g, "\n");
   const marker = `<!-- request: ${name} -->\n\`\`\`text\n`;
   const start = page.indexOf(marker);
   if (start === -1) throw new Error(`what-the-model-receives.md has no block "${name}"`);

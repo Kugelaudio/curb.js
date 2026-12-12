@@ -195,13 +195,16 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
  * "." and ".." segments go before "~" is read: file:~/../x is not beside the home directory. "~" is
  * the home directory, and a relative path is read from the project's package.json. */
 function fileSpecPath(spec) {
-  const url = spec
+  const windows = process.platform === "win32";
+  const pathSpec = windows ? spec.replaceAll("\\", "/") : spec;
+  const url = pathSpec
     .replace(/[%#?\\]/g, encodeURIComponent)
     .replace(/^file:\/\/(?=[^/])/, "file:/")
     .replace(/^file:\/{1,3}(?=\.\.?(\/|$))/, "file:");
   const written = decodeURIComponent(new URL(url).pathname);
   if (/^\/~(\/|$)/.test(written)) return resolve(homedir(), written.slice(3));
-  return decodeURIComponent(new URL(url, pathToFileURL(`${targetDir}/`)).pathname);
+  const pathname = decodeURIComponent(new URL(url, pathToFileURL(`${targetDir}/`)).pathname);
+  return windows ? resolve(targetDir, pathname.replace(/^\/+([a-z]:\/)/i, "$1")) : pathname;
 }
 const sameDirectory = (a, b) => {
   try {

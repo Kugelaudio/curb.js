@@ -152,6 +152,22 @@ test("a check runs when affected and unproven, and is reused when proven", async
   assert.equal(by("linux", "scaffolders").run, false, "not affected");
 });
 
+test("Windows proves both suites with keys that cannot reuse Linux passes", async () => {
+  const windows = checks.filter((check) => check.job === "windows");
+  assert.deepEqual(windows.map(({ suite, runsOn }) => [suite, runsOn]), [
+    ["framework", "windows-latest"],
+    ["scaffolders", "windows-latest"],
+  ]);
+  const linuxKeys = new Set(checks.filter((check) => check.job === "linux").map((check) => checkKey(check, entries(), image)));
+  const affected = ["framework", "scaffolders"];
+  const options = { checks: windows, affected, entries: entries(), env: image };
+  const decided = await decide({ ...options, proven: async (key) => linuxKeys.has(key) ? "linux-proof" : null });
+  assert.ok(decided.every((check) => check.run));
+  const windowsKeys = new Set(decided.map(({ key }) => key));
+  const reused = await decide({ ...options, proven: async (key) => windowsKeys.has(key) ? "windows-proof" : null });
+  assert.ok(reused.every((check) => !check.run && check.why === "reused windows-proof"));
+});
+
 test("Node 24 Linux and macOS run in compat-nightly.yml rather than test.yml", async () => {
   const all = async () => "https://github.com/o/r/actions/runs/1";
   assert.equal(checks.filter((c) => c.job === "macos").length, 0, "no macOS in test.yml on pull requests");
@@ -259,7 +275,7 @@ test("every check has exactly one step and one proof in its job", () => {
   const jobs = Object.fromEntries(
     testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
   );
-  const jobOf = { linux: "test", website: "website" };
+  const jobOf = { linux: "test", website: "website", windows: "windows" };
   for (const name of Object.values(jobOf)) {
     // ready is a plain step (default success()), after the install and before every check.
     assert.match(jobs[name], /- id: ready\n {8}run: /, `${name} has its ready step`);

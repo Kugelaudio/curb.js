@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { CallEvent, CallHook } from "../hooks.js";
 import { buildCallEvent } from "../testing/hooks.js";
@@ -241,7 +240,7 @@ describe("HookRuns.guardProcess", () => {
     // In a process of its own, because the test runner handles both failures itself: this is the
     // one check that Node's default, which ends the process, does not get to run.
     const script = `
-      const { HookRuns } = await import(${JSON.stringify(fileURLToPath(new URL("./hook-runs.ts", import.meta.url)))});
+      const { HookRuns } = await import(${JSON.stringify(new URL("./hook-runs.ts", import.meta.url).href)});
       const runs = new HookRuns({
         hooks: {
           afterCall: () => {

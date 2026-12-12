@@ -103,7 +103,9 @@ function quiet() {
 describe("a call's scratch directory", () => {
   it("is private to its owner and removed exactly once, however often removal is asked", async () => {
     const scratch = await createCallScratch({ root: SCRATCH_ROOT });
-    expect(statSync(scratch.dir).mode & 0o777).toBe(0o700);
+    const scratchInfo = statSync(scratch.dir);
+    expect(scratchInfo.isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(scratchInfo.mode & 0o777).toBe(0o700);
     writeFileSync(join(scratch.dir, "note.txt"), "left behind");
 
     await Promise.all([scratch.remove(), scratch.remove()]);
