@@ -569,7 +569,7 @@ describe("curb review", () => {
 
     expect(code).toBe(0);
     expect(printed).toContain("Reviewed 1 call(s)");
-    expect(printed).toContain("Note: Left out 1 file(s) that hold no calls in a shape curb review reads: calls/readme.md.\n");
+    expect(printed).toContain(`Note: Left out 1 file(s) that hold no calls in a shape curb review reads: ${join("calls", "readme.md")}.\n`);
   });
 
   it("refuses a file that holds no calls, naming it and the shapes there are", async () => {

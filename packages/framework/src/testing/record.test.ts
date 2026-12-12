@@ -68,7 +68,7 @@ describe("saved test runs", () => {
     );
     saveTestRun(root, run("20300101T000000Z-ab12"));
     expect(() => loadTestRun(root, "20290101T000000Z-zzzz")).toThrow(
-      '[CURB_TEST_RUN_NOT_FOUND] No saved test run at .curb/test-runs/20290101T000000Z-zzzz.json.\nFix: The saved runs are: 20300101T000000Z-ab12 (newest first; "latest" names the first).',
+      `[CURB_TEST_RUN_NOT_FOUND] No saved test run at ${join(".curb", "test-runs", "20290101T000000Z-zzzz.json")}.\nFix: The saved runs are: 20300101T000000Z-ab12 (newest first; "latest" names the first).`,
     );
 
     mkdirSync(join(root, "exports"));

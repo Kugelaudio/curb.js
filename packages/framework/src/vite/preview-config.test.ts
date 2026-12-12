@@ -79,6 +79,6 @@ describe("the preview's file serving", () => {
     const config = await resolveConfig(createPreviewConfig({ projectRoot: project, attachTo: createHttpServer() }), "serve");
     // Vite checks a path against one environment's config: the top level with its options.
     const client = { ...config, ...config.environments.client } as Parameters<typeof isFileLoadingAllowed>[0];
-    expect(isFileLoadingAllowed(client, normalizePath(realpathSync(font)))).toBe(true);
+    expect(isFileLoadingAllowed(client, normalizePath(realpathSync.native(font)))).toBe(true);
   });
 });

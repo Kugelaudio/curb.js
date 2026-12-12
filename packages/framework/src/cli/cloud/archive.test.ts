@@ -94,8 +94,17 @@ describe("packProject", () => {
   it("keeps a symlink inside the project as a relative link", () => {
     put("src/real.ts", "real");
     symlinkSync(join(root, "src/real.ts"), join(root, "src/alias.ts"));
-    const { dir } = extract(packProject(root).bytes);
-    expect(readlinkSync(join(dir, "src/alias.ts"))).toBe("real.ts");
+    const { bytes } = packProject(root);
+    writeFileSync(join(scratch, "a.tgz"), bytes);
+    const list = spawnSync("tar", ["-tvzf", "a.tgz"], { cwd: scratch, encoding: "utf8" });
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout.split(/\r?\n/)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^l.* src\/alias\.ts -> real\.ts$/),
+    ]));
+    if (process.platform !== "win32") {
+      const { dir } = extract(bytes);
+      expect(readlinkSync(join(dir, "src/alias.ts"))).toBe("real.ts");
+    }
   });
 
   it("refuses a symlink that leaves the project", () => {

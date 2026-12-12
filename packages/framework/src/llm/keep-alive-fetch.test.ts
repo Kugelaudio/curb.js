@@ -1,7 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, ProxyAgent, setGlobalDispatcher } from "undici";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -137,7 +136,7 @@ describe("usesDefaultTransport", () => {
 });
 
 describe("bin/dispatcher-snapshot.js", () => {
-  const snapshot = fileURLToPath(new URL("../../bin/dispatcher-snapshot.js", import.meta.url));
+  const snapshot = new URL("../../bin/dispatcher-snapshot.js", import.meta.url).href;
   const check = [
     `const node = globalThis[Symbol.for("curb.nodeDefaultDispatcher")];`,
     `process.stdout.write(String(node !== undefined && node === globalThis[Symbol.for("undici.globalDispatcher.1")]));`,

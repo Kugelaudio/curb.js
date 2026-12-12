@@ -388,13 +388,10 @@ for (const id of new Set([answers.stt, answers.tts])) {
 }
 
 const manifestPath = join(targetDir, "package.json");
-const manifest = JSON.parse(
-  readFileSync(manifestPath, "utf8")
-    .replaceAll("{{APP_NAME}}", appName)
-    .replaceAll("{{FRAMEWORK_SPEC}}", frameworkSpec),
-);
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+manifest.name = appName;
 manifest.dependencies = Object.fromEntries(
-  Object.entries({ ...manifest.dependencies, ...pluginDeps }).sort(([a], [b]) => a.localeCompare(b)),
+  Object.entries({ ...manifest.dependencies, curb: frameworkSpec, ...pluginDeps }).sort(([a], [b]) => a.localeCompare(b)),
 );
 // The keys a hosted build refuses to start without: those of the SELECTED providers, not the
 // template's defaults (an Azure STT project must also be asked for its Azure key).
