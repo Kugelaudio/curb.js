@@ -414,7 +414,7 @@ async function startCascadedCall(
   // moment; they are not the caller. See echo-guard.ts.
   const echo = createEchoGuard({
     onPhone: () =>
-      isPhoneCall(bundle.runtime.info) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
+      isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
 
   // Every agent of this call is built here: the first one, and one per provider swap.

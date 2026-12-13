@@ -39,7 +39,7 @@ describe("a reply that comes back through the caller's microphone", () => {
   });
 
   /** A call from `participant` whose agent is in the middle of its first reply. */
-  async function setupReply(participant: typeof BROWSER | typeof PHONE) {
+  async function setupReply(participant: typeof BROWSER | typeof PHONE, info: Record<string, unknown> = {}) {
     const relay = new FakeRelay();
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
@@ -49,6 +49,7 @@ describe("a reply that comes back through the caller's microphone", () => {
         </Agent>
       ),
     );
+    runtime.info.set(info);
     const answer = async (request: AgentRunRequest) => {
       requests.push(request);
       return { text: "Let us go through this step by step", toolCalls: [] };
@@ -128,8 +129,11 @@ describe("a reply that comes back through the caller's microphone", () => {
     }
   });
 
-  it.concurrent("treats a phone line as it always did", async () => {
-    const ctx = await setupReply(PHONE);
+  it.concurrent.each([
+    ["the phone line is in the call", PHONE, {}],
+    ["the host says it is a phone call", BROWSER, { "call.channel": "phone" }],
+  ] as const)("treats a phone call as it always did when %s", async (_, participant, info) => {
+    const ctx = await setupReply(participant, info);
     try {
       await ctx.relay.microphone(pcm16(echo, 0, 2600));
       expect(ctx.relay.count("audio_clear")).toBe(1);
