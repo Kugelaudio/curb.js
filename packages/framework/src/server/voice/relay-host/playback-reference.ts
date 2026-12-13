@@ -54,6 +54,13 @@ const BLOCK_COPY = 0.3;
 const LOUDER = 2.4;
 const SPEAKING = 2.4;
 const SPEAKING_FOR = 600 * RATE;
+/** A reply that starts after a pause comes back a little earlier or later than the last one. Until
+ * its delay is proven, what is as quiet as this call's echo is taken for it: for this much sound,
+ * or until two comparisons find less of a copy than an echo would be. */
+const PAUSE = 200 * RATE;
+const SETTLING = 200 * RATE;
+/** How much earlier than the last reply's the echo of this one may be back. */
+const EARLIER = 80 * RATE;
 /** How far from a proven delay the echo is looked for first. */
 const NEAR = 40 * RATE;
 /** An echo is quieter than the voice: at most this share of its energy. */
@@ -90,6 +97,13 @@ export class PlaybackReference {
   /** The echo's energy relative to the voice in the room, and that voice's energy now. */
   private level = 0;
   private room = 0;
+  /** When the newest reply starts, the loudest it can have been in the room so far, and the
+   * loudest any reply of the call started. */
+  private replyAt = -1;
+  private loudest = 0;
+  private peak = 0;
+  /** How much more sound may pass for the echo before its delay is proven. */
+  private settling = 0;
   /** The smoothed energies of the caller's audio and of the echo expected in it. */
   private loud = 0;
   private expected = 0;
@@ -114,15 +128,18 @@ export class PlaybackReference {
     this.first = this.end = 0;
     this.carry = [];
     this.forget();
-    this.delay = -1;
+    this.delay = this.replyAt = -1;
+    this.level = this.settling = this.peak = 0;
   }
 
   /** 24 kHz voice on its way to the caller. It plays after what was sent before it. */
   sent(bytes: Buffer, now = performance.now()): void {
     const start = Math.round(now * RATE);
+    if (!this.sentPcm || start >= this.end + PAUSE) this.replyAt = start;
     if (!this.sentPcm || start > this.end + MAX_DELAY) {
       this.sentPcm ??= new Int16Array(HISTORY);
-      this.first = this.end = start;
+      // The silence before a reply counts as sent, or its first 80 ms could not be compared.
+      this.first = this.end = start - WINDOW;
       this.carry = [];
     }
     const pcm = this.sentPcm;
@@ -178,11 +195,15 @@ export class PlaybackReference {
     this.clock += n;
 
     const energy = energyOf(block);
+    if (this.replyAt >= 0 && this.clock >= this.replyAt + Math.max(0, this.delay - EARLIER)) this.settle();
     if (energy >= n * QUIET && this.heardLength === WINDOW && this.clock >= this.compareAt) {
       this.compareAt = this.clock + COMPARE_EVERY;
       this.compare();
     }
-    if (!this.echoing) return;
+    if (!this.echoing) {
+      if (this.settling > 0) this.filterUnproven(block, energy);
+      return;
+    }
 
     // The two clocks drift apart slowly, so the delay is followed from block to block.
     const best = this.closest(block, this.delay - 6, this.delay + 6);
@@ -197,6 +218,33 @@ export class PlaybackReference {
     if (!copied && this.loud > SPEAKING * this.expected) this.passUntil = this.clock + SPEAKING_FOR;
     if (this.clock < this.passUntil || energy > LOUDER * echo) return;
     if (copied || this.copy >= COPY) block.fill(0);
+  }
+
+  /** The echo of a new reply can be back: it is proved anew, at a level this call may already know. */
+  private settle(): void {
+    this.replyAt = -1;
+    this.matched.fill(0);
+    this.compared = this.comparisons = this.copy = this.loudest = 0;
+    this.room = this.loud = this.expected = 0;
+    this.echoing = false;
+    this.settling = this.level > 0 ? SETTLING : 0;
+  }
+
+  /** Silence a block no louder than this call's echo of what the reply has played so far. */
+  private filterUnproven(block: Int16Array, energy: number): void {
+    const n = block.length;
+    const to = this.clock - Math.max(0, this.delay - EARLIER);
+    let power = 0;
+    for (let i = Math.max(this.first, to - n); i < Math.min(to, this.end); i++) power += this.sentPcm![i & MASK]! ** 2;
+    this.loudest = Math.max(this.loudest, power);
+    this.peak = Math.max(this.peak, power);
+    const echo = this.level * this.loudest;
+    this.loud = 0.85 * this.loud + energy;
+    this.expected = 0.85 * this.expected + echo;
+    if (energy < n * QUIET) return;
+    this.settling -= n;
+    if (this.loud > SPEAKING * Math.max(this.expected, this.level * this.peak)) this.passUntil = this.clock + SPEAKING_FOR;
+    if (this.clock >= this.passUntil && energy <= LOUDER * echo) block.fill(0);
   }
 
   /** Compare the last 80 ms with the sent audio at every delay, and add up what matched. */
@@ -219,6 +267,7 @@ export class PlaybackReference {
     const share = known || at < USUAL_DELAY ? ECHO : LATE_ECHO;
     const proven = this.comparisons >= (known ? KNOWN_PROOF : PROOF) && matched[top]! >= share * this.compared;
     if (!proven) {
+      if (this.comparisons >= 2 && matched[top]! < 0.3 * this.compared) this.settling = 0;
       if (this.echoing && matched[top]! < 0.2 * this.compared) this.echoing = false;
       this.copy = 0;
       if (!this.echoing) return;
@@ -231,8 +280,9 @@ export class PlaybackReference {
     if (this.copy < ECHO || energy > LOUDEST_ECHO * best.power) return;
     const level = energy / best.power;
     this.level = this.echoing ? 0.8 * this.level + 0.2 * level : level;
-    // What sounded like a caller was the echo, at a delay that had moved.
-    if (this.copy >= COPY && Math.abs(best.delay - this.delay) > 5 * RATE) this.passUntil = 0;
+    // What sounded like a caller was the echo, not proven yet or at a delay that had moved.
+    const moved = Math.abs(best.delay - this.delay) > 5 * RATE;
+    if (!this.echoing || (moved && this.copy >= COPY)) this.passUntil = 0;
     this.delay = best.delay;
     this.echoing = true;
   }

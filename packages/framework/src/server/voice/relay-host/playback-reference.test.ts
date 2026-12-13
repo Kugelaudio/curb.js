@@ -151,6 +151,34 @@ describe("PlaybackReference", () => {
     expect(known).toBeLessThan(unknown);
   });
 
+  /** A guard that has heard one whole reply echo, and the time the next one is sent. */
+  function afterOneReply(echo = 0.1): { guard: PlaybackReference; next: number } {
+    const guard = new PlaybackReference();
+    guard.sent(at24k(agent), 1000);
+    hear(guard, agent, { echo, delayMs: () => 300 });
+    return { guard, next: 7000 };
+  }
+
+  it.each([280, 300, 330])("silences the next reply from its first sound, back after %d ms instead of 300", (delay) => {
+    const { guard, next } = afterOneReply();
+    const reply = voice(19, 3000, 6000);
+    guard.sent(at24k(reply), next);
+    const frames = hear(guard, reply, { start: next, delayMs: () => delay });
+    expect(silenced(frames.filter((f) => f.echoing).slice(0, 15))).toBeGreaterThan(0.9);
+  });
+
+  it.each([1, 0])("lets a caller through who starts to speak with the next reply, its echo at %d", (echoes) => {
+    for (const seed of [11, 23, 37, 59]) {
+      const { guard, next } = afterOneReply();
+      const reply = voice(19, 3000, 6000);
+      guard.sent(at24k(reply), next);
+      const caller = voice(seed, 3000, 3000);
+      caller.fill(0, 0, 300 * 16);
+      const frames = hear(guard, reply, { start: next, echo: 0.1 * echoes, caller, delayMs: () => 300 });
+      expect(silenced(frames.filter((f) => f.speaking).slice(0, 25))).toBeLessThan(0.15);
+    }
+  });
+
   it("still knows what played before a clear, and expects nothing after it", () => {
     const guard = new PlaybackReference();
     guard.sent(at24k(agent), 1000);
