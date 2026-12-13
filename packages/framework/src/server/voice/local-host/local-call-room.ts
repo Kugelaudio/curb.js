@@ -59,8 +59,9 @@ export class PageAudioInput extends voice.AudioInput {
     );
   }
 
-  /** One frame of 16-bit mono PCM at {@link LOCAL_VOICE_INPUT_SAMPLE_RATE}. */
-  push(pcm: Buffer): void {
+  /** One frame of 16-bit mono PCM at {@link LOCAL_VOICE_INPUT_SAMPLE_RATE}; `filter` may change
+   * its samples in place before the session hears them. */
+  push(pcm: Buffer, filter?: (samples: Int16Array) => void): void {
     if (this.closed || !this.controller) return;
     if (pcm.byteLength % 2 !== 0) {
       throw new Error(`a microphone frame of ${pcm.byteLength} bytes is not 16-bit PCM`);
@@ -68,6 +69,7 @@ export class PageAudioInput extends voice.AudioInput {
     // Copied: the socket reuses its buffer, and Int16Array needs an aligned offset.
     const samples = new Int16Array(pcm.byteLength / 2);
     new Uint8Array(samples.buffer).set(pcm);
+    filter?.(samples);
     this.controller.enqueue(new AudioFrame(samples, LOCAL_VOICE_INPUT_SAMPLE_RATE, 1, samples.length));
   }
 
