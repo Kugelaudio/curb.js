@@ -29,7 +29,6 @@ import { callerHearing, type TransferAudioSink } from "../livekit-host/transfer-
 import { callerSide, isTransferTarget } from "../livekit-host/transfer-handoff.js";
 import { PageAudioInput, PageAudioOutput } from "../local-host/local-call-room.js";
 import { createSynchronizer, type TranscriptSink } from "../local-host/synchronizer.js";
-import { PlaybackReference } from "./playback-reference.js";
 
 const JOIN_TIMEOUT_MS = 15_000;
 const HEARTBEAT_MS = 5_000;
@@ -118,16 +117,6 @@ export async function openRelayCall(
   const sendMessage = (message: RelayAgentMessage) => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
   };
-  const playback = new PlaybackReference();
-  /** Only a browser's microphone hears the agent's voice; a phone line's audio is left alone. */
-  const isWebCaller = () => {
-    const caller = linked === null ? undefined : participants.get(linked);
-    if (!caller || caller.attributes?.["sip.phoneNumber"]) return false;
-    return (caller.kind ?? ParticipantKind.STANDARD) === ParticipantKind.STANDARD;
-  };
-  const filter = (samples: Int16Array) => {
-    if (isWebCaller()) playback.filter(samples);
-  };
   const sendAudio = (stream: number, pcm: Buffer | Uint8Array) => {
     if (socket.readyState !== socket.OPEN) return;
     const view = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
@@ -135,7 +124,6 @@ export async function openRelayCall(
   };
 
   const link = (identity: string | null) => {
-    playback.reset();
     linked = identity;
     sendMessage({ type: "listen", identity });
   };
@@ -282,7 +270,7 @@ export async function openRelayCall(
       if (isBinary) {
         const frame = toBuffer(data);
         if (frame[0] !== RELAY_STREAM.main) throw new Error(`audio on unknown stream ${frame[0]}`);
-        input?.push(frame.subarray(1), filter);
+        input?.push(frame.subarray(1));
         return;
       }
       onRoomMessage(parseRelayRoomMessage(data.toString()));
@@ -330,13 +318,8 @@ export async function openRelayCall(
     startSession: async ({ session, agent, onTypedText }) => {
       input = new PageAudioInput();
       output = new PageAudioOutput((message: LocalVoiceServerMessage | Buffer) => {
-        if (Buffer.isBuffer(message)) {
-          sendAudio(RELAY_STREAM.main, message);
-          if (isWebCaller()) playback.sent(message);
-        } else {
-          if (message.type === "audio_clear") playback.cleared();
-          sendMessage(message);
-        }
+        if (Buffer.isBuffer(message)) sendAudio(RELAY_STREAM.main, message);
+        else sendMessage(message);
       });
       const synchronizer = await createSynchronizer(output, agentTranscriptSink(session, sendMessage));
       session.input.audio = input;

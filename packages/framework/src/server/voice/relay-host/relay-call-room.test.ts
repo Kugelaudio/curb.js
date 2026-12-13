@@ -73,20 +73,6 @@ class FakeRelay {
   }
 }
 
-/** Noise in syllables, as 24 kHz voice and as the quiet 16 kHz copy a microphone picks up. */
-function agentVoice(ms: number): { voice24k: Int16Array; echo16k: Int16Array } {
-  let seed = 41;
-  const voice24k = Int16Array.from({ length: ms * 24 }, (_, i) => {
-    seed = (seed * 16807) % 2147483647;
-    return ((seed % 16000) - 8000) * Math.abs(Math.sin(i / 2400));
-  });
-  const echo16k = Int16Array.from({ length: ms * 16 }, (_, i) => {
-    const j = Math.floor(i / 2) * 3;
-    return 0.1 * (i % 2 ? (voice24k[j + 1]! + voice24k[j + 2]!) / 2 : voice24k[j]!);
-  });
-  return { voice24k, echo16k };
-}
-
 /** Enough of an `AgentSession` for the seam: its sinks, its events, and the start. */
 class FakeSession extends EventEmitter {
   input: { audio?: voice.AudioInput } = {};
@@ -249,46 +235,6 @@ describe("the session's audio", () => {
     relay.say({ type: "participant_disconnected", identity: "caller" });
     relay.say({ type: "participant_connected", participant: { identity: "caller-2", kind: ParticipantKind.STANDARD } });
     await relay.until(() => relay.received.some((m) => m.type === "listen" && m.identity === "caller-2"));
-  });
-
-  /** Play a second of the agent's voice, send it back quietly as the caller's audio, and count
-   * the frames of it that reached the session as silence. */
-  const silencedEcho = async (caller: { identity: string }, interrupt = false) => {
-    relay = new FakeRelay((r) => r.join([caller]));
-    const { session } = await startSession(await open());
-    const now = vi.spyOn(performance, "now");
-    const reader = session.input.audio!.stream.getReader();
-    const output = session.output.audio as voice.AudioOutput;
-    const { voice24k, echo16k } = agentVoice(1000);
-    now.mockReturnValue(1000);
-    await output.captureFrame(new AudioFrame(voice24k, RELAY_VOICE_SAMPLE_RATE, 1, voice24k.length));
-    if (interrupt) output.clearBuffer();
-    let silenced = 0;
-    for (let frame = 0; frame < 50; frame++) {
-      now.mockReturnValue(1000 + 20 * (frame + 1) + 60);
-      const samples = echo16k.slice(frame * 320, (frame + 1) * 320);
-      relay.socket!.send(Buffer.concat([Buffer.of(RELAY_STREAM.main), Buffer.from(samples.buffer)]));
-      const { value } = await reader.read();
-      if (value!.data.every((sample) => sample === 0)) silenced++;
-    }
-    reader.releaseLock();
-    return silenced;
-  };
-
-  it("silences the agent's own voice coming back from a browser", async () => {
-    expect(await silencedEcho(CALLER)).toBeGreaterThan(25);
-  });
-
-  it("reads a participant without a kind as a browser", async () => {
-    expect(await silencedEcho({ identity: "caller" })).toBeGreaterThan(25);
-  });
-
-  it("leaves a phone line's audio alone", async () => {
-    expect(await silencedEcho(PHONE)).toBe(0);
-  });
-
-  it("no longer expects an echo of audio the caller never heard", async () => {
-    expect(await silencedEcho(CALLER, true)).toBe(0);
   });
 
   it("feeds the caller's PCM to the session's input", async () => {
