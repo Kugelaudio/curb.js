@@ -39,6 +39,10 @@ const BAND_EDGES = Array.from({ length: BANDS }, (_, band) => {
  * delay; over a second only the echo keeps matching at the same one. */
 const DELAY_WINDOW = 1200 / HOP_MS;
 const DELAY_STEP = 100 / HOP_MS;
+/** Look back past a short utterance for the quietest background. A zero in this
+ * window keeps the ordinary match until there is sustained background sound. */
+const BACKGROUND_FRAMES = 2500 / HOP_MS;
+const MAX_BACKGROUND_POWER = 2e-5; // approximately -47 dBFS
 /** That delay has to match this well, ... */
 const DELAY_SCORE = 0.64;
 /** ... better than every other delay by this much, ... */
@@ -192,6 +196,7 @@ export class EchoMatcher {
   private nextFrame = -1;
   private readonly frameAt = new Float64Array(HISTORY).fill(-1);
   private readonly voiced = new Uint8Array(HISTORY);
+  private readonly ambient = new Float32Array(BACKGROUND_FRAMES);
   private readonly audible = new Uint8Array(HISTORY);
   private readonly micShape = new Float32Array(HISTORY * BANDS);
   private readonly micPower = new Float32Array(HISTORY);
@@ -248,6 +253,7 @@ export class EchoMatcher {
     const expected = this.nextFrame + Math.round((this.pending.length + samples.length) / HOP);
     // Counted in samples, so that network jitter does not smear the delay. A gap starts over.
     if (this.nextFrame < 0 || Math.abs(arrived - expected) > 25) {
+      this.ambient.fill(0);
       this.pending = new Float32Array(0);
       this.nextFrame = arrived - Math.round(samples.length / HOP);
     }
@@ -431,6 +437,7 @@ export class EchoMatcher {
     let power = 0;
     for (let i = 0; i < FFT_SIZE; i++) power += samples[offset + i]! ** 2 / FFT_SIZE;
     this.micPower[slot] = hopPower((i) => samples[offset + i]!);
+    this.ambient[modulo(frame, BACKGROUND_FRAMES)] = power;
     this.voiced[slot] = voiced && power >= SILENT ? 1 : 0;
     this.audible[slot] = power >= AUDIBLE ? 1 : 0;
     this.micEnergy[slot] = 0;
@@ -439,11 +446,19 @@ export class EchoMatcher {
     this.refEnergy.fill(0, row, row + LAGS);
     // Nothing played recently: nothing to compare with, so this costs nothing while the caller talks.
     if (this.referenceEnd < (frame - LAGS) * HOP) return;
+    // A fan or road noise also fills the gaps in the agent's speech. Exclude
+    // steady, unvoiced sound only from the playback comparison. Preserve both
+    // the detector and the quiet-caller evidence even when the room is loud.
+    let background = MAX_BACKGROUND_POWER;
+    for (let i = 0; i < BACKGROUND_FRAMES && background > 0; i++) background = Math.min(background, this.ambient[i]!);
+    if (!voiced && power < 1.7 * background) return;
     if (!spectrum((i) => samples[offset + i]!, this.fine, this.micShape.subarray(slot * BANDS, (slot + 1) * BANDS))) return;
     let peak = -Infinity;
     for (let i = 0; i < BINS; i++) peak = Math.max(peak, level[i]!);
     // The strongest 35 dB count: below them is noise and what cancellation left behind.
-    const floor = Math.max(peak - 35, FLOOR_DB);
+    // The background is broadband. Give weight only to bins that stand
+    // out from it. Digital silence leaves the original floor unchanged.
+    const floor = Math.max(peak - 35, FLOOR_DB, 10 * Math.log10(background) - 7);
     let total = 0;
     for (let i = 0; i < BINS; i++) total += this.weight[i] = Math.max(0, level[i]! - floor);
     if (total === 0) return;
