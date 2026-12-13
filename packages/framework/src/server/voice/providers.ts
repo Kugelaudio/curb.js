@@ -10,7 +10,6 @@ import {
   type SttDescriptor,
   type TtsDescriptor,
 } from "../../providers.js";
-import type { CallReporter } from "../../hosted/call-reporter.js";
 import { isTurnDescriptor } from "../../turn-descriptor.js";
 import { turnTakingIssue, type EndOfTurn } from "./turn-taking.js";
 import { DEFAULT_AZURE_SPEECH_REGION, hostKeyPendingFix, kugelaudioSpeechBase, SPEECH_KEYS } from "../../provider-keys.js";
@@ -207,9 +206,6 @@ export async function buildVoiceStt(options: {
   descriptor: SttDescriptor;
   env?: Env;
   loadModule?: LoadModule;
-  /** THIS CALL'S reporter, so the caller half of the transcript is attributed to the
-   * conversation it belongs to rather than to whatever call the process started with. */
-  reporter?: CallReporter;
   /** The agent's `turnTaking.endOfTurn`. "pause": the session's voice detector ends the turn,
    * so a speech-to-text that would decide it itself (Kugel's KugelTurn) hands that over. The
    * others already finalise on a short pause of their own. `kugelaudio.turn()`: KugelTurn with
@@ -243,7 +239,6 @@ export async function buildVoiceStt(options: {
           dictionaryIds: descriptor.options.dictionaryIds,
           projectId: descriptor.options.projectId,
           revisionWaitMs: descriptor.options.revisionWaitMs,
-          reporter: options.reporter,
         }),
       });
     }
@@ -258,7 +253,6 @@ export async function buildVoiceStt(options: {
         language: descriptor.options.language ?? DEFAULT_VOICE_LANGUAGE,
         proxyUrl: env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
         segmentationSilenceTimeoutMs: descriptor.options.segmentationMs ?? 300,
-        ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
       });
     }
     case "deepgram": {
@@ -377,7 +371,6 @@ export type VoiceProviders = {
 export async function buildVoiceProviders(options: {
   settings: VoiceProviderSettings;
   env?: NodeJS.ProcessEnv;
-  reporter?: CallReporter;
   loadModule?: LoadModule;
   /** The agent's `turnTaking.endOfTurn`, for the speech-to-text (see {@link buildVoiceStt}). */
   endOfTurn?: EndOfTurn;
@@ -390,7 +383,6 @@ export async function buildVoiceProviders(options: {
     descriptor: descriptors.stt,
     env,
     ...(options.loadModule ? { loadModule: options.loadModule } : {}),
-    ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
     ...(options.endOfTurn === undefined ? {} : { endOfTurn: options.endOfTurn }),
   });
   try {

@@ -1,0 +1,291 @@
+import { initializeLogger, stt, VAD, VADEventType, voice, type VADEvent, type VADStream } from "@livekit/agents";
+import { AudioFrame } from "@livekit/rtc-node";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT, CALLER, mixed, pcm16, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
+import { createEchoGuard, type EchoGuard } from "./echo-guard.js";
+import { finalBoundaryMs } from "./turn-boundary.js";
+
+initializeLogger({ pretty: false, level: "silent" });
+
+/** LiveKit stops the reply from this much speech on. */
+const INTERRUPTS_FROM_MS = 500;
+const STEP_MS = 32;
+const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT } = stt.SpeechEventType;
+
+/** Hands out the events a test writes. */
+class ScriptedVAD extends VAD {
+  label = "test.ScriptedVAD";
+  readonly events: VADEvent[] = [];
+  constructor() {
+    super({ updateInterval: STEP_MS });
+  }
+  stream(): VADStream {
+    return { next: async () => ({ done: false, value: this.events.shift()! }), close: () => undefined } as unknown as VADStream;
+  }
+}
+
+class Speaker extends voice.AudioOutput {
+  readonly played: AudioFrame[] = [];
+  constructor() {
+    super(VOICE_RATE, undefined, { pause: true });
+  }
+  override async captureFrame(frame: AudioFrame): Promise<void> {
+    await super.captureFrame(frame);
+    this.played.push(frame);
+  }
+  clearBuffer(): void {}
+}
+
+type Heard = { at: number; boundary?: number; text: string; type?: stt.SpeechEventType };
+
+/**
+ * A call on a clock of its own: the agent plays `agent`, its microphone carries `microphone`,
+ * and speech-to-text says `transcripts` at their times. Returns when speech would have stopped
+ * the reply, and the transcripts LiveKit gets to see.
+ */
+async function hear({ agent, microphone, transcripts = [], onPhone = false, lingersMs = 0 }: { agent: Float32Array; microphone: Float32Array; transcripts?: Heard[]; onPhone?: boolean; /** How long the detector still hears a voice that ended. */ lingersMs?: number }) {
+  let clock = 0;
+  const guard: EchoGuard = createEchoGuard({ onPhone: () => onPhone, now: () => clock });
+  const detector = new ScriptedVAD();
+  const stream = guard.vad(detector).stream();
+  const output = guard.output(new Speaker());
+  const frameAt = (signal: Float32Array, ms: number) => {
+    const data = pcm16(signal, ms, STEP_MS);
+    return new AudioFrame(data, VOICE_RATE, 1, data.length);
+  };
+  const waiting = [...transcripts];
+  const interrupts: number[] = [];
+  const passed: { type: stt.SpeechEventType; text: string }[] = [];
+  let replying = false;
+  let speechDuration = 0;
+  let silenceDuration = 0;
+  let loudUntil = -1;
+  let speaking = false;
+  let interrupted = false;
+  for (let ms = 0; ms < (microphone.length * 1000) / VOICE_RATE; ms += STEP_MS) {
+    clock = ms;
+    const said = frameAt(agent, ms);
+    replying ||= said.data.some((sample) => sample !== 0);
+    if (replying) await output.captureFrame(said);
+    clock = ms + STEP_MS;
+    const frame = frameAt(microphone, ms);
+    if (frame.data.reduce((sum, sample) => sum + sample ** 2, 0) / frame.data.length > 60 ** 2) loudUntil = ms + lingersMs;
+    const loud = ms <= loudUntil;
+    if (loud) speechDuration += STEP_MS;
+    silenceDuration = loud ? 0 : silenceDuration + STEP_MS;
+    const push = (type: VADEventType) =>
+      detector.events.push({
+        type, samplesIndex: 0, timestamp: 0, speechDuration, silenceDuration, frames: [frame], probability: loud ? 1 : 0, inferenceDuration: 0,
+        speaking, rawAccumulatedSilence: silenceDuration, rawAccumulatedSpeech: speechDuration,
+      });
+    if (loud && !speaking && speechDuration >= 2 * STEP_MS) {
+      speaking = true;
+      push(VADEventType.START_OF_SPEECH);
+    }
+    push(VADEventType.INFERENCE_DONE);
+    if (silenceDuration >= 200) {
+      if (speaking) push(VADEventType.END_OF_SPEECH);
+      speaking = interrupted = false;
+      speechDuration = 0;
+    }
+    while (detector.events.length > 0) {
+      const { value } = await stream.next();
+      if (value!.type !== VADEventType.INFERENCE_DONE || value!.speechDuration < INTERRUPTS_FROM_MS || interrupted) continue;
+      interrupted = true;
+      interrupts.push(clock);
+    }
+    while (waiting.length > 0 && waiting[0]!.at <= clock) {
+      const { text, boundary, type = FINAL_TRANSCRIPT } = waiting.shift()!;
+      const incoming: stt.SpeechEvent = { type, alternatives: [{ language: "en" as never, text, startTime: 0, endTime: 0, confidence: 1 }] };
+      if (boundary !== undefined) finalBoundaryMs.set(incoming, boundary);
+      for (const event of guard.transcript(incoming)) {
+        passed.push({ type: event.type, text: event.alternatives![0].text });
+      }
+    }
+  }
+  return { interrupts, passed };
+}
+
+const WORDS = 11;
+/** Six seconds of reply, then nothing. */
+const reply = startingAt(200, speech(AGENT, WORDS, 6000));
+const quiet = new Float32Array(8 * VOICE_RATE);
+/** The audio route changes at 3 s: the echo comes back much later than it did before. */
+const routeChange = (ms: number) => (ms < 3000 ? 110 : 580);
+/** The canceller lets a second and a half of the reply through, then has caught up. */
+const leak = (from: number, to: number, gain = 0.25) => returned(reply, gain, routeChange).map((sample, i) => (i >= from * VOICE_RATE && i < to * VOICE_RATE ? sample : 0));
+
+describe("the echo guard", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  it("does not take the agent's returning voice for the caller when the audio route changes", async () => {
+    const microphone = mixed(leak(3.2, 5), quiet);
+    const transcripts = [{ at: 5200, text: "step by step" }];
+    // Unguarded, as on a phone line: the reply stops itself, and is answered.
+    const before = await hear({ agent: reply, microphone, transcripts, onPhone: true });
+    expect(before.interrupts.length).toBeGreaterThan(0);
+    expect(before.passed).toHaveLength(1);
+
+    expect(await hear({ agent: reply, microphone, transcripts })).toEqual({ interrupts: [], passed: [] });
+  });
+
+  it.each([
+    ["shortly after the echo", 5200],
+    ["more than a second after it", 6300],
+  ])("drops a transcript of the echo that arrives %s", async (_, at) => {
+    const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at, text: "step by step" }] });
+    expect(passed).toEqual([]);
+  });
+
+  it("uses the first final's audio when the echo revision arrives after the caller has finished", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500)), quiet);
+    const transcripts = [
+      { at: 6000, boundary: 4900, text: "step by step" },
+      { at: 6400, boundary: 5900, text: "wait" },
+    ];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a quick caller final even when the previous echo had no final", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500)), quiet);
+    const transcripts = [{ at: 5620, boundary: 5590, text: "wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a quiet word below the detector threshold just after an echo final", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500), 0.003), quiet);
+    const transcripts = [{ at: 5000, text: "step by step" }, { at: 5800, text: "wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a repeated phrase with a separate consonant before the matching vowels", async () => {
+    const phrase = speech(AGENT, WORDS, 900);
+    const agent = startingAt(3000, phrase);
+    const onset = Float32Array.from({ length: VOICE_RATE / 10 }, (_, i) => 0.008 * Math.sin(i * 2.3));
+    const microphone = mixed(startingAt(3300, onset), startingAt(3400, phrase, 0.2), quiet);
+    const transcripts = [{ at: 4650, text: "step by step" }];
+    const heard = await hear({ agent, microphone, transcripts });
+    expect(heard.passed).toHaveLength(1);
+    expect(heard.interrupts).toEqual((await hear({ agent, microphone, onPhone: true })).interrupts);
+  });
+
+  it("drops every part of an echo that speech-to-text splits", async () => {
+    const transcripts = [{ at: 5200, text: "step by" }, { at: 5600, text: "step" }];
+    expect((await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts })).passed).toEqual([]);
+  });
+
+  it("does not take the silence after an echo, where the detector still hears a voice, for the caller", async () => {
+    const microphone = mixed(leak(3.2, 4.4), quiet);
+    const silent = microphone.map((sample, i) => (i >= 4.4 * VOICE_RATE ? 0 : sample));
+    const heard = await hear({ agent: reply, microphone: silent, transcripts: [{ at: 5000, text: "step by step" }], lingersMs: 320 });
+    expect(heard).toEqual({ interrupts: [], passed: [] });
+  });
+
+  it("writes what was said to no log", async () => {
+    await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }] });
+    const logged = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(logged).toContain("not a caller turn");
+    expect(logged).not.toContain("step by step");
+  });
+
+  it("does not count the caller's question, transcribed while they still spoke, towards the echo of the answer", async () => {
+    // Their final arrives before the pause that ends their speech, and then the reply begins.
+    const answer = startingAt(1500, speech(AGENT, WORDS, 5000));
+    const returning = returned(answer, 0.25, () => 580).map((sample, i) => (i >= 3.2 * VOICE_RATE && i < 5 * VOICE_RATE ? sample : 0));
+    const microphone = mixed(speech(CALLER, 23, 1200), returning, quiet);
+    const transcripts = [{ at: 1100, text: "how does it work" }, { at: 5200, text: "step by step" }];
+    expect((await hear({ agent: answer, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "how does it work" }]);
+  });
+
+  it("clears an interim transcript that was shown before its echo was recognized", async () => {
+    const transcripts = [{ at: 3232, text: "st", type: INTERIM_TRANSCRIPT }, { at: 5200, text: "step by step" }];
+    expect((await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts })).passed).toEqual([
+      { type: INTERIM_TRANSCRIPT, text: "st" },
+      { type: INTERIM_TRANSCRIPT, text: "" },
+    ]);
+  });
+
+  describe("a caller who talks over the reply", () => {
+    const phrases = { "in words of their own": 23, "repeating the agent's words": WORDS };
+    for (const [name, words] of Object.entries(phrases)) {
+      it.each([["at a normal level", 0.5], ["quietly", 0.05]])(`interrupts as soon as without the guard, ${name}, %s`, async (_, gain) => {
+        const microphone = mixed(startingAt(3500, speech(CALLER, words, 1800), gain), quiet);
+        const transcripts = [{ at: 5500, text: "step by step" }];
+        const guarded = await hear({ agent: reply, microphone, transcripts });
+        expect(guarded.interrupts.length).toBeGreaterThan(0);
+        expect(guarded.passed).toHaveLength(1);
+        expect(guarded).toEqual(await hear({ agent: reply, microphone, transcripts, onPhone: true }));
+      });
+
+      it(`is heard over a returning echo, ${name}`, async () => {
+        // The caller is the quieter of the two.
+        const microphone = mixed(leak(3.2, 4.2, 0.12), startingAt(3900, speech(CALLER, words, 1800), 0.1), quiet);
+        const { interrupts, passed } = await hear({ agent: reply, microphone, transcripts: [{ at: 5900, text: "step by step" }] });
+        expect(passed).toHaveLength(1);
+        // Half a second of their own speech at the latest, not of the echo before it.
+        expect(interrupts[0]).toBeGreaterThan(3900);
+        expect(interrupts[0]).toBeLessThanOrEqual(3900 + INTERRUPTS_FROM_MS + 2 * STEP_MS);
+      });
+    }
+
+    it("is heard right after an echo was dropped", async () => {
+      const microphone = mixed(leak(3.2, 4.2), startingAt(4700, speech(CALLER, 23, 1000), 0.3), quiet);
+      const { passed } = await hear({ agent: reply, microphone, transcripts: [{ at: 4500, text: "step by step" }, { at: 5900, text: "wait" }] });
+      expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+    });
+  });
+
+  it("tells an echo's late transcript from the caller who has begun to speak since", async () => {
+    const microphone = mixed(leak(3.2, 4.2), startingAt(4600, speech(CALLER, 23, 1500), 0.3), quiet);
+    const transcripts = [{ at: 5100, text: "step by step" }, { at: 6500, text: "wait a moment" }];
+    const { interrupts, passed } = await hear({ agent: reply, microphone, transcripts });
+    expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait a moment" }]);
+    expect(interrupts[0]).toBeLessThanOrEqual(4600 + INTERRUPTS_FROM_MS + 2 * STEP_MS);
+  });
+
+  it("passes a caller too quiet for the detector, right after an echo", async () => {
+    const echo = leak(3.2, 4.2).map((sample, i) => (i >= 4.2 * VOICE_RATE ? 0 : sample));
+    const microphone = mixed(echo, startingAt(4600, speech(CALLER, 23, 500), 0.006), quiet);
+    const transcripts = [{ at: 4500, text: "step by step" }, { at: 5400, text: "wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("does not stretch one echo over transcript after transcript", async () => {
+    const transcripts = [4500, 5200, 5900].map((at) => ({ at, text: "step" }));
+    const echo = leak(3.2, 4.2).map((sample, i) => (i >= 4.2 * VOICE_RATE ? 0 : sample));
+    expect((await hear({ agent: reply, microphone: mixed(echo, quiet), transcripts })).passed).toHaveLength(1);
+  });
+
+  it("passes a transcript nothing was heard for", async () => {
+    expect((await hear({ agent: reply, microphone: quiet, transcripts: [{ at: 5000, text: "hello" }] })).passed).toHaveLength(1);
+  });
+
+  it("leaves a phone call alone, whatever comes back on its line", async () => {
+    const { interrupts, passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }], onPhone: true });
+    expect(interrupts.length).toBeGreaterThan(0);
+    expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "step by step" }]);
+  });
+
+  it("plays every frame unchanged and at once", async () => {
+    const guard = createEchoGuard({ onPhone: () => false });
+    const speaker = new Speaker();
+    const frames = [0, 1, 2].map((i) => new AudioFrame(pcm16(reply, 1000 + i * STEP_MS, STEP_MS), VOICE_RATE, 1, (STEP_MS * VOICE_RATE) / 1000));
+    const before = frames.map(({ data }) => data.slice());
+    const output = guard.output(speaker);
+    for (const frame of frames) await output.captureFrame(frame);
+    expect(speaker.played).toEqual(frames);
+    expect(speaker.played.map(({ data }) => data)).toEqual(before);
+  });
+
+  it("lets go of a detector that other calls share when the call ends", () => {
+    const detector = new ScriptedVAD();
+    const guard = createEchoGuard({ onPhone: () => false });
+    const metrics = vi.fn();
+    guard.vad(detector).on("metrics_collected", metrics);
+    detector.emit("metrics_collected", {} as never);
+    expect(metrics).toHaveBeenCalledTimes(1);
+    guard.close();
+    expect(detector.listenerCount("metrics_collected")).toBe(0);
+  });
+});

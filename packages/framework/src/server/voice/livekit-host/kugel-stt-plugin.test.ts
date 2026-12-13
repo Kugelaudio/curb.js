@@ -1,5 +1,6 @@
 import { initializeLogger, stt } from "@livekit/agents";
 import { AudioFrame } from "@livekit/rtc-node";
+import { finalBoundaryMs } from "./turn-boundary.js";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
@@ -231,6 +232,22 @@ describe("kugel stt plugin", () => {
     stream.endInput();
     await done;
     expect(server.received.map((f) => f.type)).toEqual(["config"]);
+  });
+
+  it.each([120, undefined, -1, 30_000, "120"])("bounds server time %s on a revised final", async (cost) => {
+    const call = open();
+    await server.until(() => server.received.length >= 1);
+    const before = performance.now();
+    await server.send({ ...final("Stepp"), decision_to_final_ms: cost });
+    await server.send(revision("Step."));
+    await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT));
+    const after = performance.now();
+    await call.close();
+    const event = call.events.find((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)!;
+    const processing = cost === 120 ? 120 : 0;
+    expect(finalBoundaryMs.get(event)).toBeGreaterThanOrEqual(before - processing);
+    expect(finalBoundaryMs.get(event)).toBeLessThanOrEqual(after - processing);
+    expect(event.alternatives?.[0]?.text).toBe("Step.");
   });
 
   it("takes the revision as the turn's text and reports partials as interim", async () => {
