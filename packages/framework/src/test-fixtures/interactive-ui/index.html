@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Curb order review</title>
+    <style>
+      :root { font: 16px/1.5 system-ui, sans-serif; color: #102a28; background: #f0f7f5; }
+      main { max-width: 38rem; margin: 10vh auto; padding: 2rem; background: #fff; border: 1px solid #cadad5; border-radius: 1rem; }
+      h1, h2 { margin: 0 0 1rem; line-height: 1.2; }
+      section [role=status] { color: #285a50; }
+      form { display: flex; gap: .6rem; flex-wrap: wrap; align-items: end; }
+      label { display: grid; gap: .25rem; }
+      input, button { font: inherit; border: 1px solid #658d83; border-radius: .4rem; padding: .5rem .75rem; }
+      button { cursor: pointer; background: #eff7f4; color: #183c34; }
+      button[aria-pressed=true] { background: #285a50; color: #fff; }
+      button:disabled { opacity: .55; cursor: default; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Order review</h1>
+      <button id="start" type="button">Start demo</button>
+      <div id="agent-ui"></div>
+      <p id="error" role="alert"></p>
+    </main>
+    <script type="module" src="/browser.js"></script>
+  </body>
+</html>

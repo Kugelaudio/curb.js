@@ -287,13 +287,14 @@ export class AgentSession {
 
   /**
    * Start a new conversation: clears the transcript and the LLM trace.
-   * No-ops while a turn is running (the turn loop owns the transcript then).
+   * No-ops while a turn or UI action is running.
    * Runtime state (loaded skills, tool results) is intentionally kept — it
    * reflects the app, not the conversation.
    */
   reset(): void {
-    if (this.turns.running) return;
+    if (this.turns.running || this.runtime.ui.actionInFlight) return;
     this.conversation = [];
+    this.runtime.ui.show(null);
     this.llmLog.clear();
     this.toolCallCounter = 0;
     this.endedOnFallbackLine = false;
