@@ -115,6 +115,17 @@ const routeChange = (ms: number) => (ms < 3000 ? 110 : 580);
 /** The canceller lets a second and a half of the reply through, then has caught up. */
 const leak = (from: number, to: number, gain = 0.25) => returned(reply, gain, routeChange).map((sample, i) => (i >= from * VOICE_RATE && i < to * VOICE_RATE ? sample : 0));
 
+/** Model a second pass through capture processing with timing drift and steady noise. */
+function distortedEcho(until: number, driftMs: number): Float32Array {
+  const source = leak(3.2, until, 0.03);
+  let seed = 7521;
+  return quiet.map((_, i) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const at = Math.round(i + (driftMs / 1000) * VOICE_RATE * Math.sin((i / VOICE_RATE) * 12));
+    return (source[at] ?? 0) + (seed / 2 ** 31 - 1) * 0.001;
+  });
+}
+
 describe("the echo guard", () => {
   beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
   afterEach(() => void vi.restoreAllMocks());
@@ -149,6 +160,26 @@ describe("the echo guard", () => {
     expect(await hear({ agent: reply, microphone, transcripts })).toEqual({
       interrupts: [], passed: [{ type: FINAL_TRANSCRIPT, text: "wait" }],
     });
+  });
+
+  it("checks a distorted phrase again without changing live interruptions or short commands", async () => {
+    const microphone = distortedEcho(3.8, 3);
+    const check = (text: string, input: Float32Array = microphone) =>
+      hear({ agent: reply, microphone: input, transcripts: [{ at: 5000, boundary: 4900, text }] });
+
+    expect(await check("step by step")).toEqual({ interrupts: [], passed: [] });
+    expect(await check("stop!")).toEqual({ interrupts: [], passed: [{ type: FINAL_TRANSCRIPT, text: "stop!" }] });
+    const overlap = mixed(microphone, startingAt(3500, speech(CALLER, 23, 1000), 0.05));
+    expect((await check("please wait", overlap)).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "please wait" }]);
+  });
+
+  it("preserves a quiet independent sound in a gap between syllables of a distorted echo", async () => {
+    const microphone = distortedEcho(4.4, 1.5).map((sample, i) => {
+      const t = i / VOICE_RATE;
+      return t >= 3.4 && t < 3.5 ? 0.002 * Math.sin(2 * Math.PI * 320 * t) : sample;
+    });
+    const transcripts = [{ at: 5000, boundary: 4900, text: "please wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "please wait" }]);
   });
 
   it("uses the first final's audio when the echo revision arrives after the caller has finished", async () => {

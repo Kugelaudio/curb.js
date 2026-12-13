@@ -176,7 +176,15 @@ export function createEchoGuard(options: {
       const speaking = boundary === undefined ? matcher.speakingSince() : null;
       const late =
         speaking !== null && now() - speaking < LATE_FINAL_MS && matcher.evidence(undecidedSince, speaking).verdict !== "silence";
-      const evidence = matcher.evidence(undecidedSince, late ? speaking : boundary);
+      const end = late ? speaking : boundary;
+      let evidence = matcher.evidence(undecidedSince, end);
+      // A second pass through a phone or browser audio processor distorts the
+      // returning speech. Only try the extra comparison on a final phrase.
+      // Keep short commands like “stop” and transcripts without clear word
+      // boundaries on the original, more conservative path.
+      if (evidence.verdict === "caller" && text.split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word)).length >= 2) {
+        evidence = matcher.evidence(undecidedSince, end, true);
+      }
       let { verdict } = evidence;
       if (verdict !== "silence") lastFinal = { at: now(), verdict };
       else if (lastFinal !== null && now() - lastFinal.at < SAME_SPEECH_MS && matcher.audibleMs(undecidedSince) <= QUIET_SPEECH_MS) {
