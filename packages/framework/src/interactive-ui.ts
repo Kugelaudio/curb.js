@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
 import type { z } from "zod";
 import { AppMessages, isMessageKey } from "./messages.js";
 import { MAX_UI_STATE_BYTES, isUiView, type UiView } from "./wire.js";
@@ -6,14 +6,19 @@ import { MAX_UI_STATE_BYTES, isUiView, type UiView } from "./wire.js";
 export class InteractiveUi {
   readonly #actions: AppMessages;
   #view: UiView | null = null;
+  #pending = 0;
   #publish: (() => void) | undefined;
 
   constructor(onAction: () => void) {
-    this.#actions = new AppMessages({ onDelivered: onAction });
+    this.#actions = new AppMessages({ onDelivered: onAction, asyncSchemas: true });
   }
 
   get view(): UiView | null {
     return this.#view;
+  }
+
+  get actionInFlight(): boolean {
+    return this.#pending > 0;
   }
 
   readonly show = (view: UiView | null): void => {
@@ -41,7 +46,12 @@ export class InteractiveUi {
   }
 
   async deliver(name: string, payload: unknown, id: string): Promise<void> {
-    await this.#actions.deliver("client", { key: name, payload, id });
+    this.#pending++;
+    try {
+      await this.#actions.deliver("client", { key: name, payload, id });
+    } finally {
+      this.#pending--;
+    }
   }
 }
 
@@ -66,7 +76,5 @@ export function useUiAction<S extends z.ZodType>(
 ): void {
   const ui = useInteractiveUi();
   if (!isMessageKey(name)) throw new Error("Pass a UI action name of 1 to 256 characters to useUiAction().");
-  const latest = useRef(onAction);
-  latest.current = onAction;
-  useLayoutEffect(() => ui.subscribe(name, schema, (payload) => latest.current(payload as z.output<S>)), [ui, name, schema]);
+  useLayoutEffect(() => ui.subscribe(name, schema, (payload) => onAction(payload as z.output<S>)), [ui, name, schema, onAction]);
 }

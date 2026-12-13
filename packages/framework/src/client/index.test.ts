@@ -1,10 +1,10 @@
 import { createElement } from "react";
 import { EventEmitter } from "node:events";
 import { ParticipantKind as NodeParticipantKind, type RpcInvocationData } from "@livekit/rtc-node";
-import { ConnectionState, ParticipantKind, RoomEvent, type Room } from "livekit-client";
+import { ConnectionState, ParticipantKind, RoomEvent, RpcError, type Room } from "livekit-client";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Agent, AgentSiteRuntime, useShowUi, useUiAction } from "../index.js";
+import { Agent, AgentSiteRuntime, useAgentInfo, useShowUi, useUiAction } from "../index.js";
 import { AgentSession } from "../agent-session.js";
 import { signUiToken } from "../server/voice/livekit-host/ui-token.js";
 import { AppMessages } from "../messages.js";
@@ -12,7 +12,7 @@ import { kugelaudio } from "../providers.js";
 import { attachClientMessages, type MessagingRoom } from "../server/voice/livekit-host/messages.js";
 import { OrderAgent } from "../test-fixtures/interactive-ui/agent.js";
 import { SessionSettings } from "../session-settings.js";
-import { CURB_UI_TOPIC, MAX_CLIENT_MESSAGE_BYTES, type UiSnapshot, type UiScope } from "../wire.js";
+import { CLIENT_MESSAGE_RPC_ERRORS, CURB_UI_TOPIC, MAX_CLIENT_MESSAGE_BYTES, type UiSnapshot, type UiScope } from "../wire.js";
 import { AgentRefusedError, AgentUnavailableError, connectAgent, connectAgentUi } from "./index.js";
 
 /**
@@ -82,8 +82,8 @@ function fakeLivekit(options: { agentPresent?: boolean; roomName?: string; runti
   attachClientMessages(agentRoom, { log: () => {}, roomName, uiSecret: UI_SECRET })
     .bind(options.runtime ?? { messages, settings });
 
-  const token = (scopes: UiScope[] = ["read", "act"], identity = "user") =>
-    signUiToken(UI_SECRET, { room: roomName, identity, scopes, expiresAt: Math.floor(Date.now() / 1000) + 60 });
+  const token = (scopes: UiScope[] = ["read", "act"], identity = "user", ttl = 60) =>
+    signUiToken(UI_SECRET, { room: roomName, identity, scopes, expiresAt: Math.floor(Date.now() / 1000) + ttl });
   const setState = (next: ConnectionState) => {
     state = next;
     events.emit(RoomEvent.ConnectionStateChanged, next);
@@ -346,5 +346,140 @@ describe("interactive UI over the call room", () => {
     expect(second.received).toHaveBeenCalledExactlyOnceWith("Only in B");
     clientA.close();
     clientB.close();
+  });
+});
+
+
+describe("interactive UI lifecycle races", () => {
+  it("automatically resyncs when the agent appears before the RPC method is registered", async () => {
+    vi.useFakeTimers();
+    const { runtime } = uiRuntime();
+    const lk = fakeLivekit({ runtime });
+    lk.performRpc.mockRejectedValueOnce(RpcError.builtIn("UNSUPPORTED_METHOD"));
+    const onError = vi.fn();
+    const client = connectAgentUi(lk.client, { token: () => lk.token(), onError });
+    const state = vi.fn();
+    client.subscribe(state);
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(lk.performRpc).toHaveBeenCalledTimes(2);
+      expect(state).toHaveBeenLastCalledWith({ revision: 1, view: null });
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a newer authorized snapshot when a superseded automatic sync is refused", async () => {
+    const { runtime } = uiRuntime();
+    const lk = fakeLivekit({ runtime });
+    let rejectOld!: (error: Error) => void;
+    lk.performRpc.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }));
+    const onError = vi.fn();
+    const client = connectAgentUi(lk.client, { token: () => lk.token(), onError });
+    const state = vi.fn();
+    client.subscribe(state);
+    runtime.ui.show({ view: "orders" });
+    await client.sync();
+    rejectOld(new RpcError(CLIENT_MESSAGE_RPC_ERRORS.ui_forbidden, "ui_forbidden"));
+    await flush();
+    expect(state).toHaveBeenLastCalledWith({ revision: 2, view: { view: "orders" } });
+    expect(onError).not.toHaveBeenCalled();
+    client.close();
+  });
+
+  it("keeps the longest valid subscription when an older token arrives after renewal", async () => {
+    vi.useFakeTimers();
+    const { runtime } = uiRuntime();
+    const lk = fakeLivekit({ runtime });
+    const old = lk.token(["read"], "user", 1);
+    let token = lk.token(["read"]);
+    const client = connectAgentUi(lk.client, { token: () => token });
+    try {
+      await client.sync();
+      token = old;
+      await client.sync();
+      vi.setSystemTime(Date.now() + 2_000);
+      runtime.ui.show({ view: "orders" });
+      expect(lk.pushes).toEqual([["user"]]);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("awaits all schemas and keeps a dispatched callback paired with its original schema across renders", async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const oldHandler = vi.fn();
+    const newHandler = vi.fn();
+    const firstSchema = z.string().refine(async (text) => text !== "invalid");
+    const oldSchema = z.string().transform((text) => ({ text }));
+    const newSchema = z.string().transform((text) => ({ length: text.length }));
+
+    function First() {
+      useUiAction("search", firstSchema, async () => {
+        enter();
+        await held;
+      });
+      return null;
+    }
+    function Second() {
+      const next = useAgentInfo((info) => info["ui.next"] === true);
+      useUiAction("search", next ? newSchema : oldSchema, next ? newHandler : oldHandler);
+      return null;
+    }
+
+    const runtime = new AgentSiteRuntime(() => createElement(Agent, null, createElement(First), createElement(Second)));
+    const lk = fakeLivekit({ runtime });
+    const client = connectAgentUi(lk.client, { token: () => lk.token() });
+    await expect(client.send("search", "invalid")).rejects.toMatchObject({ code: "invalid_payload" });
+    expect(oldHandler).not.toHaveBeenCalled();
+    const pending = client.send("search", "order");
+    await entered;
+    runtime.updateInfo({ "ui.next": true });
+    release();
+    await pending;
+    expect(oldHandler).toHaveBeenCalledExactlyOnceWith({ text: "order" });
+    expect(newHandler).not.toHaveBeenCalled();
+    await client.send("search", "order");
+    expect(newHandler).toHaveBeenCalledExactlyOnceWith({ length: 5 });
+    client.close();
+  });
+
+  it("keeps conversation reset from racing a pending UI action", async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    function Site() {
+      const show = useShowUi();
+      useUiAction("update", z.null(), async () => {
+        enter();
+        await held;
+        show({ view: "orders", status: "Updated" });
+      });
+      return createElement(Agent);
+    }
+    const runtime = new AgentSiteRuntime(() => createElement(Site));
+    const session = new AgentSession(runtime, async () => ({ text: "I can help.", toolCalls: [] }));
+    await session.runTurn("Hello");
+    runtime.ui.show({ view: "orders" });
+    const lk = fakeLivekit({ runtime });
+    const client = connectAgentUi(lk.client, { token: () => lk.token() });
+    const pending = client.send("update");
+    await entered;
+    session.reset();
+    expect(runtime.ui.view).toEqual({ view: "orders" });
+    expect(session.messages).toHaveLength(2);
+    release();
+    await pending;
+    session.reset();
+    expect(runtime.ui.view).toBeNull();
+    expect(session.messages).toEqual([]);
+    client.close();
   });
 });

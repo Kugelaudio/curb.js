@@ -111,14 +111,16 @@ and treat visible strings as text.
 
 ## Reconnect and delivery
 
-The SDK subscribes when the agent is available and resubscribes on reconnect. The worker sends
+The SDK subscribes when the agent is available and resubscribes on reconnect. It briefly retries
+if the agent has joined and is still registering the UI protocol. The worker sends
 a full snapshot tagged with a revision, so an old snapshot cannot overwrite a newer update.
 During disconnection the subscriber receives `null` and the widget disables input. After a
 failed sync, call `ui.sync()` to try again. Use it before a read capability expires to keep
 receiving updates during a long call. A full snapshot exists for the life of the running agent
 session. Create a new SDK client for each call.
 
-Actions are acknowledged after the matching handlers finish. The SDK never replays actions
+Actions are acknowledged after the matching handlers finish. Schemas may use asynchronous
+refinements or transforms. Every matching schema must accept the action before any handler runs. The SDK never replays actions
 automatically. After a timeout or connection failure, the handler may already have run. Check
 the snapshot before retrying an action with side effects. Requests, including their capability,
 are limited to 15 KiB.

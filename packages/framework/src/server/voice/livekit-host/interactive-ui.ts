@@ -50,7 +50,8 @@ export function attachInteractiveUi(
     if (grant.expiresAt <= Math.floor(Date.now() / 1000)) throw refusal("ui_forbidden");
 
     if (request.operation === "sync") {
-      readers.set(data.callerIdentity, grant.expiresAt);
+      const expiresAt = Math.max(readers.get(data.callerIdentity) ?? 0, grant.expiresAt);
+      readers.set(data.callerIdentity, expiresAt);
       return snapshot();
     }
     try {

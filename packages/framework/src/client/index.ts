@@ -16,7 +16,7 @@
  * nothing else at runtime (`client.browser-safe.test.ts` holds it to that).
  */
 
-import { ConnectionState, ParticipantKind, RoomEvent, type Room, type TextStreamReader } from "livekit-client";
+import { ConnectionState, ParticipantKind, RoomEvent, RpcError, type Room, type TextStreamReader } from "livekit-client";
 import type { EffectiveSettings, SessionUpdate } from "../settings-update.js";
 import {
   CLIENT_MESSAGE_RPC_ERRORS,
@@ -303,6 +303,8 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
   let snapshot: UiSnapshot | null = null;
   let agent: string | undefined;
   let generation = 0;
+  let syncAttempt = 0;
+  let lastAuthorization = 0;
   let closed = false;
 
   const publish = (next: UiSnapshot | null) => {
@@ -339,9 +341,24 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
       throw refusalFrom(error) ?? error;
     }
   };
-  const sync = async () => {
+  const sync = async (ignoreSuperseded = false) => {
     const current = generation;
-    apply(await rpc({ operation: "sync" }), current);
+    const attempt = ++syncAttempt;
+    try {
+      const raw = await rpc({ operation: "sync" });
+      if (current === generation && attempt >= lastAuthorization) {
+        lastAuthorization = attempt;
+        apply(raw, current);
+      }
+    } catch (error) {
+      if (ignoreSuperseded && attempt < lastAuthorization) return;
+      if (current === generation && attempt >= lastAuthorization
+        && error instanceof AgentRefusedError && error.code === "ui_forbidden") {
+        lastAuthorization = attempt;
+        publish(null);
+      }
+      throw error;
+    }
   };
 
   let syncingGeneration: number | undefined;
@@ -351,13 +368,24 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
     if (syncingGeneration === current) return;
     syncingGeneration = current;
     try {
+      let retries = 0;
       while (changed && current === generation) {
         changed = false;
-        await sync();
+        try {
+          await sync(true);
+          retries = 0;
+        } catch (error) {
+          const starting = (error instanceof RpcError && error.code === RpcError.ErrorCode.UNSUPPORTED_METHOD)
+            || (error instanceof AgentRefusedError && error.code === "no_handler");
+          if (current !== generation) return;
+          if (snapshot !== null || !starting || retries === 6) throw error;
+          const delay = 50 * 2 ** retries++;
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+          if (current === generation) changed = true;
+        }
       }
     } catch (error) {
       if (current === generation) {
-        if (error instanceof AgentRefusedError && error.code === "ui_forbidden") publish(null);
         options.onError?.(error);
       }
     } finally {
@@ -400,7 +428,7 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
       listener(snapshot);
       return () => { listeners.delete(listener); };
     },
-    sync,
+    sync: () => sync(),
     async send(name, payload = null) {
       await rpc({ operation: "action", name, payload });
     },
