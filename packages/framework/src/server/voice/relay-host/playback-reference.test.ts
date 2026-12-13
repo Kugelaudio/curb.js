@@ -106,6 +106,35 @@ describe("PlaybackReference", () => {
     expect(silenced(frames.slice(2600 / FRAME_MS).filter((f) => f.echoing))).toBeGreaterThan(0.9);
   });
 
+  it.each([600, 900, 1200])("finds an echo that takes %d ms to come back", (delay) => {
+    const long = voice(7, 8000, 6000);
+    const guard = new PlaybackReference();
+    guard.sent(at24k(long), 1000);
+    const frames = hear(guard, long, { delayMs: () => delay });
+    expect(silenced(frames.slice((delay + 500) / FRAME_MS).filter((f) => f.echoing))).toBeGreaterThan(0.9);
+    expect(guard.echoDelayMs).toBeGreaterThan(delay - 3);
+    expect(guard.echoDelayMs).toBeLessThan(delay + 3);
+  });
+
+  it("finds the echo again after a pause in the network makes it later", () => {
+    const long = voice(7, 8000, 6000);
+    const guard = new PlaybackReference();
+    guard.sent(at24k(long), 1000);
+    const frames = hear(guard, long, { delayMs: (ms) => (ms < 3000 ? 250 : 750) });
+    expect(silenced(frames.slice(5000 / FRAME_MS).filter((f) => f.echoing))).toBeGreaterThan(0.9);
+  });
+
+  it("lets a caller through who speaks over an echo that takes long to come back", () => {
+    for (const seed of [11, 23, 37, 59]) {
+      const guard = new PlaybackReference();
+      guard.sent(at24k(agent), 1000);
+      const caller = voice(seed, 4000, 3000);
+      caller.fill(0, 0, 1500 * 16);
+      const frames = hear(guard, agent, { caller, delayMs: () => 800 });
+      expect(silenced(frames.filter((f) => f.speaking))).toBeLessThan(0.03);
+    }
+  });
+
   it("finds the echo of the next reply sooner, and starts over for another caller", () => {
     const firstSilenced = (next: (guard: PlaybackReference) => void) => {
       const guard = new PlaybackReference();

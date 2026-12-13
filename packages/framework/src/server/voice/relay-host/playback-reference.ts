@@ -17,8 +17,12 @@ const RATE = 16;
 /** How much sent audio is kept: 65 s, since a long reply is sent faster than it plays. */
 const HISTORY = 1 << 20;
 const MASK = HISTORY - 1;
-/** The longest delay between sending audio and hearing it back. */
-const MAX_DELAY = 500 * RATE;
+/** The longest delay between sending audio and hearing it back. A hosted call adds the way to the
+ * relay and on to the browser, twice, and the browser's own buffers. */
+const MAX_DELAY = 1500 * RATE;
+/** Most echoes are back by then. A later match needs more proof, since searching longer also
+ * finds more chance matches. */
+const USUAL_DELAY = 500 * RATE;
 /** One decision's length. A longer frame is decided in parts. */
 const BLOCK = 10 * RATE;
 /** What one comparison covers, and how often there is one. */
@@ -36,6 +40,7 @@ const KNOWN_PROOF = 3;
 /** The mean share of the caller's energy that must be a copy at that delay. Another voice very
  * rarely reaches it and not for long; the echo of a loud, reverberant room stays above it. */
 const ECHO = 0.32;
+const LATE_ECHO = 0.4;
 /** The share of the last 80 ms that must be a copy to call all of it the echo. */
 const COPY = 0.55;
 /** The same for one block, which a chance match reaches more easily but costs less. */
@@ -84,6 +89,11 @@ export class PlaybackReference {
   private passUntil = 0;
   /** The share of the last 80 ms compared that was the echo. */
   private copy = 0;
+
+  /** How long after it was sent the agent's voice came back, or null before an echo was found. */
+  get echoDelayMs(): number | null {
+    return this.delay < 0 ? null : Math.round(this.delay / RATE);
+  }
 
   /** The playback was told to stop: what has not played never will, and what has can still echo. */
   cleared(now = performance.now()): void {
@@ -204,7 +214,8 @@ export class PlaybackReference {
     for (let i = 1; i < BUCKETS; i++) if (matched[i]! > matched[top]!) top = i;
     const at = (top + 0.5) * BUCKET;
     const known = this.delay >= 0 && Math.abs(at - this.delay) <= NEAR;
-    const proven = this.comparisons >= (known ? KNOWN_PROOF : PROOF) && matched[top]! >= ECHO * this.compared;
+    const share = known || at < USUAL_DELAY ? ECHO : LATE_ECHO;
+    const proven = this.comparisons >= (known ? KNOWN_PROOF : PROOF) && matched[top]! >= share * this.compared;
     if (!proven) {
       if (this.echoing && matched[top]! < 0.2 * this.compared) this.echoing = false;
       this.copy = 0;
