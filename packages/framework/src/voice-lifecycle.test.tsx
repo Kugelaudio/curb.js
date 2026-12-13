@@ -17,6 +17,7 @@ import { warmTransferHostOf } from "./blocks/transfer-call/warm.js";
 import { LEFT_CALL_CLOSE_AFTER_MS } from "./server/voice/livekit-host/host.js";
 import { createTransferAudio, publishTransferTrack, TRANSFER_AUDIO_SAMPLE_RATE } from "./server/voice/livekit-host/transfer-audio.js";
 import { startS2sCall } from "./server/voice/s2s/call.js";
+import { LoudnessVAD } from "./test-fixtures/relay-voice.js";
 
 initializeLogger({ pretty: false, level: "warn" });
 
@@ -349,7 +350,7 @@ function suppliedProviders(bundle: ReturnType<typeof makeBundle>) {
   };
 }
 
-const fakeVad = { label: "fake-vad" } as never;
+const fakeVad = new LoudnessVAD();
 
 it("startVoiceAgent.close() cancels an armed caller watchdog timer", async () => {
   vi.useFakeTimers();

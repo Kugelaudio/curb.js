@@ -53,7 +53,6 @@ import {
 } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { logError, logInfo } from "../../log.js";
-import type { CallReporter } from "../../../hosted/call-reporter.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
 export const KUGEL_STT_MODEL = "kugel-ear-1";
@@ -104,8 +103,6 @@ export type KugelSttPluginConfig = {
   projectId?: number;
   /** HTTP CONNECT proxy supplied by the hosted runner's egress policy. */
   proxyUrl?: string;
-  /** THIS CALL'S reporter (a runner may serve several calls at once). */
-  reporter?: CallReporter;
   /** How long a fast final waits for its revision. Default {@link REVISION_WAIT_MS}. */
   revisionWaitMs?: number;
   /** Liveness ping interval. Default {@link PING_INTERVAL_MS}. */
@@ -344,7 +341,6 @@ export class KugelSpeechStream extends stt.SpeechStream {
       return;
     }
     logInfo("voice", `stt turn: ${JSON.stringify(text)}`);
-    this.config.reporter?.turn({ speaker: "caller", text, final: true });
     if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
     this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);
