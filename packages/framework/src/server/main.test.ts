@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,12 +168,13 @@ describe("curb server when no conversation can start", () => {
   }, 120_000);
 
   afterAll(async () => {
-    if (server && server.exitCode === null) {
-      const exited = new Promise((resolve) => server!.once("exit", resolve));
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const closed = once(server, "close");
       server.kill("SIGTERM");
-      await exited;
+      await closed;
     }
-    rmSync(root, { recursive: true, force: true });
+    // Windows can keep the former working directory locked briefly after the process closes.
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
   /** An older curb's history, which the store refuses, at KUGEL_CONVERSATIONS_DB. */

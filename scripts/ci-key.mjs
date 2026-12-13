@@ -225,13 +225,17 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
 }
 
 /** The checks one kind of run asks for. test.yml runs every Linux suite in one job on the engines
- * floor (Node 22.12); Node 24 Linux and macOS run in compat-nightly.yml. */
+ * floor (Node 22.12), with native Windows framework and scaffolder checks. Node 24 Linux and
+ * macOS run in compat-nightly.yml. */
 export function checksFor({ event }) {
   const linux = ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"].map(
     (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node: "22.12" }),
   );
   const website = [{ suite: "website", job: "website", runsOn: "ubuntu-24.04", node: "24" }];
-  return [...linux, ...website];
+  const windows = ["framework", "scaffolders"].map(
+    (suite) => ({ suite, job: "windows", runsOn: "windows-latest", node: "22.12" }),
+  );
+  return [...linux, ...website, ...windows];
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
@@ -345,7 +349,7 @@ export function legOutputs(decided, job, node) {
  * run, naming its checks (" a b ", padded so `contains` matches whole names) and each one's key. */
 export function matrices(decided) {
   const out = {};
-  for (const job of ["linux", "macos", "website"]) {
+  for (const job of ["linux", "macos", "website", "windows"]) {
     const groups = new Map();
     for (const check of decided.filter((c) => c.job === job && c.run)) {
       const entry = groups.get(check.node) ?? { node: check.node, checks: " " };
@@ -373,8 +377,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : null;
   // publish.yml and the website job name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
-  const affected = runSuites({ event, changed, named: suites });
-  const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
+  const windows = process.env.CI_JOB === "windows";
+  // Windows runs the two suites at the merge gate, including integration cases reached
+  // by the diff because the release's integration tests run on Linux.
+  const affected = windows ? (changed ? affectedSuites(changed) : SUITES) : runSuites({ event, changed, named: suites });
+  const checks = checksFor({ event }).filter((check) =>
+    windows ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !suites || suites.includes(check.suite)),
+  );
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
   // A push to main runs every unit test file. The integration tests (processes, builds) run in the
@@ -384,7 +393,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let frameworkUnitFiles = null;
   let frameworkIntegrationFiles = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
-  if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
+  if (windows && changed && affected.includes("framework")) {
+    const tracked = trackedFiles();
+    const total = testFiles(tracked).length;
+    const files = reached(changed, { tracked }).sort().map((path) => path.slice(PACKAGE.length));
+    if (files.length !== total) frameworkFiles = files;
+    console.log(`Windows framework: ${files.length} of ${total} test files reach the change`);
+  } else if (!windows && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
     frameworkUnitFiles = groups.unit;
     frameworkIntegrationFiles = groups.integration;

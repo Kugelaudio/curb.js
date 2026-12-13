@@ -117,7 +117,7 @@ export function createPreviewConfig(options: {
 /** The project's node_modules at its real path, when it has one. */
 function installedDependencies(projectRoot: string): string[] {
   const nodeModules = join(projectRoot, "node_modules");
-  return existsSync(nodeModules) ? [realpathSync(nodeModules)] : [];
+  return existsSync(nodeModules) ? [realpathSync.native(nodeModules)] : [];
 }
 
 /**

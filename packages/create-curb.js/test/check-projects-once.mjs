@@ -2,13 +2,9 @@
 // process per project loads TypeScript, the framework and its types from cold each time; here the
 // later projects reuse what the first one parsed.
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const framework = join(dirname(fileURLToPath(import.meta.url)), "../../framework/src/cli");
-const { checkProject, printCheckReport } = await import(join(framework, "check.ts"));
-const { prepareProject } = await import(join(framework, "prepare-project.ts"));
-const { reloadPublicMarkdownCache } = await import(join(framework, "../public-context.ts"));
+import { checkProject, printCheckReport } from "../../framework/src/cli/check.ts";
+import { prepareProject } from "../../framework/src/cli/prepare-project.ts";
+import { reloadPublicMarkdownCache } from "../../framework/src/public-context.ts";
 
 const results = {};
 const inherited = { ...process.env };

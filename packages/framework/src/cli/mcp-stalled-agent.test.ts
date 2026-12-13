@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { createTestProject } from "./test-project.js";
 
@@ -15,7 +14,7 @@ describe("curb mcp snapshot in a process of its own", () => {
 
   it("reports the deadline and exits 1 when an agent module stalls without keeping the process alive", () => {
     // The command exactly as `curb mcp snapshot` runs it, with a 250 ms deadline instead of 30 s.
-    const mcp = fileURLToPath(new URL("./mcp.ts", import.meta.url));
+    const mcp = new URL("./mcp.ts", import.meta.url).href;
     const script = `const { mcpCommand } = await import(${JSON.stringify(mcp)});
 const code = await mcpCommand(["snapshot"], ${JSON.stringify(root)}, { timeoutMs: 250 });
 process.stdout.write("exit " + code + "\\n");

@@ -40,7 +40,7 @@ function fixtures(kind: "valid" | "invalid"): Fixture[] {
 
 describe("protocol.schema.json", () => {
   it("is exactly what the Zod schemas emit", () => {
-    const committed = readFileSync(here("./protocol.schema.json"), "utf8");
+    const committed = readFileSync(here("./protocol.schema.json"), "utf8").replace(/\r\n/g, "\n");
     const fresh = renderProtocolJsonSchema();
     // The failure message says how to fix it, because the fix is always the same.
     expect(committed === fresh, `protocol.schema.json is stale; run: ${REGENERATE}`).toBe(true);

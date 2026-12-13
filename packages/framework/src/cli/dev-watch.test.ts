@@ -136,10 +136,10 @@ describe("watchProject", () => {
   it("watches src/ and context/ recursively and the root for .env, never node_modules", () => {
     const { watch, watchers } = fakeWatch();
     watchProject(root, () => {}, { watch });
-    expect(watchers.map(({ directory, recursive }) => [directory.slice(root.length), recursive])).toEqual([
-      ["/src", true],
-      ["/context", true],
-      ["", false],
+    expect(watchers.map(({ directory, recursive }) => [directory, recursive])).toEqual([
+      [join(root, "src"), true],
+      [join(root, "context"), true],
+      [root, false],
     ]);
   });
 
@@ -224,7 +224,7 @@ describe("watchProject", () => {
     rmSync(join(root, "context"), { recursive: true });
     const { watch, watchers } = fakeWatch();
     watchProject(root, () => {}, { watch });
-    expect(watchers.map(({ directory }) => directory.slice(root.length))).toEqual(["/src", ""]);
+    expect(watchers.map(({ directory }) => directory)).toEqual([join(root, "src"), root]);
   });
 
   it("starts watching a context/ created after it started, with the files already in it", () => {

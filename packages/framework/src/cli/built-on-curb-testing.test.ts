@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -29,14 +29,14 @@ it("curb test and curb review import testing code only from curb/testing", () =>
     if (seen.has(file)) return;
     seen.add(file);
     for (const target of importsOf(file)) {
-      if (target.startsWith(`${testing}/`) && target !== resolve(testing, "index.ts")) past.push(`${relative(src, file)} -> ${relative(src, target)}`);
+      if (target.startsWith(`${testing}${sep}`) && target !== resolve(testing, "index.ts")) past.push(`${relative(src, file)} -> ${relative(src, target)}`);
       // The CLI's own modules are followed; the framework beyond them is no testing code.
-      else if (target.startsWith(`${cli}/`)) visit(target);
+      else if (target.startsWith(`${cli}${sep}`)) visit(target);
     }
   };
   visit(resolve(cli, "test.ts"));
   visit(resolve(cli, "review.ts"));
 
-  expect([...seen].map((file) => relative(src, file))).toEqual(expect.arrayContaining(["cli/test.ts", "cli/review.ts", "cli/scenarios/run.ts", "cli/scenarios/assess.ts"]));
+  expect([...seen].map((file) => relative(src, file))).toEqual(expect.arrayContaining([join("cli", "test.ts"), join("cli", "review.ts"), join("cli", "scenarios", "run.ts"), join("cli", "scenarios", "assess.ts")]));
   expect(past).toEqual([]);
 });

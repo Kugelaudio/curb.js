@@ -20,11 +20,11 @@ function extract(bytes: Buffer): { names: string[]; dir: string } {
   writeFileSync(file, bytes);
   const out = join(scratch, "out");
   mkdirSync(out, { recursive: true });
-  const list = spawnSync("tar", ["-tzf", file], { encoding: "utf8" });
+  const list = spawnSync("tar", ["-tzf", "a.tgz"], { cwd: scratch, encoding: "utf8" });
   expect(list.status, list.stderr).toBe(0);
-  const unpack = spawnSync("tar", ["-xzf", file, "-C", out], { encoding: "utf8" });
+  const unpack = spawnSync("tar", ["-xzf", "a.tgz", "-C", "out"], { cwd: scratch, encoding: "utf8" });
   expect(unpack.status, unpack.stderr).toBe(0);
-  return { names: list.stdout.trim().split("\n").sort(), dir: out };
+  return { names: list.stdout.trim().split(/\r?\n/).sort(), dir: out };
 }
 
 beforeEach(() => {
@@ -94,13 +94,24 @@ describe("packProject", () => {
   it("keeps a symlink inside the project as a relative link", () => {
     put("src/real.ts", "real");
     symlinkSync(join(root, "src/real.ts"), join(root, "src/alias.ts"));
-    const { dir } = extract(packProject(root).bytes);
-    expect(readlinkSync(join(dir, "src/alias.ts"))).toBe("real.ts");
+    const { bytes } = packProject(root);
+    writeFileSync(join(scratch, "a.tgz"), bytes);
+    const list = spawnSync("tar", ["-tvzf", "a.tgz"], { cwd: scratch, encoding: "utf8" });
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout.split(/\r?\n/)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^l.* src\/alias\.ts -> real\.ts$/),
+    ]));
+    if (process.platform !== "win32") {
+      const { dir } = extract(bytes);
+      expect(readlinkSync(join(dir, "src/alias.ts"))).toBe("real.ts");
+    }
   });
 
   it("refuses a symlink that leaves the project", () => {
-    symlinkSync("/etc/hosts", join(root, "hosts"));
-    expect(() => packProject(root)).toThrow(/hosts is a symlink to \/etc\/hosts, outside the project/);
+    const external = join(scratch, "outside.txt");
+    writeFileSync(external, "outside");
+    symlinkSync(external, join(root, "hosts"), "file");
+    expect(() => packProject(root)).toThrow(/hosts is a symlink to .*outside\.txt, outside the project/);
     rmSync(join(root, "hosts"));
     symlinkSync("../../outside", join(root, "src/escape"));
     expect(() => packProject(root)).toThrow(ArchiveError);
