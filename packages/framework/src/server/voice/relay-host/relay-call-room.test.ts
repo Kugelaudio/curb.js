@@ -277,6 +277,8 @@ describe("the session's audio", () => {
 
   it("silences the agent's own voice coming back from a browser", async () => {
     expect(await silencedEcho(CALLER)).toBeGreaterThan(25);
+    const found = vi.mocked(console.log).mock.calls.filter(([line]) => /hears the agent \d+ ms after it was sent/.test(String(line)));
+    expect(found).toHaveLength(1);
   });
 
   it("reads a participant without a kind as a browser", async () => {

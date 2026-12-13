@@ -125,8 +125,14 @@ export async function openRelayCall(
     if (!caller || caller.attributes?.["sip.phoneNumber"]) return false;
     return (caller.kind ?? ParticipantKind.STANDARD) === ParticipantKind.STANDARD;
   };
+  let echoLogged = false;
   const filter = (samples: Int16Array) => {
-    if (isWebCaller()) playback.filter(samples);
+    if (!isWebCaller()) return;
+    playback.filter(samples);
+    const delay = playback.echoDelayMs;
+    if (delay === null || echoLogged) return;
+    echoLogged = true;
+    logInfo("voice", `relay call ${name}: the caller's microphone hears the agent ${delay} ms after it was sent; silencing that echo`);
   };
   const sendAudio = (stream: number, pcm: Buffer | Uint8Array) => {
     if (socket.readyState !== socket.OPEN) return;
@@ -136,6 +142,7 @@ export async function openRelayCall(
 
   const link = (identity: string | null) => {
     playback.reset();
+    echoLogged = false;
     linked = identity;
     sendMessage({ type: "listen", identity });
   };
