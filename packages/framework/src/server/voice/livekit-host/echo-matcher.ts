@@ -291,7 +291,7 @@ export class EchoMatcher {
   }
 
   /** What the microphone carried from `since` to `until` on the call's clock. */
-  evidence(since: number, until = Infinity): EchoEvidence {
+  evidence(since: number, until = Infinity, distorted = false): EchoEvidence {
     const last = Math.min(this.nextFrame, Math.ceil(until / HOP_MS)) - 1;
     const first = Math.max(Math.ceil(since / HOP_MS), last - HISTORY + 1 + DELAY_WINDOW);
     const voiced: number[] = [];
@@ -305,25 +305,45 @@ export class EchoMatcher {
     const delays: { from: number; to: number; lag: number }[] = [];
     for (let to = voiced[0]!; ; to = Math.min(last, to + DELAY_STEP)) {
       const from = to - DELAY_WINDOW;
-      const lag = this.delay(from, to);
+      const lag = this.delay(from, to, distorted);
       if (lag !== null) delays.push({ from, to, lag });
       if (to >= last || to > voiced.at(-1)! + DELAY_WINDOW) break;
     }
     let echo = 0;
     for (const frame of voiced) {
-      const explained = delays.some(
-        ({ from, to, lag }) => frame >= from && frame <= to && this.match(frame, last, lag) >= EXPLAINED_SCORE,
-      );
+      const explained = delays.some(({ from, to, lag }) => {
+        if (frame < from || frame > to) return false;
+        if (this.match(frame, last, lag) >= EXPLAINED_SCORE) return true;
+        // A gain change inside the usual 310 ms window can hide an echo.
+        // Require stronger local agreement in shorter windows (130 or 70 ms).
+        return distorted && (this.match(frame, last, lag, 6) >= 0.5 || this.match(frame, last, lag, 3) >= 0.55);
+      });
       if (explained) echo += 1;
     }
     const echoMs = echo * HOP_MS;
     const unexplainedMs = (voiced.length - echo) * HOP_MS;
     const verdict = echoMs >= MIN_ECHO_MS && unexplainedMs <= Math.min(MAX_UNEXPLAINED_MS, echoMs / 4) ? "echo" : "caller";
     const lagsMs = [...new Set(delays.map(({ lag }) => lag * HOP_MS))].sort((a, b) => a - b);
-    if (verdict === "echo" && this.callerOnset(voiced[0]!, last, lagsMs)) {
+    if (verdict === "echo" && (this.callerOnset(voiced[0]!, last, lagsMs) ||
+        (distorted && this.callerInGap(voiced[0]!, voiced.at(-1)!, lagsMs)))) {
       return { verdict: "caller", echoMs, unexplainedMs, lagsMs };
     }
     return { verdict, echoMs, unexplainedMs, lagsMs };
+  }
+
+  /** A quiet caller can surface in the gaps of a louder echo, below the
+   * detector threshold. Keep the final if 60 ms above -60 dBFS in those gaps
+   * cannot be matched to any of the candidate playback delays. */
+  private callerInGap(first: number, last: number, lagsMs: number[]): boolean {
+    let independentMs = 0;
+    for (let frame = first; frame <= last; frame++) {
+      const row = modulo(frame, HISTORY);
+      if (this.frameAt[row] !== frame || this.voiced[row] || this.micPower[row]! < 1e-6) continue;
+      if (lagsMs.some((ms) => this.match(frame, last, ms / HOP_MS, 3) >= EXPLAINED_SCORE)) continue;
+      independentMs += HOP_MS;
+      if (independentMs >= 60) return true;
+    }
+    return false;
   }
 
   /**
@@ -355,7 +375,7 @@ export class EchoMatcher {
   }
 
   /** The one delay at which the microphone carried the agent in this window, or null. */
-  private delay(from: number, to: number): number | null {
+  private delay(from: number, to: number, distorted: boolean): number | null {
     const cross = new Float64Array(LAGS);
     const energy = new Float64Array(LAGS);
     let mic = 0;
@@ -371,12 +391,17 @@ export class EchoMatcher {
     const scores = cross.map((value, lag) => value / Math.sqrt(mic * energy[lag]! + 1e-9));
     let best = 0;
     for (let lag = 1; lag < LAGS; lag++) if (scores[lag]! > scores[best]!) best = lag;
-    if (scores[best]! < DELAY_SCORE) return null;
+    // Distorted harmonics need two stronger checks: the winning delay
+    // must stand out further from its rivals and the vowels must agree
+    // more closely. The normal detector never takes this path.
+    const weak = scores[best]! < DELAY_SCORE;
+    if (weak && (!distorted || scores[best]! < 0.55)) return null;
+    const margin = weak ? 0.2 : DELAY_MARGIN;
     for (let lag = 0; lag < LAGS; lag++) {
-      if (Math.abs(lag - best) > FLANK && scores[lag]! > scores[best]! - DELAY_MARGIN) return null;
+      if (Math.abs(lag - best) > FLANK && scores[lag]! > scores[best]! - margin) return null;
     }
     for (let lag = Math.max(0, best - 1); lag <= Math.min(LAGS - 1, best + 1); lag++) {
-      if (this.sameShape(from, to, lag) >= SHAPE_SCORE) return best;
+      if (this.sameShape(from, to, lag) >= (weak ? 0.5 : SHAPE_SCORE)) return best;
     }
     return null;
   }
@@ -413,13 +438,13 @@ export class EchoMatcher {
   }
 
   /** How well the microphone around `frame` matches what the agent played `lag` before. */
-  private match(frame: number, last: number, lag: number): number {
+  private match(frame: number, last: number, lag: number, reach = REACH): number {
     let best = 0;
     for (let near = Math.max(0, lag - DELAY_SLACK); near <= Math.min(LAGS - 1, lag + DELAY_SLACK); near++) {
       let cross = 0;
       let energy = 0;
       let mic = 0;
-      for (let at = frame - REACH; at <= Math.min(last, frame + REACH); at++) {
+      for (let at = frame - reach; at <= Math.min(last, frame + reach); at++) {
         const slot = modulo(at, HISTORY);
         if (this.frameAt[slot] !== at) continue;
         mic += this.micEnergy[slot]!;
