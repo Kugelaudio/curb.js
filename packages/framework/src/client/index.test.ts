@@ -389,6 +389,38 @@ describe("interactive UI lifecycle races", () => {
     client.close();
   });
 
+  it("uses the highest snapshot revision even when it comes from an earlier read", async () => {
+    const { runtime } = uiRuntime();
+    const lk = fakeLivekit({ runtime });
+    let respondToFirst!: (snapshot: string) => void;
+    lk.performRpc.mockImplementationOnce(() => new Promise((resolve) => { respondToFirst = resolve; }));
+    const client = connectAgentUi(lk.client, { token: () => lk.token() });
+    const state = vi.fn();
+    client.subscribe(state);
+    await client.sync();
+    respondToFirst(JSON.stringify({ revision: 2, view: { view: "orders" } }));
+    await flush();
+    expect(state).toHaveBeenLastCalledWith({ revision: 2, view: { view: "orders" } });
+    client.close();
+  });
+
+  it("stops startup retries after a successful manual sync", async () => {
+    vi.useFakeTimers();
+    const { runtime } = uiRuntime();
+    const lk = fakeLivekit({ runtime });
+    lk.performRpc.mockRejectedValueOnce(RpcError.builtIn("UNSUPPORTED_METHOD"));
+    const client = connectAgentUi(lk.client, { token: () => lk.token() });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await client.sync();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(lk.performRpc).toHaveBeenCalledTimes(2);
+    } finally {
+      client.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the longest valid subscription when an older token arrives after renewal", async () => {
     vi.useFakeTimers();
     const { runtime } = uiRuntime();

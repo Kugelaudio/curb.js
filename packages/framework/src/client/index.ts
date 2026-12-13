@@ -305,6 +305,7 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
   let generation = 0;
   let syncAttempt = 0;
   let lastAuthorization = 0;
+  let readAuthorized = false;
   let closed = false;
 
   const publish = (next: UiSnapshot | null) => {
@@ -346,15 +347,18 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
     const attempt = ++syncAttempt;
     try {
       const raw = await rpc({ operation: "sync" });
-      if (current === generation && attempt >= lastAuthorization) {
+      if (current !== generation) return;
+      if (attempt >= lastAuthorization) {
         lastAuthorization = attempt;
-        apply(raw, current);
+        readAuthorized = true;
       }
+      if (readAuthorized) apply(raw, current);
     } catch (error) {
       if (ignoreSuperseded && attempt < lastAuthorization) return;
       if (current === generation && attempt >= lastAuthorization
         && error instanceof AgentRefusedError && error.code === "ui_forbidden") {
         lastAuthorization = attempt;
+        readAuthorized = false;
         publish(null);
       }
       throw error;
@@ -381,7 +385,7 @@ export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClie
           if (snapshot !== null || !starting || retries === 6) throw error;
           const delay = 50 * 2 ** retries++;
           await new Promise<void>((resolve) => setTimeout(resolve, delay));
-          if (current === generation) changed = true;
+          if (current === generation && snapshot === null) changed = true;
         }
       }
     } catch (error) {
