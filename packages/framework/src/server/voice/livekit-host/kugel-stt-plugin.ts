@@ -53,6 +53,7 @@ import {
 } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { logError, logInfo } from "../../log.js";
+import { finalBoundaryMs } from "./turn-boundary.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
 export const KUGEL_STT_MODEL = "kugel-ear-1";
@@ -192,6 +193,7 @@ type ServerFrame = {
   is_final?: boolean;
   revises_final?: boolean;
   turn_end_reason?: string;
+  decision_to_final_ms?: number;
   language?: string;
   error?: string;
   error_code?: string;
@@ -206,7 +208,7 @@ type Link = {
   /** START_OF_SPEECH was sent for the current turn (by a partial or by its final). */
   speechStarted: boolean;
   /** The fast final waiting for its revision. */
-  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number } | null;
+  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number } | null;
   /** When the last non-empty fast final arrived, to time a revision that comes after its wait. */
   lastFinalAt: number | null;
   /** An audio_chunk went out on this socket; without one there is no turn to end. */
@@ -247,7 +249,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     this.failure = error;
   }
 
-  private emit(type: stt.SpeechEventType, text?: string): void {
+  private emit(type: stt.SpeechEventType, text?: string, boundary?: number): void {
     if (this.queue.closed) return;
     const event: stt.SpeechEvent = { type };
     if (text !== undefined) {
@@ -261,6 +263,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
         },
       ];
     }
+    if (boundary !== undefined) finalBoundaryMs.set(event, boundary);
     this.queue.put(event);
   }
 
@@ -317,7 +320,12 @@ export class KugelSpeechStream extends stt.SpeechStream {
         this.settle(link, link.pendingFinal.text);
       }, waitMs);
       link.lastFinalAt = performance.now();
-      link.pendingFinal = { text, timer, at: link.lastFinalAt };
+      // This is the first final. By the time its revision arrives the caller may
+      // already be saying something else. Subtract just the reported server
+      // processing time. Network delay is unknown. Ignore implausible offsets.
+      const cost = frame.decision_to_final_ms;
+      const elapsed = typeof cost === "number" && cost >= 0 && cost <= REVISION_WAIT_MS ? cost : 0;
+      link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed };
       return;
     }
     if (frame.type === "partial") {
@@ -333,6 +341,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
 
   /** The turn's text is decided: hand it to LiveKit as the final transcript. */
   private settle(link: Link, text: string): void {
+    const boundary = link.pendingFinal?.boundary;
     if (link.pendingFinal) clearTimeout(link.pendingFinal.timer);
     link.pendingFinal = null;
     if (!text) {
@@ -342,7 +351,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     }
     logInfo("voice", `stt turn: ${JSON.stringify(text)}`);
     if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
-    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text);
+    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);
     link.speechStarted = false;
   }

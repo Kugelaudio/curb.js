@@ -3,6 +3,7 @@ import { AudioFrame } from "@livekit/rtc-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT, CALLER, mixed, pcm16, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
 import { createEchoGuard, type EchoGuard } from "./echo-guard.js";
+import { finalBoundaryMs } from "./turn-boundary.js";
 
 initializeLogger({ pretty: false, level: "silent" });
 
@@ -35,7 +36,7 @@ class Speaker extends voice.AudioOutput {
   clearBuffer(): void {}
 }
 
-type Heard = { at: number; text: string; type?: stt.SpeechEventType };
+type Heard = { at: number; boundary?: number; text: string; type?: stt.SpeechEventType };
 
 /**
  * A call on a clock of its own: the agent plays `agent`, its microphone carries `microphone`,
@@ -94,8 +95,10 @@ async function hear({ agent, microphone, transcripts = [], onPhone = false, ling
       interrupts.push(clock);
     }
     while (waiting.length > 0 && waiting[0]!.at <= clock) {
-      const { text, type = FINAL_TRANSCRIPT } = waiting.shift()!;
-      for (const event of guard.transcript({ type, alternatives: [{ language: "en" as never, text, startTime: 0, endTime: 0, confidence: 1 }] })) {
+      const { text, boundary, type = FINAL_TRANSCRIPT } = waiting.shift()!;
+      const incoming: stt.SpeechEvent = { type, alternatives: [{ language: "en" as never, text, startTime: 0, endTime: 0, confidence: 1 }] };
+      if (boundary !== undefined) finalBoundaryMs.set(incoming, boundary);
+      for (const event of guard.transcript(incoming)) {
         passed.push({ type: event.type, text: event.alternatives![0].text });
       }
     }
@@ -133,6 +136,38 @@ describe("the echo guard", () => {
   ])("drops a transcript of the echo that arrives %s", async (_, at) => {
     const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at, text: "step by step" }] });
     expect(passed).toEqual([]);
+  });
+
+  it("uses the first final's audio when the echo revision arrives after the caller has finished", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500)), quiet);
+    const transcripts = [
+      { at: 6000, boundary: 4900, text: "step by step" },
+      { at: 6400, boundary: 5900, text: "wait" },
+    ];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a quick caller final even when the previous echo had no final", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500)), quiet);
+    const transcripts = [{ at: 5620, boundary: 5590, text: "wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a quiet word below the detector threshold just after an echo final", async () => {
+    const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500), 0.003), quiet);
+    const transcripts = [{ at: 5000, text: "step by step" }, { at: 5800, text: "wait" }];
+    expect((await hear({ agent: reply, microphone, transcripts })).passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait" }]);
+  });
+
+  it("keeps a repeated phrase with a separate consonant before the matching vowels", async () => {
+    const phrase = speech(AGENT, WORDS, 900);
+    const agent = startingAt(3000, phrase);
+    const onset = Float32Array.from({ length: VOICE_RATE / 10 }, (_, i) => 0.008 * Math.sin(i * 2.3));
+    const microphone = mixed(startingAt(3300, onset), startingAt(3400, phrase, 0.2), quiet);
+    const transcripts = [{ at: 4650, text: "step by step" }];
+    const heard = await hear({ agent, microphone, transcripts });
+    expect(heard.passed).toHaveLength(1);
+    expect(heard.interrupts).toEqual((await hear({ agent, microphone, onPhone: true })).interrupts);
   });
 
   it("drops every part of an echo that speech-to-text splits", async () => {

@@ -87,9 +87,11 @@ describe("a reply that comes back through the caller's microphone", () => {
     });
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
-    await relay.audio(160, true);
+    // Keep the opening on the same clock as the reply. The accelerated
+    // audio helper can put the microphone ahead of the session clock.
+    await relay.microphone(new Int16Array(0.16 * VOICE_RATE).fill(8000));
     await heard("How does it work?");
-    await relay.audio(200, false);
+    await relay.microphone(new Int16Array(0.2 * VOICE_RATE));
     await waitFor(() => expect(relay.voiceFrames).toBeGreaterThan(0));
     const callerTurns = () => turn.mock.calls.filter(([{ speaker }]) => speaker === "caller").map(([{ text }]) => text);
     const cleanup = async () => {

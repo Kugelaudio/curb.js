@@ -12,6 +12,7 @@ import { performance } from "node:perf_hooks";
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { logInfo } from "../../log.js";
+import { finalBoundaryMs } from "./turn-boundary.js";
 import { EchoMatcher, type EchoVerdict } from "./echo-matcher.js";
 
 /** Shorter speech is not asked about: LiveKit interrupts from 500 ms on. */
@@ -168,17 +169,21 @@ export function createEchoGuard(options: {
         interimShown = true;
         return [event];
       }
-      const speaking = matcher.speakingSince();
+      // Prefer the original turn to a guess about which utterance is still
+      // in progress. Never rewind into a turn we have already handled.
+      const stamp = finalBoundaryMs.get(event);
+      const boundary = stamp !== undefined && stamp > undecidedSince && stamp <= now() ? stamp : undefined;
+      const speaking = boundary === undefined ? matcher.speakingSince() : null;
       const late =
         speaking !== null && now() - speaking < LATE_FINAL_MS && matcher.evidence(undecidedSince, speaking).verdict !== "silence";
-      const evidence = matcher.evidence(undecidedSince, late ? speaking : undefined);
+      const evidence = matcher.evidence(undecidedSince, late ? speaking : boundary);
       let { verdict } = evidence;
       if (verdict !== "silence") lastFinal = { at: now(), verdict };
       else if (lastFinal !== null && now() - lastFinal.at < SAME_SPEECH_MS && matcher.audibleMs(undecidedSince) <= QUIET_SPEECH_MS) {
         verdict = lastFinal.verdict;
       }
-      undecidedSince = late ? speaking : (speechSince ?? now());
-      finalMidSpeech = !late && speechSince !== null;
+      undecidedSince = boundary ?? (late ? speaking : (speechSince ?? now()));
+      finalMidSpeech = boundary === undefined && !late && speechSince !== null;
       const shown = interimShown;
       interimShown = false;
       if (verdict !== "echo") return [event];

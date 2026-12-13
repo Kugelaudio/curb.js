@@ -62,12 +62,19 @@ const VOICED = 0.3;
 /** Mean power of a moment nobody can be speaking in. The detector stays on for a while after a
  * voice ends, and cancellation leaves digital silence there. */
 const SILENT = 1e-8;
-/** Mean power from which a moment may be a voice too quiet for the detector: -65 dBFS. */
-const AUDIBLE = 10 ** -6.5;
+/** Mean power from which a moment may be a voice too quiet for the detector: -76 dBFS. */
+const AUDIBLE = 10 ** -7.6;
 /** A pause this long parts two utterances. */
 const PAUSE = 200 / HOP_MS;
 /** Somebody is speaking when the last voiced moment is at most this old. */
 const ONGOING = 60 / HOP_MS;
+
+/** Power of one 10 ms hop, without smearing a consonant across the FFT window. */
+function hopPower(read: (i: number) => number): number {
+  let sum = 0;
+  for (let i = 0; i < HOP; i++) sum += read(i) ** 2;
+  return sum / HOP;
+}
 
 export type EchoVerdict = "echo" | "caller" | "silence";
 
@@ -187,6 +194,8 @@ export class EchoMatcher {
   private readonly voiced = new Uint8Array(HISTORY);
   private readonly audible = new Uint8Array(HISTORY);
   private readonly micShape = new Float32Array(HISTORY * BANDS);
+  private readonly micPower = new Float32Array(HISTORY);
+  private readonly refPower = new Float32Array(REFERENCE_FRAMES);
   private readonly micEnergy = new Float32Array(HISTORY);
   private readonly cross = new Float32Array(HISTORY * LAGS);
   private readonly refEnergy = new Float32Array(HISTORY * LAGS);
@@ -305,7 +314,38 @@ export class EchoMatcher {
     const unexplainedMs = (voiced.length - echo) * HOP_MS;
     const verdict = echoMs >= MIN_ECHO_MS && unexplainedMs <= Math.min(MAX_UNEXPLAINED_MS, echoMs / 4) ? "echo" : "caller";
     const lagsMs = [...new Set(delays.map(({ lag }) => lag * HOP_MS))].sort((a, b) => a - b);
+    if (verdict === "echo" && this.callerOnset(voiced[0]!, last, lagsMs)) {
+      return { verdict: "caller", echoMs, unexplainedMs, lagsMs };
+    }
     return { verdict, echoMs, unexplainedMs, lagsMs };
+  }
+
+  /**
+   * A caller may repeat the agent's words with nearly identical vowels. Check
+   * the onset, including unvoiced consonants just before the detector fired.
+   * Require 40 ms above -60 dBFS and at least 3 dB above every plausible
+   * reference while playback is below -50 dBFS. Missing frames prove nothing.
+   */
+  private callerOnset(first: number, last: number, lagsMs: number[]): boolean {
+    let independentMs = 0;
+    for (let frame = first - 120 / HOP_MS; frame <= Math.min(last, first + 180 / HOP_MS); frame++) {
+      const row = modulo(frame, HISTORY);
+      if (this.frameAt[row] !== frame) continue;
+      const mic = this.micPower[row]!;
+      if (mic < 1e-6) continue;
+      let loudest = 0;
+      for (const lagMs of lagsMs) {
+        for (let shift = -DELAY_SLACK; shift <= DELAY_SLACK; shift++) {
+          const played = frame - lagMs / HOP_MS + shift;
+          const slot = modulo(played, REFERENCE_FRAMES);
+          if (this.referenceFrame[slot] !== played) loudest = Infinity;
+          else loudest = Math.max(loudest, this.refPower[slot]!);
+        }
+      }
+      if (loudest < 1e-5 && mic > 2 * loudest) independentMs += HOP_MS;
+      if (independentMs >= 40) return true;
+    }
+    return false;
   }
 
   /** The one delay at which the microphone carried the agent in this window, or null. */
@@ -390,6 +430,7 @@ export class EchoMatcher {
     this.frameAt[slot] = frame;
     let power = 0;
     for (let i = 0; i < FFT_SIZE; i++) power += samples[offset + i]! ** 2 / FFT_SIZE;
+    this.micPower[slot] = hopPower((i) => samples[offset + i]!);
     this.voiced[slot] = voiced && power >= SILENT ? 1 : 0;
     this.audible[slot] = power >= AUDIBLE ? 1 : 0;
     this.micEnergy[slot] = 0;
@@ -439,6 +480,7 @@ export class EchoMatcher {
       const read = (i: number) => (start + i < end && start + i >= 0 ? this.reference[modulo(start + i, size)]! : 0);
       const fine = this.referenceFine.subarray(slot * BINS, (slot + 1) * BINS);
       const shape = this.referenceShape.subarray(slot * BANDS, (slot + 1) * BANDS);
+      this.refPower[slot] = hopPower(read);
       this.referenceSound[slot] = spectrum(read, fine, shape) ? 1 : 0;
       this.referenceFrame[slot] = frame;
     }

@@ -72,7 +72,7 @@ export class FakeRelay {
     for (let frame = 0; frame * size < samples.length; frame += 1) {
       const data = samples.slice(frame * size, (frame + 1) * size);
       this.socket?.send(Buffer.concat([Buffer.of(RELAY_STREAM.main), Buffer.from(data.buffer)]), { binary: true });
-      await new Promise((resolve) => setTimeout(resolve, startedAt + (frame + 1) * FRAME_MS - performance.now()));
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - performance.now())));
     }
   }
   async close(): Promise<void> {
