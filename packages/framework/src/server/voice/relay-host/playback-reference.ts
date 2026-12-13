@@ -31,6 +31,10 @@ const COMPARE_EVERY = 30 * RATE;
 /** Matches are added up per 2 ms of delay. */
 const BUCKET = 2 * RATE;
 const BUCKETS = MAX_DELAY / BUCKET;
+/** The search reads every 16th sample, at every 4th delay. */
+const STRIDE = 16;
+const SPARSE = WINDOW / STRIDE;
+const STEP = 4;
 /** How much of the total the next comparison keeps. More makes a chance match rarer still, but
  * an echo takes longer to find: past 0.92 the agent could interrupt itself in a loud room. */
 const KEEP = 0.9;
@@ -75,6 +79,9 @@ export class PlaybackReference {
 
   /** The matched share added up per delay, and the sum it is a share of. */
   private readonly matched = new Float64Array(BUCKETS);
+  private readonly sparse = new Float64Array(SPARSE);
+  private readonly lane = new Float64Array(MAX_DELAY / STRIDE + SPARSE);
+  private readonly best = new Float64Array(BUCKETS);
   private compared = 0;
   private comparisons = 0;
   /** The echo's delay once it is proven, and whether it was heard there lately. */
@@ -178,7 +185,7 @@ export class PlaybackReference {
     if (!this.echoing) return;
 
     // The two clocks drift apart slowly, so the delay is followed from block to block.
-    const best = this.closest(block, this.delay - 6, this.delay + 6, 1, 1);
+    const best = this.closest(block, this.delay - 6, this.delay + 6);
     this.room = Math.max(ROOM * this.room, best.power);
     const echo = this.level * this.room;
     this.loud = 0.85 * this.loud + energy;
@@ -204,12 +211,7 @@ export class PlaybackReference {
     // While the echo is where it was, only its surroundings are compared.
     const low = this.echoing ? Math.max(0, this.delay - NEAR) : 0;
     const high = this.echoing ? Math.min(MAX_DELAY - 1, this.delay + NEAR) : MAX_DELAY - 1;
-    let sparse = 0;
-    for (let j = 0; j < WINDOW; j += 16) sparse += window[j]! ** 2;
-    for (let i = Math.floor(low / BUCKET); i <= Math.floor(high / BUCKET); i++) {
-      const best = this.closest(window, i * BUCKET, (i + 1) * BUCKET - 1, 4, 16);
-      if (sparse) matched[i]! += best.energy / sparse;
-    }
+    this.addMatches(Math.floor(low / BUCKET), Math.floor(high / BUCKET));
     let top = 0;
     for (let i = 1; i < BUCKETS; i++) if (matched[i]! > matched[top]!) top = i;
     const at = (top + 0.5) * BUCKET;
@@ -224,7 +226,7 @@ export class PlaybackReference {
     // A vowel also matches one pitch period off, so the delay moves only to a clearly better one.
     const held = this.echoing ? matched[Math.min(BUCKETS - 1, Math.floor(this.delay / BUCKET))]! : 0;
     const centre = this.echoing && matched[top]! < 1.2 * held ? this.delay : at;
-    const best = this.closest(window, Math.round(centre) - BUCKET, Math.round(centre) + BUCKET, 1, 1);
+    const best = this.closest(window, Math.round(centre) - BUCKET, Math.round(centre) + BUCKET);
     this.copy = best.energy / energy;
     if (this.copy < ECHO || energy > LOUDEST_ECHO * best.power) return;
     const level = energy / best.power;
@@ -235,26 +237,69 @@ export class PlaybackReference {
     this.echoing = true;
   }
 
-  /** The delay from `low` to `high`, in steps of `step`, at which the sent audio matches
-   * `samples`, the caller's newest, best. Every `stride`th sample is read. */
-  private closest(samples: Int16Array, low: number, high: number, step: number, stride: number): Match {
+  /** Add the share of the last 80 ms that each bucket's best delay matches. Every 16th sample is
+   * read, at every 4th delay. This is nearly all the work there is, so the sent samples one pass
+   * reads are first laid side by side, and their energy is carried on from delay to delay. */
+  private addMatches(first: number, last: number): void {
+    const { matched, sparse, lane } = this;
+    const pcm = this.sentPcm!;
+    const start = this.clock - WINDOW;
+    let heard = 0;
+    for (let k = 0; k < SPARSE; k++) heard += (sparse[k] = this.heard[k * STRIDE]!) ** 2;
+    if (!heard) return;
+    // Only audio that was sent counts, and only as far back as it is kept.
+    const low = Math.max(first * BUCKET, Math.ceil((this.clock - this.end) / STEP) * STEP);
+    const high = Math.min((last + 1) * BUCKET - 1, start - this.first);
+    const floor = (WINDOW * QUIET) / STRIDE;
+    const best = this.best.fill(0);
+    for (let offset = low; offset < low + STRIDE && offset <= high; offset += STEP) {
+      // The delays 16 samples apart, from the longest: each reads one place further on.
+      const delays = Math.floor((high - offset) / STRIDE) + 1;
+      const longest = offset + (delays - 1) * STRIDE;
+      for (let i = 0, at = start - longest; i < delays + SPARSE - 1; i++, at += STRIDE) lane[i] = pcm[at & MASK]!;
+      let sum = 0;
+      for (let k = 0; k < SPARSE - 1; k++) sum += lane[k]! ** 2;
+      for (let i = 0; i < delays; i++) {
+        sum += lane[i + SPARSE - 1]! ** 2;
+        // Near silence matches anything.
+        if (sum >= floor) {
+          let dot = 0;
+          for (let k = 0; k < SPARSE; k += 4) {
+            dot +=
+              lane[i + k]! * sparse[k]! +
+              lane[i + k + 1]! * sparse[k + 1]! +
+              lane[i + k + 2]! * sparse[k + 2]! +
+              lane[i + k + 3]! * sparse[k + 3]!;
+          }
+          const bucket = Math.floor((longest - i * STRIDE) / BUCKET);
+          if (dot * dot > best[bucket]! * sum) best[bucket] = (dot * dot) / sum;
+        }
+        sum -= lane[i]! ** 2;
+      }
+    }
+    for (let i = first; i <= last; i++) matched[i]! += best[i]! / heard;
+  }
+
+  /** The delay from `low` to `high` at which the sent audio matches `samples`, the caller's
+   * newest, best. */
+  private closest(samples: Int16Array, low: number, high: number): Match {
     const pcm = this.sentPcm!;
     const start = this.clock - samples.length;
     const to = Math.min(high, start - this.first);
     let delay = -1;
     let energy = 0;
     let power = 0;
-    for (let d = Math.max(low, 0, start + samples.length - this.end); d <= to; d += step) {
+    for (let d = Math.max(low, 0, start + samples.length - this.end); d <= to; d++) {
       const at = start - d;
       let dot = 0;
       let sum = 0;
-      for (let j = 0; j < samples.length; j += stride) {
+      for (let j = 0; j < samples.length; j++) {
         const y = pcm[(at + j) & MASK]!;
         dot += y * samples[j]!;
         sum += y * y;
       }
       // Near silence matches anything.
-      if (sum * stride < samples.length * QUIET) continue;
+      if (sum < samples.length * QUIET) continue;
       if (dot * dot > energy * sum) {
         delay = d;
         energy = (dot * dot) / sum;
