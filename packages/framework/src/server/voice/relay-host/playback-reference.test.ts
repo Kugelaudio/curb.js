@@ -179,6 +179,19 @@ describe("PlaybackReference", () => {
     }
   });
 
+  it.each([300, 150])("keeps a caller of loudness %d, as quiet as the echo, who starts with the next reply", (loudness) => {
+    for (const seed of [11, 23, 37, 59]) {
+      const { guard, next } = afterOneReply(0.05);
+      const reply = voice(19, 3000, 6000);
+      guard.sent(at24k(reply), next);
+      const caller = voice(seed, 3000, loudness);
+      caller.fill(0, 0, 300 * 16);
+      const frames = hear(guard, reply, { start: next, echo: 0, caller, delayMs: () => 300 });
+      const spoken = frames.filter((f) => f.before.some((x) => Math.abs(x) > 20)).slice(0, 25);
+      expect(silenced(spoken)).toBeLessThan(0.1);
+    }
+  });
+
   it("still knows what played before a clear, and expects nothing after it", () => {
     const guard = new PlaybackReference();
     guard.sent(at24k(agent), 1000);
