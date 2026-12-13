@@ -138,6 +138,19 @@ describe("the echo guard", () => {
     expect(passed).toEqual([]);
   });
 
+  it.each([0.03, 0.06, 0.12])("recognizes returning speech at gain %s in steady noise and keeps a quiet reply", async (gain) => {
+    let seed = 7521;
+    const background = quiet.map(() => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return (seed / 2 ** 31 - 1) * 0.002;
+    });
+    const microphone = mixed(background, leak(3.2, 4.4, gain), startingAt(5100, speech(CALLER, 23, 500), 0.005));
+    const transcripts = [{ at: 5000, boundary: 4900, text: "step by step" }, { at: 5800, boundary: 5700, text: "wait" }];
+    expect(await hear({ agent: reply, microphone, transcripts })).toEqual({
+      interrupts: [], passed: [{ type: FINAL_TRANSCRIPT, text: "wait" }],
+    });
+  });
+
   it("uses the first final's audio when the echo revision arrives after the caller has finished", async () => {
     const microphone = mixed(leak(3.2, 4.4), startingAt(5100, speech(CALLER, 23, 500)), quiet);
     const transcripts = [
