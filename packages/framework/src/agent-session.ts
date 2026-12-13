@@ -558,7 +558,7 @@ export class AgentSession {
         ]);
     this.setMessages(messages);
 
-    const speech = new TurnSpeech();
+    const speech = new TurnSpeech(options.spoken === true);
     // The current step said words that no transcript entry holds yet.
     let unrecorded = false;
     // The current step's llmTrace entry, where a failure of the step is recorded.
