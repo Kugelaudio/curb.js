@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, collectBundleFiles, treeDigest } from "./bundle-digest.js";
+import { runCurbBuild } from "./index.js";
 import { generateAgentModulesCode } from "./agent-modules.js";
 import { writeBundleAssets } from "./assets.js";
 import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
@@ -640,4 +641,17 @@ describe("curb build --dependency-layer", () => {
   it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs and treats changed mcp.servers.json as app content", async () => {
     await materializedPromise;
   }, 300_000);
+
+  it.concurrent("produces the same bundle bytes and treeDigest across two builds with the same dependency layer", async () => {
+    const outA = join(outRoot, "repro-hit-a");
+    const outB = join(outRoot, "repro-hit-b");
+    const buildA = await runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath });
+    const buildB = await runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath });
+    expect(buildA.treeDigest).toBe(buildB.treeDigest);
+    expect(buildA.treeDigest).toBe(emitted.treeDigest);
+    expect(readFileSync(join(outA, MANIFEST_FILENAME), "utf8")).toBe(
+      readFileSync(join(outB, MANIFEST_FILENAME), "utf8"),
+    );
+    expect(readFileSync(buildA.entry).equals(readFileSync(buildB.entry))).toBe(true);
+  }, 120_000);
 });
