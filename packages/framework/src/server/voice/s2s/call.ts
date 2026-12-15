@@ -27,7 +27,7 @@ import type { AgentSessionBundle } from "../../connection.js";
 import type { VoiceSessionHandle } from "../orchestration.js";
 import { createBackOffice } from "./back-office.js";
 import { createS2sCallRecord } from "./call-record.js";
-import { voiceInstructions } from "./instructions.js";
+import { createStateSync } from "./state-sync.js";
 import { fallbackVoices, sayUnavailableLine } from "./unavailable-line.js";
 import { s2sVoice, type S2sVoice } from "./voices.js";
 
@@ -55,11 +55,13 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
 
   const record = createS2sCallRecord(options.reporter);
   let modelVoice: S2sVoice | null = null;
+  const state = createStateSync({ runtime: () => bundle.runtime, voice: () => modelVoice?.channel() ?? null });
   const backOffice = createBackOffice({
     session: () => bundle.session,
     voice: () => modelVoice?.channel() ?? null,
     reporter: options.reporter,
     verbatim: descriptor.protocol === "live" && descriptor.options.verbatim === true,
+    turnEnded: state.sync,
     ...(options.s2sTimings?.answerWindowMs !== undefined ? { answerWindowMs: options.s2sTimings.answerWindowMs } : {}),
   });
   /** The caller's microphone carries speech now, whether or not the model sent words for it yet. */
@@ -214,7 +216,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
   // Only the model says it. A model may speak as soon as its session starts, so the session
   // starts once a caller is there.
   const startModel = () => {
-    const agent = new voice.Agent({ instructions: voiceInstructions(bundle.runtime), tools });
+    const agent = new voice.Agent({ instructions: state.start(), tools });
     room
       .startSession({ session, agent, onTypedText: async (_session, text) => void backOffice.typed(text) })
       .then(() => runOpeningStep(() => opening.sessionStarted(), options))

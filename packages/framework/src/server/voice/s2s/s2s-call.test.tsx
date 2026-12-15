@@ -22,7 +22,7 @@ import { PageAudioInput, PageAudioOutput } from "../local-host/local-call-room.j
 import { createSynchronizer } from "../local-host/synchronizer.js";
 import { TRANSFER_AUDIO_SAMPLE_RATE, type TransferAudioSink } from "../livekit-host/transfer-audio.js";
 import { fallbackReplies } from "../../../llm/localized.js";
-import { commentaryPieces } from "./back-office.js";
+import { appendPieces } from "./back-office.js";
 import { RECORDED_LINE_SAMPLE_RATE, recordedLine } from "./recorded-line.js";
 
 /**
@@ -125,7 +125,7 @@ function ReportClaim() {
     </>
   );
 }
-/** A step-by-step procedure: the back office runs it, so the model never reads it. */
+/** A step-by-step procedure: the back office runs it, and the model reads it to know what it can answer. */
 const PROCEDURE = "First ask for the policy number, then verify it, then offer a meeting.";
 const routes: AgentRoute[] = [
   { path: "/report-claim", Component: ReportClaim, meta: { title: "Report a claim", description: "Reporting damage." } },
@@ -358,9 +358,9 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
     expect(start.instructions).not.toContain("A back office works behind you");
   });
 
-  callIt("keeps the agent's <Instruction> procedure for llm, out of what the model reads", async () => {
+  callIt("gives the agent's root <Instruction> to the model and to llm", async () => {
     const { model, llm } = await call({ steps: [{ text: "Policy noted." }] });
-    expect(model.start().instructions).not.toContain(PROCEDURE);
+    expect(model.start().instructions).toContain(PROCEDURE);
     model.callerSays("My policy is P-1.", { delegate: true });
     await until(() => model.commentary().length === 1, "the delegation was answered");
     expect(JSON.stringify(llm.mock.calls[0])).toContain(PROCEDURE);
@@ -1037,12 +1037,12 @@ describe("a call on <Agent s2s> whose model cannot take it", { timeout: 12_000 }
   });
 });
 
-describe("commentaryPieces", () => {
+describe("appendPieces", () => {
   it("fits a long result into appends, cut at sentences", () => {
-    const pieces = commentaryPieces("A sentence goes here. ".repeat(200));
+    const pieces = appendPieces("A sentence goes here. ".repeat(200));
     expect(pieces.length).toBeGreaterThan(1);
     expect(pieces.every((piece) => piece.length <= 1400 && piece.endsWith("."))).toBe(true);
-    expect(commentaryPieces("Short.")).toEqual(["Short."]);
-    expect(commentaryPieces("  ")).toEqual([]);
+    expect(appendPieces("Short.")).toEqual(["Short."]);
+    expect(appendPieces("  ")).toEqual([]);
   });
 });
