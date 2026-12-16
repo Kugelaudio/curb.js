@@ -30,7 +30,7 @@ export type S2sHooks = {
 };
 
 /** Quiet this long ends a burst of the caller's speech: the pause that ends a caller's line on OpenAI Live. */
-const CALLER_PAUSE_MS = 800;
+export const CALLER_PAUSE_MS = 800;
 
 /** Tells `hooks.callerAudio` when the caller starts and stops speaking, from the level of their
  * audio against the noise floor it learns, so a noisy line is not taken for speech. */
