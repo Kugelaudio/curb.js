@@ -227,7 +227,11 @@ function GraphCanvas(props: AgentGraphProps) {
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       fitView
-      fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
+      // React Flow 13 reads a bare number as pixels. 5% a side is the margin the earlier
+      // padding of 0.12 gave, which React Flow 12 read as a share of the graph's size.
+      fitViewOptions={{ padding: "5%", maxZoom: 1 }}
+      // The preview is light only; React Flow 13 would otherwise follow the system's theme.
+      forceColorMode="light"
       minZoom={0.3}
       maxZoom={1.5}
       nodesDraggable={false}
