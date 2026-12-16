@@ -192,6 +192,8 @@ type Pending = {
 export interface AppMessagesOptions {
   /** Called after every handled incoming message, once its handlers have settled. */
   onDelivered?: () => void;
+  /** Interactive UI actions allow schemas with async refinements and transforms. */
+  asyncSchemas?: boolean;
   newId?: () => string;
   warn?: (message: string) => void;
   error?: (message: string, error: unknown) => void;
@@ -206,6 +208,7 @@ export class AppMessages {
   /** `origin:key` pairs already warned about as undeliverable, so each warns once. */
   readonly #warned = new Set<string>();
   readonly #undelivered: UndeliveredCounts = { toClient: {}, toHost: {} };
+  readonly #asyncSchemas: boolean;
   readonly #onDelivered: (() => void) | undefined;
   readonly #newId: () => string;
   readonly #warn: (message: string) => void;
@@ -215,6 +218,7 @@ export class AppMessages {
 
   constructor(options: AppMessagesOptions = {}) {
     this.#onDelivered = options.onDelivered;
+    this.#asyncSchemas = options.asyncSchemas ?? false;
     this.#newId = options.newId ?? (() => globalThis.crypto.randomUUID());
     this.#warn = options.warn ?? ((message) => console.warn(message));
     this.#error = options.error ?? ((message, error) => console.error(message, error));
@@ -300,11 +304,12 @@ export class AppMessages {
 
     const payloads: unknown[] = [];
     for (const listener of listeners) {
-      if (listener.schema === undefined) {
+      const schema = listener.schema;
+      if (schema === undefined) {
         payloads.push(message.payload);
         continue;
       }
-      const parsed = listener.schema.safeParse(message.payload);
+      const parsed = this.#asyncSchemas ? await schema.safeParseAsync(message.payload) : schema.safeParse(message.payload);
       if (!parsed.success) {
         const issues = parsed.error.issues.map((issue) => ({
           path: issue.path.map((part) => (typeof part === "number" ? part : String(part))),

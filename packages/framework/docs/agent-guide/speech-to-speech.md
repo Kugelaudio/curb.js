@@ -52,29 +52,42 @@ never as `process.env.X` in the module: a hosted agent gets its secrets when a c
 ## How a call runs
 
 The model owns the call: the microphone, turn-taking, interruptions, the transcript and the speech.
-It starts with the agent's [`<SystemPrompt>`](./components/system-prompt.md) and the list of its
-tools and skills, and it answers what it can alone.
+It starts with the agent's [`<SystemPrompt>`](./components/system-prompt.md), the rules and facts
+the agent renders outside its skills, and the list of its tools and skills. It answers small talk,
+and any question those rules and facts answer, by itself and right away. It is told to say so when
+neither they nor the list cover a question, but it may still hand such a question to `llm` first.
 
-Anything else it hands over. Curb then runs an ordinary turn on `llm`, with the agent's skills, tools
-and held actions, and gives the model the outcome to say. So an agent with `s2s` still needs `llm`,
-and that key too. `llm` has no `skip_turn` here: it hears only what is handed over, so every hand-over
-ends in a tool call or a reply, and it is told to act on what it was handed rather than ask the caller
-to confirm it again.
+It hands over what needs a listed tool or skill (a question a skill is about included), the caller's
+answer to a question of `llm`, and the end of the call. Curb then runs an ordinary turn on `llm`,
+with the agent's skills, tools and held actions, and gives the model the outcome to say. So an agent
+with `s2s` still needs `llm`, and that key too. `llm` has no `skip_turn` here: it hears only what is
+handed over, so every hand-over ends in a tool call or a reply, and it is told to act on what it was
+handed rather than ask the caller to confirm it again.
 
 The model may hand a line over before the caller finished it. When the rest of that line comes in
 within a few seconds, `llm` answers the whole line and the model says only that answer. When a reply
 of `llm` asks the caller something and the model hands their answer over to nobody (a short "yes",
 which none of the agent's tools needs), Curb takes that answer itself after 1.5 seconds, so a
-confirmation always reaches the agent. On `openai.live({ verbatim: true })` the endpoint hands the
-answer back on its own. A short rate limit on `llm` is waited out, as on a cascaded call.
+confirmation always reaches the agent. An offer of more help ("Anything else I can do for you?")
+waits for no answer, so what the caller says next is the model's to answer or hand over. On
+`openai.live({ verbatim: true })` the endpoint hands the answer back on its own. A short rate limit
+on `llm` is waited out, as on a cascaded call.
 
 ## Split the prompt between the model and `llm`
 
-The model reads `<SystemPrompt>` only. Everything else the agent renders, an
-[`<Instruction>`](./components/instruction.md), a [`<Procedure>`](./components/procedure.md), text and
-every skill, reaches `llm` alone. So put who the agent is and how it sounds in `<SystemPrompt>`, and
-the steps it follows in an `<Instruction>` or a `<Procedure>`. The model then talks like the agent and
-hands the steps over, instead of improvising them from a script it cannot run:
+| What the agent renders | The model | `llm` |
+| --- | --- | --- |
+| `<SystemPrompt>` | yes | yes |
+| [`<Instruction>`](./components/instruction.md) and [`<Text>`](./components/text.md) outside every skill | from the start, up to 6,000 characters | yes |
+| A skill's name, description and tools | from the start | yes |
+| A skill's text | once the skill is open, on `openai.live()` | once open |
+| A skill's `<Instruction>` | no | once open |
+
+So put the facts callers often ask about in a `<Text>` outside the skills: the model answers those
+without a hand-over. State what you do not offer too ("Orders cannot be picked up in a store."),
+because a question the agent says nothing about is the one it most often looks up for nothing. Put
+the steps in an `<Instruction>`, and name the tool in each step that needs one, so the model knows
+to hand that step over:
 
 ```tsx
 <Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.live()}>
@@ -84,6 +97,11 @@ hands the steps over, instead of improvising them from a script it cannot run:
 ```
 
 A cascaded call reads both, as before.
+
+When a tool changes a text, or a skill opens, the model on `openai.live()` gets the change as silent
+context after that turn, at most 2,800 characters of it, so it answers the next question about it by
+itself. `openai.realtime()` has no silent context: there the model knows what the agent rendered when
+the call started, and what `llm` told it since.
 
 `<Agent s2s>` is set once for the whole agent. A `<Skill>` cannot change it, and neither can
 `adjustable`.

@@ -42,6 +42,9 @@ describe("curb test --changed", () => {
     roots.push(baseline);
     const git = (...args: string[]) => execFileSync("git", ["-C", baseline, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     git("init", "-q", "-b", "main");
+    // repository() copies .git immediately after the commits. A detached Git
+    // maintenance process can remove its lock while cpSync is reading it.
+    git("config", "--local", "maintenance.auto", "false");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "empty");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "agent");

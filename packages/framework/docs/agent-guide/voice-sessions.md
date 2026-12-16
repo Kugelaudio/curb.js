@@ -8,6 +8,8 @@ Curb runs the voice session itself, and it is the same session on every route:
 | LiveKit worker | `npm start` (`curb start`) |
 | Built artifact | `curb build`, then its entrypoint in worker, direct-join or managed mode ([Hosting a Curb agent yourself](./hosting.md#built-artifact-curb-build)) |
 
+The [interactive UI companion](./interactive-ui.md) runs on its own LiveKit data channel alongside audio.
+
 A project holds no voice session code. What the session does is set where the agent is
 authored:
 

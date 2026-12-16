@@ -5,6 +5,7 @@ room you already joined.
 
 | Export | What it does |
 |---|---|
+| `connectAgentUi`, `mountAgentUi` | Connect or render an [interactive UI](./interactive-ui.md) |
 | `connectAgent` | Connects to the agent in a room |
 | `AgentRefusedError` | The agent refused a request. Has `code`, `issues` and `path` |
 | `AgentUnavailableError` | No agent answered in time |

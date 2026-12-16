@@ -19,6 +19,9 @@ protect_breaking_commits = true
 tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "newest"
 commit_parsers = [
+  # Taken out again before a stable release had them (#343, #344).
+  { sha = "e15ea642bb3ecfc3aaecb98e770bcb4441aaeb7f", skip = true },
+  { sha = "b245e1083f203f414fdbaf57722c80bd28f7bdee", skip = true },
   { field = "scope", pattern = "^(website|ci)$", skip = true },
   { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking" },
   { message = "^feat", group = "<!-- 1 -->Added" },

@@ -400,7 +400,6 @@ export async function joinRoomAndServe(
   const providers = warm?.settings
     ? (seams.buildProviders ?? buildVoiceProviders)({
         settings: warm.settings,
-        reporter: config.reporter,
         endOfTurn: warm.definition.turnTaking?.endOfTurn,
       })
     : null;

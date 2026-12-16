@@ -19,6 +19,14 @@ const LEADING_STAGE_DIRECTIONS = /^\s*(?:(?:\[[^[\]]*\p{L}[^[\]]*\]|\([^()]*\p{L
 /** A step that opens with a bracket or parenthesis it has not closed yet. */
 const OPEN_STAGE_DIRECTION = /^\s*(?:(?:\[[^[\]]*\]|\([^()]*\))\s*)*(?:\[[^\]]*|\([^)]*)$/;
 
+/**
+ * A classification label standing alone where a sentence starts ("Transactional Question.
+ * Does Tuesday work?"), which a model can write in front of its reply. The same words inside
+ * a sentence are the reply's own.
+ */
+const SPOKEN_LABEL =
+  /(^|[.!?…]["'”’»)\]]*\s+|\n\s*)(?:(?:\[Transactional Question\][.:]?|Transactional Question(?:[.:]|(?=[ \t]*(?:\n|$))))(?:\s+|$))+/giu;
+
 /** The sentences of `text`, each with the break that follows it, so that joined they are `text`. */
 function sentencesOf(text: string): string[] {
   const sentences: string[] = [];
@@ -60,6 +68,9 @@ function wordsOf(sentence: string): string {
  * run together ("for you.What's").
  */
 export class TurnSpeech {
+  /** `spoken`: the reply is read aloud, so a {@link SPOKEN_LABEL} in it is dropped. */
+  constructor(private readonly spoken = false) {}
+
   /** Everything the turn said, in order. */
   private said = "";
   /** What the current step said. */
@@ -179,6 +190,7 @@ export class TurnSpeech {
   /** Append `piece` to what was said; returns the delta to stream ("" for nothing). */
   private say(piece: string): string {
     let delta = normalizeLlmPunctuation(piece);
+    if (this.spoken && !this.verbatim) delta = delta.replace(SPOKEN_LABEL, "$1");
     if (!this.step.trim()) {
       // The step's first words: no stage direction, no leading whitespace, one space after
       // the turn's last word.

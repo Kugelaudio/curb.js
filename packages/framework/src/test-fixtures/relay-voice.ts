@@ -13,6 +13,7 @@ import { RELAY_CALLER_SAMPLE_RATE, RELAY_STREAM, RELAY_VOICE_SAMPLE_RATE } from 
  */
 
 export const PHONE = { identity: "phone", kind: ParticipantKind.SIP, attributes: { "sip.phoneNumber": "+4900" } };
+export const BROWSER = { identity: "browser", kind: ParticipantKind.STANDARD, attributes: {} };
 export const FRAME_MS = 20;
 
 /** A relay on a real loopback socket. */
@@ -62,6 +63,16 @@ export class FakeRelay {
     for (let sent = 0; sent < ms; sent += FRAME_MS) {
       this.socket?.send(frame, { binary: true });
       await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+  }
+  /** The caller's microphone at `RELAY_CALLER_SAMPLE_RATE`, as fast as it is spoken. */
+  async microphone(samples: Int16Array): Promise<void> {
+    const size = (RELAY_CALLER_SAMPLE_RATE * FRAME_MS) / 1000;
+    const startedAt = performance.now();
+    for (let frame = 0; frame * size < samples.length; frame += 1) {
+      const data = samples.slice(frame * size, (frame + 1) * size);
+      this.socket?.send(Buffer.concat([Buffer.of(RELAY_STREAM.main), Buffer.from(data.buffer)]), { binary: true });
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - performance.now())));
     }
   }
   async close(): Promise<void> {
@@ -130,15 +141,17 @@ class LoudnessVADStream extends VADStream {
   }
 }
 
-/** Every line is `ms` of silence, synthesized at once. */
+/** Every line is `ms` of silence, or of `audio` when there is some, synthesized at once. */
 export class SilentTTS extends tts.TTS {
   label = "test.SilentTTS";
   ms = 200;
+  /** At `RELAY_VOICE_SAMPLE_RATE`. */
+  audio: Int16Array | null = null;
   constructor() {
     super(RELAY_VOICE_SAMPLE_RATE, 1, { streaming: false });
   }
   synthesize(text: string): tts.ChunkedStream {
-    return new SilentLine(text, this, this.ms);
+    return new SilentLine(text, this, this.ms, this.audio);
   }
   stream(): tts.SynthesizeStream {
     throw new Error("SilentTTS does not stream");
@@ -151,6 +164,7 @@ class SilentLine extends tts.ChunkedStream {
     text: string,
     silent: SilentTTS,
     private readonly ms: number,
+    private readonly audio: Int16Array | null,
   ) {
     super(text, silent);
   }
@@ -161,7 +175,7 @@ class SilentLine extends tts.ChunkedStream {
       this.queue.put({
         requestId: "request",
         segmentId: "segment",
-        frame: new AudioFrame(new Int16Array(samples), RELAY_VOICE_SAMPLE_RATE, 1, samples),
+        frame: new AudioFrame(this.audio?.slice(index * samples, (index + 1) * samples) ?? new Int16Array(samples), RELAY_VOICE_SAMPLE_RATE, 1, samples),
         final: index === frames - 1,
       });
     }

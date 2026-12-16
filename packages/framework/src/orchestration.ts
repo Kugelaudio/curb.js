@@ -42,6 +42,7 @@ export type {
   SwapSession,
 } from "./server/voice/livekit-host/provider-swap.js";
 export { ConversationClips } from "./server/voice/livekit-host/clip-store.js";
+export { signUiToken, type UiGrant } from "./server/voice/livekit-host/ui-token.js";
 export { attachClientMessages } from "./server/voice/livekit-host/messages.js";
 export type { ClientBridgeTarget, ClientMessageBridge } from "./server/voice/livekit-host/messages.js";
 export { serveCall } from "./hosted/serve-call.js";
