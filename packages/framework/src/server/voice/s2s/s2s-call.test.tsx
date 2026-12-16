@@ -220,10 +220,10 @@ async function call(options: CallOptions & { greeting?: string; drops?: boolean;
 /** The call's record, as a host reads it. */
 function fakeRecord() {
   const turns: Array<{ speaker: "caller" | "agent"; text: string; final: boolean }> = [];
-  const events: Array<{ name: string; payload: Record<string, unknown> }> = [];
+  const events: Array<{ name: string; payload: Record<string, unknown>; durationMs?: number }> = [];
   const reporter: CallReporter = {
     turn: (turn) => void turns.push(turn),
-    event: (name, payload) => void events.push({ name, payload }),
+    event: (name, payload, durationMs) => void events.push({ name, payload, ...(durationMs === undefined ? {} : { durationMs }) }),
     finish: async () => {},
     undelivered: 0,
   };
@@ -569,6 +569,23 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
 
     await model.say("Are you still there?");
     await until(() => llm.mock.calls.length === 1, "llm was asked after a real quiet");
+  });
+
+  callIt("records how long the caller waited for the model's reply, once per caller line", async () => {
+    const { model, mic, said, record } = await call();
+    // The gate learns the line's noise floor from quiet first, as on a real call.
+    await mic.waitQuiet(20);
+    mic.speaking = true;
+    await sleep(200);
+    mic.speaking = false;
+    await mic.waitQuiet(10);
+    await model.say("Sure, one moment.");
+    await until(() => said("assistant").includes("Sure, one moment."), "the model answered");
+    await model.say("Anything else?");
+    await until(() => said("assistant").includes("Anything else?"), "the model spoke again");
+    const waits = record.events.filter((event) => event.name === "latency");
+    expect(waits).toEqual([{ name: "latency", payload: { metric: "end_to_end" }, durationMs: expect.any(Number) }]);
+    expect(waits[0]!.durationMs).toBeGreaterThan(0);
   });
 
   callIt("checks in once per line of the model's, however long the quiet lasts", async () => {

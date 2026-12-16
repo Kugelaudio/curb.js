@@ -29,7 +29,8 @@ import { createBackOffice } from "./back-office.js";
 import { createS2sCallRecord } from "./call-record.js";
 import { createStateSync } from "./state-sync.js";
 import { fallbackVoices, sayUnavailableLine } from "./unavailable-line.js";
-import { s2sVoice, type S2sVoice } from "./voices.js";
+import { createReplyWait } from "./reply-wait.js";
+import { CALLER_PAUSE_MS, s2sVoice, type S2sVoice } from "./voices.js";
 
 /** How long a goodbye may take to start and play before the call ends anyway. */
 const GOODBYE_MS = 15_000;
@@ -66,6 +67,8 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
   });
   /** The caller's microphone carries speech now, whether or not the model sent words for it yet. */
   let callerAudio = false;
+  // Each reply's wait, as the `end_to_end` latency a cascaded call records.
+  const replyWait = createReplyWait({ reporter: options.reporter, pauseMs: CALLER_PAUSE_MS });
   modelVoice = s2sVoice(descriptor, env, {
     delegated: (id, words) => {
       void backOffice.delegated(id, words).catch((error: unknown) => {
@@ -80,6 +83,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     },
     callerAudio: (speaking) => {
       callerAudio = speaking;
+      replyWait.callerAudio(speaking);
       silence.cancel();
     },
   }, options.s2sTimings?.connOptions);
@@ -105,8 +109,10 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     if (newState === "speaking") backOffice.callerStarted();
   });
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, () => silence.cancel());
-  session.on(voice.AgentSessionEventTypes.AgentStateChanged, ({ newState }) => {
-    if (newState === "speaking") silence.cancel();
+  session.on(voice.AgentSessionEventTypes.AgentStateChanged, ({ newState, createdAt }) => {
+    if (newState !== "speaking") return;
+    silence.cancel();
+    replyWait.agentSpeaking(createdAt);
   });
   // The opening line's reply, so the first-audio record can say whether the greeting was heard.
   let openingReply: StartedReply | null = null;
