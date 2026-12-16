@@ -124,6 +124,7 @@ export type ProviderSettings = {
   tts: TtsDescriptor;
 };
 
+/** Why a settings update was refused: `not_adjustable` or `invalid_settings`. */
 export type SettingsRefusalCode = "not_adjustable" | "invalid_settings";
 
 /**

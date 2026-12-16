@@ -3,11 +3,18 @@ import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadAgentDefinition } from "../agent.node.js";
+import { experimentDeclarations } from "../experiments.js";
+import { goalDeclarations } from "../goals.js";
+import { hookDeclarations } from "../hooks.js";
 import {
   bundleAgentDeclarations,
   bundleRequiredSecrets,
+  DECLARATIONS_TIMEOUT_MS,
   deriveRequiredCapabilities,
   hostNodeMajor,
+  interpretDeclarationsReport,
+  runDeclarationsChild,
   RUNTIME_PROTOCOL_VERSION,
 } from "./declarations.js";
 import type { BundleAsset } from "./assets.js";
@@ -125,118 +132,9 @@ describe("the agent's goals and experiments", () => {
   };
   const BOOKED = 'export const agent = { app: () => null, goals: { booked: { tool: "book_slot" } } };\n';
 
-  it("finishes when the agent module leaves a timer running at import", async () => {
-    const root = projectWith(`setInterval(() => {}, 60_000);\n${BOOKED}`);
-    try {
-      const started = Date.now();
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toMatchObject({
-        goals: [{ name: "booked" }],
-      });
-      expect(Date.now() - started).toBeLessThan(20_000);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("stops an import that never finishes, naming the timeout", async () => {
-    const root = projectWith(`await new Promise(() => setInterval(() => {}, 1000));\n${BOOKED}`);
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false, timeoutMs: 4_000 })).rejects.toThrow(
-        /importing the agent to read its goals and experiments did not finish within 4 s, so the build stopped it/,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("reads them past packages a dependency layer lacks: ES imports by name, a dependency's require", async () => {
-    const root = projectWith(
-      [
-        'import sharp, { Sharp, format } from "absent-native-image";',
-        'import * as addon from "absent-native-addon";',
-        'import { Room } from "present-rtc";',
-        "export const probe = [sharp().resize(10), new Sharp(), format.jpeg, addon.default, new Room().ffi.FfiClient];",
-        BOOKED,
-      ].join("\n"),
-      {
-        // A package that is installed, whose CommonJS build requires one that is not, the way
-        // @livekit/rtc-node requires @livekit/rtc-ffi-bindings.
-        "node_modules/present-rtc/package.json":
-          '{ "name": "present-rtc", "version": "1.0.0", "type": "module", "exports": { ".": { "import": "./index.js", "require": "./index.cjs" } } }\n',
-        "node_modules/present-rtc/index.js": 'export * from "./index.cjs";\n',
-        "node_modules/present-rtc/index.cjs":
-          'const ffi = require("absent-native-ffi");\nexports.Room = class Room { constructor() { this.ffi = ffi; } };\n',
-      },
-    );
-    try {
-      const declared = { goals: [{ name: "booked", kind: "tool", tool: "book_slot" }], experiments: [], hooks: [] };
-      if (hasStandIns) {
-        for (const dependencyLayer of [true, false]) {
-          await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer })).resolves.toEqual(declared);
-        }
-      } else {
-        // Nothing stands in, so the layer build escapes, and the full install the builder falls
-        // back to has the real packages.
-        await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: true })).rejects.toMatchObject({
-          code: "layer_escape",
-          reason: "unresolved_import",
-          path: "absent-native-image",
-        });
-        write(root, {
-          "node_modules/absent-native-image/package.json": '{ "name": "absent-native-image", "type": "module", "main": "index.js" }\n',
-          "node_modules/absent-native-image/index.js":
-            "export default () => ({ resize() {} });\nexport class Sharp {}\nexport const format = {};\n",
-          "node_modules/absent-native-addon/package.json": '{ "name": "absent-native-addon", "type": "module", "main": "index.js" }\n',
-          "node_modules/absent-native-addon/index.js": "export default {};\n",
-          "node_modules/absent-native-ffi/index.js": "exports.FfiClient = class FfiClient {};\n",
-        });
-        await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual(declared);
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("escapes on a dependency-layer build when a stand-in cannot stand in, and fails on a full one", async () => {
-    // A string-named import: the names the stub must export are read with a pattern that cannot
-    // see it, so the importer fails to link against the stub.
-    const root = projectWith(`import { "weird-name" as weird } from "absent-native-image";\nexport const probe = weird;\n${BOOKED}`);
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: true })).rejects.toMatchObject({
-        code: "layer_escape",
-        reason: "unresolved_import",
-        path: "absent-native-image",
-        message: expect.stringMatching(
-          hasStandIns
-            ? /with a stand-in for absent-native-image, which the build inputs lack: .*weird-name/
-            : /Node could not resolve it in the build inputs/,
-        ),
-      });
-      // A full install has every package, so there a failure is the project's own.
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-        hasStandIns
-          ? /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/
-          : /cannot load the agent in src\/agent\/ to read its goals and experiments: .*absent-native-image/,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("still fails on a file of the project's own that is missing", async () => {
-    // Used, so the TypeScript transform keeps the import.
-    const root = projectWith(`import { tools } from "./tools.js";\nexport const probe = tools;\n${BOOKED}`);
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-        /cannot load the agent in src\/agent\/ to read its goals and experiments: .*tools/,
-      );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  it("reads them from the agent module, sorted by name as the manifest carries them", async () => {
+  it.concurrent("finishes when the agent module leaves a timer running at import and sorts goals, experiments, and hooks", async () => {
     const root = projectWith(`
+      setInterval(() => {}, 60_000);
       export const agent = {
         app: () => null,
         goals: {
@@ -249,6 +147,7 @@ describe("the agent's goals and experiments", () => {
       };
     `);
     try {
+      const started = Date.now();
       await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual({
         goals: [
           { name: "booked", kind: "tool", tool: "book_slot" },
@@ -263,36 +162,143 @@ describe("the agent's goals and experiments", () => {
         ],
         hooks: ["afterCall", "afterEvaluation"],
       });
+      expect(Date.now() - started).toBeLessThan(20_000);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
-  it("is empty lists for an agent that declares none of them", async () => {
-    const root = projectWith("export const agent = { app: () => null };\n");
+  it.concurrent("stops an import that never finishes, naming the timeout", async () => {
+    const root = projectWith(`await new Promise(() => setInterval(() => {}, 1000));\n${BOOKED}`);
     try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).resolves.toEqual({
-        goals: [],
-        experiments: [],
-        hooks: [],
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("fails the build on a hook that is not a function, rather than leaving it out of the manifest", async () => {
-    const root = projectWith('export const agent = { app: () => null, afterCall: "https://crm.example.com" };\n');
-    try {
-      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false })).rejects.toThrow(
-        /defineAgent\(\{ afterCall \}\) is "https:\/\/crm.example.com", not a function/,
+      await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: false, timeoutMs: 500 })).rejects.toThrow(
+        /importing the agent to read its goals and experiments did not finish within 1 s, so the build stopped it/,
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }, 30_000);
+
+  it.concurrent("reads them past packages a dependency layer lacks: ES imports by name, a dependency's require", async () => {
+    const source = [
+      'import sharp, { Sharp, format } from "absent-native-image";',
+      'import * as addon from "absent-native-addon";',
+      'import { Room } from "present-rtc";',
+      "export const probe = [sharp().resize(10), new Sharp(), format.jpeg, addon.default, new Room().ffi.FfiClient];",
+      BOOKED,
+    ].join("\n");
+    const presentRtc = {
+      // A package that is installed, whose CommonJS build requires one that is not, the way
+      // @livekit/rtc-node requires @livekit/rtc-ffi-bindings.
+      "node_modules/present-rtc/package.json":
+        '{ "name": "present-rtc", "version": "1.0.0", "type": "module", "exports": { ".": { "import": "./index.js", "require": "./index.cjs" } } }\n',
+      "node_modules/present-rtc/index.js": 'export * from "./index.cjs";\n',
+      "node_modules/present-rtc/index.cjs":
+        'const ffi = require("absent-native-ffi");\nexports.Room = class Room { constructor() { this.ffi = ffi; } };\n',
+    };
+    const root = projectWith(source, presentRtc);
+    const installedRoot = hasStandIns
+      ? undefined
+      : projectWith(source, {
+          ...presentRtc,
+          "node_modules/absent-native-image/package.json": '{ "name": "absent-native-image", "type": "module", "main": "index.js" }\n',
+          "node_modules/absent-native-image/index.js":
+            "export default () => ({ resize() {} });\nexport class Sharp {}\nexport const format = {};\n",
+          "node_modules/absent-native-addon/package.json": '{ "name": "absent-native-addon", "type": "module", "main": "index.js" }\n',
+          "node_modules/absent-native-addon/index.js": "export default {};\n",
+          "node_modules/absent-native-ffi/index.js": "exports.FfiClient = class FfiClient {};\n",
+        });
+    try {
+      const declared = { goals: [{ name: "booked", kind: "tool", tool: "book_slot" }], experiments: [], hooks: [] };
+      if (hasStandIns) {
+        // The child process is identical for both modes; run it once and check both interpretations.
+        const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+        expect(interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toEqual(declared);
+        expect(interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toEqual(declared);
+      } else {
+        // Nothing stands in, so the layer build escapes and a full build reports the missing
+        // module as the project's own error; run the missing and installed cases in parallel.
+        const [missing, installed] = await Promise.all([
+          runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS),
+          bundleAgentDeclarations({ projectRoot: installedRoot!, dependencyLayer: false }),
+        ]);
+        expect(() => interpretDeclarationsReport(missing.report, missing.output, { projectRoot: root, dependencyLayer: true })).toThrow(
+          expect.objectContaining({
+            code: "layer_escape",
+            reason: "unresolved_import",
+            path: "absent-native-image",
+            message: expect.stringMatching(/Node could not resolve it in the build inputs/),
+          }),
+        );
+        expect(() => interpretDeclarationsReport(missing.report, missing.output, { projectRoot: root, dependencyLayer: false })).toThrow(
+          /cannot load the agent in src\/agent\/ to read its goals and experiments: .*absent-native-image/,
+        );
+        expect(installed).toEqual(declared);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      if (installedRoot) rmSync(installedRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  if (hasStandIns) {
+    it.concurrent(
+      "escapes on a dependency-layer build when a stand-in cannot stand in, and fails on a full one",
+      async () => {
+        // A string-named import: on Node >= 22.15 (with stand-ins), the names the stub must export
+        // are read with a pattern that cannot see it, so the importer fails to link against the stub.
+        // On Node < 22.15 the missing-module escape and full-build error are already verified above.
+        const root = projectWith(`import { "weird-name" as weird } from "absent-native-image";\nexport const probe = weird;\n${BOOKED}`);
+        try {
+          const { report, output } = await runDeclarationsChild(root, DECLARATIONS_TIMEOUT_MS);
+          expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: true })).toThrow(
+            expect.objectContaining({
+              code: "layer_escape",
+              reason: "unresolved_import",
+              path: "absent-native-image",
+              message: expect.stringMatching(/with a stand-in for absent-native-image, which the build inputs lack: .*weird-name/),
+            }),
+          );
+          // A full install has every package, so there a failure is the project's own.
+          expect(() => interpretDeclarationsReport(report, output, { projectRoot: root, dependencyLayer: false })).toThrow(
+            /cannot load the agent in src\/agent\/ to read its goals and experiments: .*weird-name/,
+          );
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+      30_000,
+    );
+  }
+
+  it("still fails on a file of the project's own that is missing", async () => {
+    // Used, so the TypeScript transform keeps the import; verified directly via loadAgentDefinition
+    // (child-process error IPC is covered by the throwing-import test below).
+    const root = projectWith(`import { tools } from "./tools.js";\nexport const probe = tools;\n${BOOKED}`);
+    try {
+      await expect(loadAgentDefinition(join(root, "src", "agent"))).rejects.toThrow(/tools/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
-  it("fails the build, naming the file, when the agent module throws on import", async () => {
+  it("is empty lists for an agent that declares none of them", () => {
+    const definition = { app: () => null };
+    expect({
+      goals: goalDeclarations(undefined),
+      experiments: experimentDeclarations(undefined),
+      hooks: hookDeclarations(definition as Parameters<typeof hookDeclarations>[0]),
+    }).toEqual({ goals: [], experiments: [], hooks: [] });
+  });
+
+  it("fails the build on a hook that is not a function, rather than leaving it out of the manifest", () => {
+    const definition = { app: () => null, afterCall: "https://crm.example.com" };
+    expect(() => hookDeclarations(definition as unknown as Parameters<typeof hookDeclarations>[0])).toThrow(
+      /defineAgent\(\{ afterCall \}\) is "https:\/\/crm.example.com", not a function/,
+    );
+  });
+
+  it.concurrent("fails the build, naming the file, when the agent module throws on import", async () => {
     const root = projectWith('throw new Error("goals need a database");\nexport const agent = {};\n');
     try {
       await expect(bundleAgentDeclarations({ projectRoot: root, dependencyLayer: true })).rejects.toThrow(
@@ -301,5 +307,5 @@ describe("the agent's goals and experiments", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

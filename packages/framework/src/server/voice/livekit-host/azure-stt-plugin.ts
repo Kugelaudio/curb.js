@@ -10,7 +10,6 @@ import { type APIConnectOptions, normalizeLanguage, stt } from "@livekit/agents"
 import type { AudioFrame } from "@livekit/rtc-node";
 import { azureLocales } from "../azure-stt.js";
 import { logError, logInfo } from "../../log.js";
-import type { CallReporter } from "../../../hosted/call-reporter.js";
 
 const AZURE_SAMPLE_RATE = 16000;
 
@@ -49,11 +48,6 @@ export type AzureSttPluginConfig = {
   segmentationSilenceTimeoutMs?: number;
   /** HTTP CONNECT proxy supplied by the hosted runner's egress policy. */
   proxyUrl?: string;
-  /**
-   * THIS CALL'S reporter. Carried on the plugin config because a runner may serve several
-   * calls at once, each with its own STT stream and its own conversation.
-   */
-  reporter?: CallReporter;
 };
 
 export function applyAzureSpeechProxy(
@@ -153,9 +147,6 @@ export class AzureSpeechStream extends stt.SpeechStream {
       const text = event.result.text?.trim();
       if (text) {
         logInfo("voice", `stt final: ${JSON.stringify(text)}`);
-        // The caller's half of the transcript. Finals only: interim revisions are a
-        // recognition detail, and a hosted reader wants the sentence, not the guesses.
-        this.config.reporter?.turn({ speaker: "caller", text, final: true });
         emit(stt.SpeechEventType.FINAL_TRANSCRIPT, event.result.text);
         emit(stt.SpeechEventType.END_OF_SPEECH);
       }

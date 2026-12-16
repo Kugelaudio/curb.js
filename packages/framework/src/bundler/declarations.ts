@@ -238,9 +238,19 @@ export async function bundleAgentDeclarations(options: {
   projectRoot: string;
   dependencyLayer: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<BundleAgentDeclarations> {
   const timeoutMs = options.timeoutMs ?? DECLARATIONS_TIMEOUT_MS;
-  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs);
+  const { report, output } = await runDeclarationsChild(options.projectRoot, timeoutMs, options.signal);
+  return interpretDeclarationsReport(report, output, options);
+}
+
+/** Turn a child declarations report into manifest declarations, a layer escape, or a build error. */
+export function interpretDeclarationsReport(
+  report: DeclarationsReport,
+  output: string,
+  options: { projectRoot: string; dependencyLayer: boolean },
+): BundleAgentDeclarations {
   if (report.ok) return { goals: report.goals, experiments: report.experiments, hooks: report.hooks };
 
   if (options.dependencyLayer) {
@@ -274,10 +284,12 @@ export async function bundleAgentDeclarations(options: {
 }
 
 /** Run `curb build-declarations` to its report line. Rejects when it prints none or times out. */
-function runDeclarationsChild(
+export function runDeclarationsChild(
   projectRoot: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ report: DeclarationsReport; output: string }> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
   const env: NodeJS.ProcessEnv = { ...process.env, AGENT_PROJECT_DIR: projectRoot };
   // The shim writes the spanning tsconfig for its working directory, the project, itself.
   delete env.TSX_TSCONFIG_PATH;
@@ -297,14 +309,22 @@ function runDeclarationsChild(
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
 
+    const onAbort = (): void => {
+      settle({ error: new Error("curb build: aborted reading agent declarations") });
+    };
+
     const settle = (outcome: { report: DeclarationsReport } | { error: Error }): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      stopChild(child.pid);
-      if ("error" in outcome) rejectPromise(outcome.error);
-      else resolvePromise({ report: outcome.report, output });
+      signal?.removeEventListener("abort", onAbort);
+      void stopChild(child).then(() => {
+        if ("error" in outcome) rejectPromise(outcome.error);
+        else resolvePromise({ report: outcome.report, output });
+      }, rejectPromise);
     };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(() => {
       settle({

@@ -26,6 +26,7 @@ export type AgentJudgeGoal = {
   tool?: never;
 };
 
+/** One entry of `defineAgent({ goals })`: reached by a tool that succeeds, or by a judge's verdict. */
 export type AgentGoal = AgentToolGoal | AgentJudgeGoal;
 
 /** Goal name (a lowercase letter, then up to 39 lowercase letters, digits or underscores) to goal. */

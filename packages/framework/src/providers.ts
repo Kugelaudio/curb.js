@@ -13,6 +13,9 @@
 
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
 import { kugelaudioSearch } from "./kugelaudio-search.js";
+import { kugelTurnOptionsIssue, type KugelaudioTurnOptions, type TurnDescriptor } from "./turn-descriptor.js";
+
+export type { KugelaudioTurnOptions, TurnDescriptor } from "./turn-descriptor.js";
 
 /** The speech language when a provider's `language` option is not set. */
 export const DEFAULT_VOICE_LANGUAGE = "en";
@@ -87,6 +90,7 @@ export type KugelaudioLlmOptions = {
 /** The `reasoning_effort` values KugelAudio's AI gateway takes. */
 const KUGELAUDIO_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** Options of `kugelaudio.tts()`, all optional. Key: `KUGELAUDIO_API_KEY`. */
 export type KugelaudioTtsOptions = {
   /** KugelAudio voice id. Default: the voice of `language`, {@link defaultKugelVoice}. */
   voice?: number;
@@ -107,11 +111,14 @@ export type KugelaudioSttOptions = {
    * the first. Unset: the service detects German or English. Supported: de, en, fr, it, es, pt,
    * nl, pl, ro. */
   language?: string;
-  /** Who ends a caller's turn: "kugelturn" (default, KugelTurn hears when the speaker
-   * finished) or "vad" (after one second of pause). */
+  /** How the service ends a caller's turn: "kugelturn" (default, KugelTurn hears when the
+   * speaker finished) or "vad" (after one second of pause). `defineAgent({ turnTaking })` is
+   * the one place that sets who ends a turn, with this or any other speech-to-text; this
+   * option stays for the service's fixed one-second pause. */
   turnDetection?: "kugelturn" | "vad";
   /** How readily KugelTurn ends a turn: "responsive" (default) or "conservative" (holds
-   * longer through a pause mid-thought). Only with turnDetection "kugelturn". */
+   * longer through a pause mid-thought). Only with turnDetection "kugelturn". The same
+   * setting as `kugelaudio.turn({ level })` in `defineAgent({ turnTaking })`; set one of them. */
   turnDetectionLevel?: "responsive" | "conservative";
   /** Names, brands and domain terms the recognizer should spell the way you write them. */
   boostedPhrases?: string[];
@@ -126,6 +133,7 @@ export type KugelaudioSttOptions = {
    * second pass comes later is taken as first heard: long turns, names and numbers most. */
   revisionWaitMs?: number;
 };
+/** Options of `azure.stt()`, all optional. Key: `AZURE_SPEECH_KEY`. */
 export type AzureSttOptions = {
   /** Recognition language(s), e.g. "en" or "en,de". Default {@link DEFAULT_VOICE_LANGUAGE}. */
   language?: string;
@@ -134,11 +142,22 @@ export type AzureSttOptions = {
   /** Trailing silence before Azure finalises an utterance, in ms. Default 300. */
   segmentationMs?: number;
 };
+/** Options of `deepgram.stt()`. Without `model`, the Deepgram plugin's default applies; of a
+ * comma-separated `language`, only the first is used. */
 export type DeepgramSttOptions = { model?: string; language?: string };
+/** Options of `elevenlabs.stt()`. Without `model`, the ElevenLabs plugin's default applies. */
 export type ElevenlabsSttOptions = { model?: string };
+/** Options of `elevenlabs.tts()`. Without `voice` or `model`, the ElevenLabs plugin's default
+ * applies. */
 export type ElevenlabsTtsOptions = { voice?: string; model?: string };
+/** Options of `cartesia.tts()`. Without `voice` or `model`, the Cartesia plugin's default
+ * applies; of a comma-separated `language`, only the first is used. */
 export type CartesiaTtsOptions = { voice?: string; model?: string; language?: string };
+/** Options of `openai.tts()`. `voice` defaults to "alloy"; without `model`, the OpenAI plugin's
+ * default applies. */
 export type OpenaiTtsOptions = { voice?: string; model?: string };
+/** Options of `openai.stt()`. Without `model`, the OpenAI plugin's default applies; of a
+ * comma-separated `language`, only the first is used. */
 export type OpenaiSttOptions = { model?: string; language?: string };
 /** A JSON value, as a request body carries it. */
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -147,10 +166,13 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
  * them a model takes is up to its endpoint. */
 const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** Options of `openaiCompatible()`: `baseURL` and `model` are required, the rest tunes the
+ * request. */
 export type OpenaiCompatibleOptions = {
   /** The endpoint's OpenAI-compatible base URL, e.g. "http://127.0.0.1:11434/v1". Its key,
    * when it needs one, is `AGENT_LLM_API_KEY` (else `OPENAI_API_KEY`). */
   baseURL: string;
+  /** The model id, as the endpoint names it. */
   model: string;
   /** How long a reasoning model thinks, sent as `reasoning_effort`. "none" switches thinking
    * off on endpoints that take it (OpenAI, among others). Unset: the endpoint's default. */
@@ -164,12 +186,14 @@ export type OpenaiCompatibleOptions = {
   body?: Record<string, JsonValue | undefined>;
 };
 
+/** A text-to-speech choice, as a `.tts()` factory returns it and the `tts` prop takes it. */
 export type TtsDescriptor =
   | { provider: "kugelaudio"; kind: "tts"; options: KugelaudioTtsOptions }
   | { provider: "elevenlabs"; kind: "tts"; options: ElevenlabsTtsOptions }
   | { provider: "cartesia"; kind: "tts"; options: CartesiaTtsOptions }
   | { provider: "openai"; kind: "tts"; options: OpenaiTtsOptions };
 
+/** A speech-to-text choice, as a `.stt()` factory returns it and the `stt` prop takes it. */
 export type SttDescriptor =
   | { provider: "kugelaudio"; kind: "stt"; options: KugelaudioSttOptions }
   | { provider: "azure"; kind: "stt"; options: AzureSttOptions }
@@ -177,6 +201,7 @@ export type SttDescriptor =
   | { provider: "elevenlabs"; kind: "stt"; options: ElevenlabsSttOptions }
   | { provider: "openai"; kind: "stt"; options: OpenaiSttOptions };
 
+/** A language model choice, as the `llm` prop takes it. */
 export type LlmDescriptor =
   | { provider: "kugelaudio"; kind: "llm"; options: KugelaudioLlmOptions & { model: KugelaudioLlmModel } }
   | { provider: "anthropic"; kind: "llm"; options: { model: string } }
@@ -231,8 +256,11 @@ export type OpenaiS2sOptions = {
 /** Which wire a model speaks decides how it hands work to Curb; the agent never sees the difference. */
 export type S2sDescriptor = { provider: "openai"; kind: "s2s"; protocol: "live" | "realtime"; options: OpenaiS2sOptions };
 
+/** The providers a {@link TtsDescriptor} can name. */
 export type TtsProviderId = TtsDescriptor["provider"];
+/** The providers a {@link SttDescriptor} can name. */
 export type SttProviderId = SttDescriptor["provider"];
+/** The providers a {@link LlmDescriptor} can name. */
 export type LlmProviderId = LlmDescriptor["provider"];
 
 /** The provider props `<Agent>` and `<Skill>` accept. */
@@ -320,6 +348,8 @@ function s2sOptions(factory: string, options: OpenaiS2sOptions | undefined): Ope
 /** A language tag: "de", "de-DE", "pt-BR". */
 const LANGUAGE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
+/** KugelAudio's providers: a language model, web search, text-to-speech, speech-to-text and
+ * turn taking. */
 export const kugelaudio = {
   /** A model of KugelAudio's AI gateway. Key: `KUGELAUDIO_API_KEY`; endpoint:
    * `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com, plus `/v1/ai`. */
@@ -384,8 +414,24 @@ export const kugelaudio = {
     kind: "stt",
     options: defined(options),
   }),
+  /** KugelTurn, the model that hears when a caller has finished, for
+   * `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } })`. It runs inside
+   * `kugelaudio.stt()`, so it needs that speech-to-text. */
+  turn: (options?: KugelaudioTurnOptions): TurnDescriptor => {
+    const issue = kugelTurnOptionsIssue(options);
+    if (issue) {
+      refuseOption(
+        issue,
+        'Use kugelaudio.turn(), or kugelaudio.turn({ level: "responsive" | "conservative" }).',
+        "kugelaudio.turn",
+      );
+    }
+    return { provider: "kugelaudio", kind: "turn", options: defined(options) };
+  },
 };
 
+/** Azure Speech as the agent's speech-to-text. Key: `AZURE_SPEECH_KEY`. The region is the
+ * `region` option, else `AZURE_SPEECH_REGION`, else "eastus". */
 export const azure = {
   stt: (options?: AzureSttOptions): SttDescriptor => ({
     provider: "azure",
@@ -394,6 +440,8 @@ export const azure = {
   }),
 };
 
+/** Deepgram as the agent's speech-to-text. Key: `DEEPGRAM_API_KEY`. Needs
+ * `@livekit/agents-plugin-deepgram` installed in the project. */
 export const deepgram = {
   stt: (options?: DeepgramSttOptions): SttDescriptor => ({
     provider: "deepgram",
@@ -402,6 +450,8 @@ export const deepgram = {
   }),
 };
 
+/** ElevenLabs' text-to-speech and speech-to-text. Key: `ELEVEN_API_KEY`, or
+ * `ELEVENLABS_API_KEY`. Needs `@livekit/agents-plugin-elevenlabs` installed in the project. */
 export const elevenlabs = {
   tts: (options?: ElevenlabsTtsOptions): TtsDescriptor => ({
     provider: "elevenlabs",
@@ -415,6 +465,8 @@ export const elevenlabs = {
   }),
 };
 
+/** Cartesia as the agent's text-to-speech. Key: `CARTESIA_API_KEY`. Needs
+ * `@livekit/agents-plugin-cartesia` installed in the project. */
 export const cartesia = {
   tts: (options?: CartesiaTtsOptions): TtsDescriptor => ({
     provider: "cartesia",

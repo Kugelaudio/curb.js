@@ -30,6 +30,7 @@ export type SkillMeta = {
   info?: z.ZodObject;
 };
 
+/** One skill route: its path and the component that renders it. */
 export type AgentRoute = {
   path: string;
   Component: ComponentType;
@@ -80,6 +81,7 @@ export function titleFromSkillPath(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** The app's skill modules, keyed by module id, as routes sorted by path. */
 export function createSkillRoutes(
   modules: Record<string, SkillModule>,
 ): AgentRoute[] {

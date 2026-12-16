@@ -10,10 +10,8 @@ import {
   type SttDescriptor,
   type TtsDescriptor,
 } from "../../providers.js";
-import { AzureSTT } from "./livekit-host/azure-stt-plugin.js";
-import { KugelSTT } from "./livekit-host/kugel-stt-plugin.js";
-import { KugelTTS } from "./livekit-host/kugel-tts-plugin.js";
-import type { CallReporter } from "../../hosted/call-reporter.js";
+import { isTurnDescriptor } from "../../turn-descriptor.js";
+import { turnTakingIssue, type EndOfTurn } from "./turn-taking.js";
 import { DEFAULT_AZURE_SPEECH_REGION, hostKeyPendingFix, kugelaudioSpeechBase, SPEECH_KEYS } from "../../provider-keys.js";
 
 /**
@@ -208,35 +206,44 @@ export async function buildVoiceStt(options: {
   descriptor: SttDescriptor;
   env?: Env;
   loadModule?: LoadModule;
-  /** THIS CALL'S reporter, so the caller half of the transcript is attributed to the
-   * conversation it belongs to rather than to whatever call the process started with. */
-  reporter?: CallReporter;
+  /** The agent's `turnTaking.endOfTurn`. "pause": the session's voice detector ends the turn,
+   * so a speech-to-text that would decide it itself (Kugel's KugelTurn) hands that over. The
+   * others already finalise on a short pause of their own. `kugelaudio.turn()`: KugelTurn with
+   * its options, which only `kugelaudio.stt()` can run. Default "auto". */
+  endOfTurn?: EndOfTurn;
 }): Promise<stt.STT> {
   const env = options.env ?? process.env;
   const load = options.loadModule ?? ((specifier) => importVoicePlugin(specifier, env));
   const descriptor = options.descriptor;
+  const turnIssue = turnTakingIssue(descriptor, options.endOfTurn);
+  if (turnIssue) throw new VoiceProviderError(turnIssue);
   const apiKey = requireKey(descriptor, env);
 
   switch (descriptor.provider) {
     case "kugelaudio": {
+      const { KugelSTT } = await import("./livekit-host/kugel-stt-plugin.js");
       const language = kugelSttLanguages(descriptor.options);
+      // `kugelaudio.turn()` is the service's KugelTurn, named by the agent instead of the
+      // speech-to-text; `turnTakingIssue` has refused a descriptor that sets both.
+      const kugelTurn = isTurnDescriptor(options.endOfTurn) ? options.endOfTurn : undefined;
       return new KugelSTT({
         apiBase: kugelaudioSpeechBase(env),
         apiKey,
         proxyUrl: env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
         ...set({
           language,
-          turnDetection: descriptor.options.turnDetection,
-          turnDetectionLevel: descriptor.options.turnDetectionLevel,
+          turnDetection: kugelTurn ? "kugelturn" : descriptor.options.turnDetection,
+          turnDetectionLevel: kugelTurn ? kugelTurn.options.level : descriptor.options.turnDetectionLevel,
+          sessionEndsTurn: options.endOfTurn === "pause" ? true : undefined,
           boostedPhrases: descriptor.options.boostedPhrases,
           dictionaryIds: descriptor.options.dictionaryIds,
           projectId: descriptor.options.projectId,
           revisionWaitMs: descriptor.options.revisionWaitMs,
-          reporter: options.reporter,
         }),
       });
     }
-    case "azure":
+    case "azure": {
+      const { AzureSTT } = await import("./livekit-host/azure-stt-plugin.js");
       return new AzureSTT({
         key: apiKey,
         region:
@@ -246,8 +253,8 @@ export async function buildVoiceStt(options: {
         language: descriptor.options.language ?? DEFAULT_VOICE_LANGUAGE,
         proxyUrl: env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
         segmentationSilenceTimeoutMs: descriptor.options.segmentationMs ?? 300,
-        ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
       });
+    }
     case "deepgram": {
       const STT = await pluginConstructor<stt.STT>(load, "deepgram", "STT");
       return new STT({
@@ -307,7 +314,8 @@ export async function buildVoiceTts(options: {
   const apiKey = requireKey(descriptor, env);
 
   switch (descriptor.provider) {
-    case "kugelaudio":
+    case "kugelaudio": {
+      const { KugelTTS } = await import("./livekit-host/kugel-tts-plugin.js");
       return new KugelTTS({
         apiBase: kugelaudioSpeechBase(env),
         apiKey,
@@ -318,6 +326,7 @@ export async function buildVoiceTts(options: {
         proxyUrl: env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
         ...kugelDictionarySelection(descriptor.options),
       });
+    }
     case "cartesia": {
       const TTS = await pluginConstructor<tts.TTS>(load, "cartesia", "TTS");
       return new TTS({
@@ -362,8 +371,9 @@ export type VoiceProviders = {
 export async function buildVoiceProviders(options: {
   settings: VoiceProviderSettings;
   env?: NodeJS.ProcessEnv;
-  reporter?: CallReporter;
   loadModule?: LoadModule;
+  /** The agent's `turnTaking.endOfTurn`, for the speech-to-text (see {@link buildVoiceStt}). */
+  endOfTurn?: EndOfTurn;
 }): Promise<VoiceProviders> {
   const env = options.env ?? process.env;
   const missing = describeMissingVoiceEnv(options.settings, env);
@@ -373,7 +383,7 @@ export async function buildVoiceProviders(options: {
     descriptor: descriptors.stt,
     env,
     ...(options.loadModule ? { loadModule: options.loadModule } : {}),
-    ...(options.reporter === undefined ? {} : { reporter: options.reporter }),
+    ...(options.endOfTurn === undefined ? {} : { endOfTurn: options.endOfTurn }),
   });
   try {
     const tts = await buildVoiceTts({

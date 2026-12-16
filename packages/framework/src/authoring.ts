@@ -12,6 +12,7 @@ export const AUTHORING_DIAGNOSTIC_CODES = {
   voiceLanguageMismatch: "AGENT_VOICE_LANGUAGE_MISMATCH",
   voiceNotFound: "AGENT_VOICE_NOT_FOUND",
   s2sSpeechProviderIgnored: "AGENT_S2S_SPEECH_PROVIDER_IGNORED",
+  turnTakingConflict: "AGENT_TURN_TAKING_CONFLICT",
   typeError: "AGENT_TYPE_ERROR",
   typeCheckUnavailable: "AGENT_TYPECHECK_UNAVAILABLE",
   nodeTypesMissing: "AGENT_NODE_TYPES_MISSING",
@@ -38,6 +39,7 @@ export type AuthoringDiagnosticCode =
 
 export type AuthoringDiagnosticSeverity = "error" | "warning";
 
+/** Where an authoring diagnostic points. Every field is optional. */
 export type AuthoringLocation = {
   /** Agent folder id, when the diagnostic belongs to a discovered agent. */
   agentId?: string;

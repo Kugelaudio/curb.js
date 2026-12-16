@@ -90,6 +90,15 @@ the number again, either:
 
 `curb dev` gives no caller number: its calls come from the browser.
 
+## Actions the agent only talks about, in v1.35
+
+An agent that only says it will do something ("I'm removing you from our list now.") no longer has
+that action run for it. Up to v1.34, a second model request after such a reply guessed which tool it
+announced and called it; that guess also ran actions nobody asked for, so it is gone
+([Voice sessions](./voice-sessions.md)). The model must call the tool itself. If `npx curb test`
+shows an action announced but not taken, tell the agent in the skill's instructions to call the tool
+in the step it decides to act. Each such turn now makes one model request instead of two.
+
 ## Next steps
 
 - [Guides](./examples.md): what to build next.

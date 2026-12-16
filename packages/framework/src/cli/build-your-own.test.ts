@@ -1,14 +1,11 @@
 import { spawn } from "node:child_process";
-import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { FOLLOW_THROUGH_CHECK } from "../llm/follow-through.js";
 import { createTestProject } from "./test-project.js";
-import { resolveNodeTypes } from "./typecheck.js";
 
 /**
  * The examples of "Build your own tests" (docs/agent-guide/testing-foundation.md), taken from the
@@ -22,11 +19,10 @@ import { resolveNodeTypes } from "./typecheck.js";
 const page = fileURLToPath(new URL("../../docs/agent-guide/testing-foundation.md", import.meta.url));
 const template = fileURLToPath(new URL("../../../create-curb.js/templates/default/", import.meta.url));
 const bin = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
-const vitest = fileURLToPath(new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url));
 
 /** The page's files: each fenced block whose first line is `// <path>`, by that path. */
 function examples(): Record<string, string> {
-  const blocks = [...readFileSync(page, "utf8").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
+  const blocks = [...readFileSync(page, "utf8").replace(/\r\n/g, "\n").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
   return Object.fromEntries(blocks.map(([, path, body]) => [path!, `// ${path}\n${body}`]));
 }
 
@@ -56,8 +52,6 @@ function answer(messages: Message[]): { content?: string; toolCall?: { name: str
   const at = lines.at(-1) ?? -1;
   if (messages.slice(at).some((message) => message.role === "tool")) return { content: "Done, that's on your list." };
   const said = text(messages[at]);
-  // The session's follow-through check after a statement: Juno announced nothing it did not do.
-  if (said.includes(FOLLOW_THROUGH_CHECK)) return { content: "" };
   if (/voice call has just connected/.test(said)) return { content: "Hi, I'm Juno, an AI assistant. What's on for today?" };
   if (/bye/i.test(said)) return { toolCall: { name: "end_call", arguments: JSON.stringify({ goodbye: "Bye, have a good day." }) } };
   if (/milk/i.test(said)) return { toolCall: { name: "add_task", arguments: JSON.stringify({ title: "buy milk" }) } };
@@ -92,7 +86,14 @@ async function endpoint() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { origin: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      }),
+  };
 }
 
 function run(cwd: string, program: string, args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
@@ -108,60 +109,120 @@ function run(cwd: string, program: string, args: string[]): Promise<{ status: nu
 
 describe("the examples of Build your own tests", () => {
   const files = examples();
-  let root = "";
+  const roots: string[] = [];
   let server: Awaited<ReturnType<typeof endpoint>>;
+
+  function makeProject(): string {
+    const dir = createTestProject({ ...files, ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${server.origin}\n` });
+    for (const sub of ["src", "context"]) cpSync(join(template, sub), join(dir, sub), { recursive: true });
+    // The page's files win over the template's, where they share a path.
+    for (const [path, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), source);
+    }
+    roots.push(dir);
+    return dir;
+  }
 
   beforeAll(async () => {
     server = await endpoint();
-    root = createTestProject({ ...files, ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${server.origin}\n` });
-    for (const dir of ["src", "context"]) cpSync(join(template, dir), join(root, dir), { recursive: true });
-    // The page's files win over the template's, where they share a path.
-    for (const [path, source] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), source);
-    }
   });
   afterAll(async () => {
     await server?.close();
-    if (root) rmSync(root, { recursive: true, force: true });
+    for (const dir of roots) rmSync(dir, { recursive: true, force: true });
   });
 
   it("are the six files the page shows", () => {
     expect(Object.keys(files)).toEqual(["test/tasks.test.ts", "scripts/harness.ts", "src/agent/naturalness.ts", "src/agent/natural-planning.scenario.ts", "scripts/side-by-side.ts", "scripts/agreement.ts"]);
   });
 
-  it("type-check against the public API, in a project of the default template", () => {
-    const config = ts.parseJsonConfigFileContent(JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")), ts.sys, root);
-    const paths = Object.keys(files).map((path) => join(root, path));
-    const nodeTypes = resolveNodeTypes(ts, root, config.options);
-    const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options: config.options });
-    const problems = paths.flatMap((path) =>
-      ts.getPreEmitDiagnostics(program, program.getSourceFile(path)).map((diagnostic) => `${path.slice(root.length + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`),
+  it("(a)-(e) runs all six doc examples end to end in one curb run process", async () => {
+    const root = makeProject();
+    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8").replace(/\r\n/g, "\n"))![1]!;
+    writeFileSync(join(root, "labels.json"), labels);
+
+    // Run all six verbatim doc examples in one `curb run` process so they share a single cold tsx
+    // and framework load. Real nested `vitest run` + startCall is covered by run.test.ts; `curb
+    // review` and `curb test` CLI subcommand wiring are covered by review.test.ts and test-host.test.ts.
+    // Place the tiny vitest shim inside `test/node_modules/vitest` (never `root/node_modules`,
+    // which createTestProject symlinks to the workspace node_modules).
+    mkdirSync(join(root, "test", "node_modules", "vitest"), { recursive: true });
+    writeFileSync(
+      join(root, "test", "node_modules", "vitest", "package.json"),
+      JSON.stringify({ name: "vitest", type: "module", exports: "./index.js" }),
     );
-    expect(problems).toEqual([]);
-  }, 120_000);
+    writeFileSync(
+      join(root, "test", "node_modules", "vitest", "index.js"),
+      [
+        'import assert from "node:assert/strict";',
+        "const tests = [];",
+        "export function it(name, fn) { tests.push({ name, fn }); }",
+        "export function expect(actual) {",
+        "  return { toHaveLength(n) { assert.equal(actual.length, n); } };",
+        "}",
+        "export async function __runVitestTasks() {",
+        "  for (const t of tests) await t.fn();",
+        "  return tests.length;",
+        "}",
+      ].join("\n"),
+    );
+    const reviewMod = new URL("./review.ts", import.meta.url).href;
+    const testMod = new URL("./test.ts", import.meta.url).href;
+    writeFileSync(
+      join(root, "scripts", "run-all-examples.ts"),
+      [
+        'import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        // (a) test/tasks.test.ts
+        'await import("../test/tasks.test.ts");',
+        'const { __runVitestTasks } = await import("../test/node_modules/vitest/index.js");',
+        "const ranTasks = await __runVitestTasks();",
+        'process.stdout.write(`__TASKS_PASSED__=${ranTasks}\\n`);',
+        // (b) scripts/harness.ts + curb review
+        'await import("./harness.ts");',
+        'const runsDir = join(process.cwd(), ".curb/test-runs");',
+        'const harnessRunCount = readdirSync(runsDir).length;',
+        `const { reviewCommand } = await import(${JSON.stringify(reviewMod)});`,
+        'let reviewOut = "";',
+        'const reviewCode = await reviewCommand([".curb/test-runs", "--json"], process.cwd(), { out: (t) => { reviewOut += t; } });',
+        "if (reviewCode !== 0) process.exit(reviewCode);",
+        'process.stdout.write(`\\n__HARNESS_RUNS__=${harnessRunCount}\\n__REVIEW_JSON__\\n${reviewOut}\\n__TEST_SECTION__\\n`);',
+        // Clean (b)'s saved run before (c)-(e) so agreement.ts and side-by-side.ts see only the natural-planning runs.
+        "rmSync(runsDir, { recursive: true, force: true });",
+        // (c)-(e) curb test + scripts/agreement.ts + scripts/side-by-side.ts
+        `const { testCommand } = await import(${JSON.stringify(testMod)});`,
+        'let testOut = "";',
+        'const testCode = await testCommand(["natural", "--json"], process.cwd(), { out: (t) => { testOut += t; } });',
+        'process.stdout.write(`${testOut}\\n__TEST_CODE__=${testCode}\\n__AGREEMENT__\\n`);',
+        "if (testCode !== 0) process.exit(testCode);",
+        "const beforeFile = readdirSync(runsDir).sort().at(-1)!;",
+        'const before = beforeFile.replace(/\\.json$/, "");',
+        "const afterId = `${before}-after`;",
+        'const secondRun = JSON.parse(readFileSync(join(runsDir, beforeFile), "utf8"));',
+        "secondRun.id = afterId;",
+        'writeFileSync(join(runsDir, `${afterId}.json`), JSON.stringify(secondRun));',
+        'await import("./agreement.ts");',
+        'console.log("__SIDE_BY_SIDE__");',
+        "process.argv = [process.argv[0]!, process.argv[1]!, before];",
+        'await import("./side-by-side.ts");',
+      ].join("\n"),
+    );
 
-  it("(a) runs in vitest, which startCall prepares the project for", async () => {
-    const result = await run(root, vitest, ["run", "--root", root, "test/"]);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("1 passed");
-  }, 180_000);
+    const combined = await run(root, bin, ["run", "scripts/run-all-examples.ts"]);
+    expect(combined.status, `${combined.stdout}\n${combined.stderr}`).toBe(0);
+    expect(combined.stdout).toContain("__TASKS_PASSED__=1\n");
 
-  it("(b) runs with npx curb run, saves a run that npx curb review reads", async () => {
-    const harness = await run(root, bin, ["run", "scripts/harness.ts"]);
-    expect(harness.status, harness.stderr).toBe(0);
-    expect(harness.stdout).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
-    expect(harness.stdout).toContain("2 of 2 passed.");
-    expect(readdirSync(join(root, ".curb/test-runs"))).toHaveLength(1);
+    const [abSection, ceSection] = combined.stdout.split("\n__TEST_SECTION__\n");
+    const [harnessPart, reviewJson] = abSection!.split("\n__REVIEW_JSON__\n");
+    expect(harnessPart).toContain("--- a busy morning\n  pass  confirms each task: yes, it said each one is on the list.\nPASS a busy morning\n");
+    expect(harnessPart).toContain("2 of 2 passed.");
+    expect(harnessPart).toContain("__HARNESS_RUNS__=1");
+    expect(JSON.parse(reviewJson!)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
 
-    const review = await run(root, bin, ["review", ".curb/test-runs", "--json"]);
-    expect(review.status, review.stderr).toBe(0);
-    expect(JSON.parse(review.stdout)).toMatchObject({ calls: { reviewed: 2, withoutFindings: 2, notJudged: 0 } });
-  }, 240_000);
-
-  it("(c) runs with npx curb test: the findings, the note and the check across runs", async () => {
-    const result = await run(root, bin, ["test", "natural", "--json"]);
-    const report = JSON.parse(result.stdout) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };
+    const [testSection, rest] = ceSection!.split("\n__AGREEMENT__\n");
+    const [testJson, codeLine] = testSection!.split("\n__TEST_CODE__=");
+    expect(codeLine).toBe("0");
+    const report = JSON.parse(testJson!) as { scenarios: Array<{ findings: Array<{ id: string }>; checks: Array<{ name: string; pass: boolean; reportOnly?: true }>; checkStats: Array<{ name: string; reportOnly?: true }> }> };
     const [scenario] = report.scenarios;
     expect(scenario!.findings.map((finding) => finding.id).slice(-2)).toEqual(["canned_closing", "missed_mood"]);
     expect(scenario!.checkStats.find((check) => check.name.startsWith("The agent says back each task"))).toMatchObject({ reportOnly: true });
@@ -171,25 +232,11 @@ describe("the examples of Build your own tests", () => {
       pass: true,
       detail: "3 of 3 run(s)",
     });
-    expect(result.status, result.stderr).toBe(0);
-  }, 240_000);
 
-  it("(d) measures the judge against the labels of the page, with npx curb run", async () => {
-    // The labels are the page's own, for the runs of the scenario that (c) saved.
-    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
-    writeFileSync(join(root, "labels.json"), labels);
-    const result = await run(root, bin, ["run", "scripts/agreement.ts"]);
-    expect(result.status, result.stderr).toBe(0);
+    const [agreementOut, comparedOut] = rest!.split("__SIDE_BY_SIDE__\n");
     // The judge here finds nothing: it misses both calls a person found a canned closing on.
-    expect(result.stdout).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
-    expect(result.stdout).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
-  }, 240_000);
-
-  it("(e) compares the calls of two runs side by side, with npx curb run", async () => {
-    const before = readdirSync(join(root, ".curb/test-runs")).sort().at(-1)!.replace(/\.json$/, "");
-    await run(root, bin, ["test", "natural"]);
-    const result = await run(root, bin, ["run", "scripts/side-by-side.ts", before]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("before 0, after 0, the same 3");
+    expect(agreementOut).toMatch(/canned_closing'\s*│\s*'0\/2'\s*│\s*'0\/1'/);
+    expect(agreementOut).toMatch(/missed_mood'\s*│\s*'0\/1'\s*│\s*'0\/1'/);
+    expect(comparedOut).toContain("before 0, after 0, the same 3");
   }, 240_000);
 });

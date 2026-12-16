@@ -77,8 +77,7 @@ async function start(
 afterEach(async () => {
   await server?.close();
   server = null;
-  delete process.env[MANAGEMENT_ADDRESS_ENV];
-  delete process.env[MANAGEMENT_TOKEN_ENV];
+  vi.unstubAllEnvs();
 });
 
 function call(

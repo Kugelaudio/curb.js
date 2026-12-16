@@ -554,18 +554,22 @@ describe("MCP_TOOLS_STALE", () => {
 
   it("lists what a server the agent declares lists now, and disconnects it afterwards", async () => {
     const manager = configureMcp([]);
-    const createServer = () => {
-      const server = new McpServer({ name: "tracker", version: "0.0.0" });
-      server.registerTool("list_items", { description: "List the items.", inputSchema: {} }, async () => ({ content: [] }));
-      return server;
-    };
-    const agent = { definition: { mcpServers: [{ id: "tracker", createServer }] } } as unknown as DiscoveredAgent;
+    try {
+      const createServer = () => {
+        const server = new McpServer({ name: "tracker", version: "0.0.0" });
+        server.registerTool("list_items", { description: "List the items.", inputSchema: {} }, async () => ({ content: [] }));
+        return server;
+      };
+      const agent = { definition: { mcpServers: [{ id: "tracker", createServer }] } } as unknown as DiscoveredAgent;
 
-    const listed = await listReachableMcpTools(agent);
+      const listed = await listReachableMcpTools(agent);
 
-    expect(Object.keys(listed)).toEqual(["tracker"]);
-    expect(listed.tracker?.map((tool) => [tool.name, tool.description])).toEqual([["list_items", "List the items."]]);
-    expect(manager.resolve("tracker").status).toBe("disconnected");
+      expect(Object.keys(listed)).toEqual(["tracker"]);
+      expect(listed.tracker?.map((tool) => [tool.name, tool.description])).toEqual([["list_items", "List the items."]]);
+      expect(manager.resolve("tracker").status).toBe("disconnected");
+    } finally {
+      configureMcp([]);
+    }
   });
 
   it("closes a connection still listing its tools when it is disconnected, and keeps nothing it answers later", async () => {

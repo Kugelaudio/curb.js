@@ -195,6 +195,61 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
     });
     const plain = await buildVoiceStt({ descriptor: kugelaudio.stt(), env: { ...ALL_KEYS, KUGELAUDIO_API_BASE: undefined } });
     expect((plain as KugelSTT).config).toEqual({ apiBase: "https://api.kugelaudio.com", apiKey: "kugel-key" });
+    expect(plain.capabilities.manualFlush).toBeFalsy();
+  });
+
+  it('has Kugel Ear end no turn itself when the agent ends turns on the pause (endOfTurn "pause")', async () => {
+    const paused = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: "pause" });
+    expect((paused as KugelSTT).config.sessionEndsTurn).toBe(true);
+    // LiveKit sends the flush that ends the turn only to a speech-to-text that asks for it.
+    expect(paused.capabilities.manualFlush).toBe(true);
+    const auto = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: "auto" });
+    expect((auto as KugelSTT).config.sessionEndsTurn).toBeUndefined();
+    expect(auto.capabilities.manualFlush).toBeFalsy();
+    // The service's own turn options would do nothing: the call fails with the way out.
+    for (const options of [{ turnDetectionLevel: "responsive" }, { turnDetection: "kugelturn" }] as const) {
+      await expect(buildVoiceStt({ descriptor: kugelaudio.stt(options), env: ALL_KEYS, endOfTurn: "pause" })).rejects.toThrow(
+        /endOfTurn: "pause"/,
+      );
+    }
+  });
+
+  it("runs KugelTurn with the level the agent names (endOfTurn kugelaudio.turn())", async () => {
+    const named = await buildVoiceStt({ descriptor: kugelaudio.stt({ language: "de" }), env: ALL_KEYS, endOfTurn: kugelaudio.turn() });
+    expect((named as KugelSTT).config.turnDetection).toBe("kugelturn");
+    expect((named as KugelSTT).config.turnDetectionLevel).toBeUndefined();
+    expect((named as KugelSTT).config.sessionEndsTurn).toBeUndefined();
+    // KugelTurn ends the turn in the service: LiveKit sends no flush.
+    expect(named.capabilities.manualFlush).toBeFalsy();
+    const careful = await buildVoiceStt({
+      descriptor: kugelaudio.stt({ language: "de" }),
+      env: ALL_KEYS,
+      endOfTurn: kugelaudio.turn({ level: "conservative" }),
+    });
+    expect((careful as KugelSTT).config).toMatchObject({ turnDetection: "kugelturn", turnDetectionLevel: "conservative" });
+  });
+
+  it("refuses KugelTurn for a speech-to-text that has none, before it asks for a key", async () => {
+    for (const descriptor of [deepgram.stt(), azure.stt(), openai.stt(), elevenlabs.stt()]) {
+      const refused = buildVoiceStt({ descriptor, env: {}, endOfTurn: kugelaudio.turn() });
+      await expect(refused).rejects.toBeInstanceOf(VoiceProviderError);
+      await expect(refused).rejects.toThrow(`needs kugelaudio.stt(): KugelTurn runs inside Kugel's speech-to-text and cannot decide for ${descriptor.provider}.stt()`);
+    }
+    // Set on both the agent and the speech-to-text, it would be two settings for one thing.
+    await expect(
+      buildVoiceStt({ descriptor: kugelaudio.stt({ turnDetectionLevel: "responsive" }), env: ALL_KEYS, endOfTurn: kugelaudio.turn() }),
+    ).rejects.toThrow("drop it from kugelaudio.stt()");
+  });
+
+  it("passes the agent's endOfTurn to the speech-to-text it builds", async () => {
+    const { loadModule } = recordingPlugin();
+    const built = await buildVoiceProviders({
+      settings: { stt: kugelaudio.stt(), tts: kugelaudio.tts({ voice: 1 }) },
+      env: ALL_KEYS,
+      endOfTurn: "pause",
+      loadModule,
+    });
+    expect((built.stt as KugelSTT).config.sessionEndsTurn).toBe(true);
   });
 
   it("refuses a Kugel Ear language it does not transcribe, before any call", async () => {

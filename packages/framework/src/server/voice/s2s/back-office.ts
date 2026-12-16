@@ -16,25 +16,28 @@ import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { growsHeardLine } from "../../../heard-line.js";
 import { END_CALL_TOOL_NAME } from "../../../types.js";
 import { reportTurnEvent } from "../turn-report.js";
+import { asksForAnswer } from "./open-question.js";
 
 /** Curb's way into the model when it did not ask, which LiveKit's `GPTLiveSession` fits. */
 export type VoiceBackChannel = {
   appendCommentary(text: string, options: { delegationId: string | null; expectsReply?: boolean }): void;
+  /** Context the model keeps and does not say. Only OpenAI Live has it. */
+  appendThinking?(text: string, options: { delegationId: string | null }): void;
 };
 
 /** An append holds 500 tokens; this stays well under it. */
-const COMMENTARY_CHARS = 1400;
+const APPEND_CHARS = 1400;
 
 /** Every delegation gets an answer, even from an empty turn. */
 const NOTHING_TO_ADD = "Nothing to add. Carry on with the caller.";
 
 /** `text` in pieces that fit one append each, cut at sentence ends where it can. */
-export function commentaryPieces(text: string): string[] {
+export function appendPieces(text: string): string[] {
   const pieces: string[] = [];
   let rest = text.trim();
-  while (rest.length > COMMENTARY_CHARS) {
-    const end = rest.lastIndexOf(". ", COMMENTARY_CHARS);
-    const cut = end > 0 ? end + 1 : COMMENTARY_CHARS;
+  while (rest.length > APPEND_CHARS) {
+    const end = rest.lastIndexOf(". ", APPEND_CHARS);
+    const cut = end > 0 ? end + 1 : APPEND_CHARS;
     pieces.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
@@ -59,9 +62,6 @@ const HAND_BACK_WAIT_MS = 1500;
 
 /** A question this old is no longer what the caller answers. */
 const QUESTION_STALE_MS = 60_000;
-
-/** The reply ends on a question to the caller. */
-const asksCaller = (reply: string) => /\?[\s"'»«“”„)\]]*$/u.test(reply.trim());
 
 /** A transcript lags its speech by seconds, so a start this old belongs to no line still coming. */
 const SPEECH_START_STALE_MS = 30_000;
@@ -99,7 +99,12 @@ export function createBackOffice(options: {
   reporter?: CallReporter;
   /** The model says each reply as written (`openai.live({ verbatim: true })`). */
   verbatim?: boolean;
+  /** Override for `ANSWER_WINDOW_MS` (defaults to 4000 ms). */
+  answerWindowMs?: number;
+  /** A turn ended, and its reply has not gone to the model yet. */
+  turnEnded?: () => void;
 }) {
+  const answerWindowMs = options.answerWindowMs ?? ANSWER_WINDOW_MS;
   /** Turns running or done for words, so a delegation and a held answer share one. */
   const turns = new Map<string, Promise<string>>();
   /** Words a turn recorded itself, so the transcript does not take them twice. */
@@ -168,6 +173,7 @@ export function createBackOffice(options: {
         turns.delete(key);
         noteHeld();
         flush();
+        options.turnEnded?.();
       });
     turns.set(key, turn);
     return turn;
@@ -187,8 +193,8 @@ export function createBackOffice(options: {
     const verbatim = saysAsWritten(delegationId) && reply.trim() !== "";
     if (verbatim) unheardVerbatim.push(wordsOf(reply));
     // On `verbatim` the endpoint hands the answer back itself (`expects_reply`).
-    else if (delegationId !== null && !options.verbatim && asksCaller(reply)) question = { at: Date.now() };
-    for (const piece of commentaryPieces(reply || NOTHING_TO_ADD)) {
+    else if (delegationId !== null && !options.verbatim && asksForAnswer(reply)) question = { at: Date.now() };
+    for (const piece of appendPieces(reply || NOTHING_TO_ADD)) {
       options.voice()?.appendCommentary(piece, { delegationId, ...(verbatim ? { expectsReply: true } : {}) });
     }
   };
@@ -300,7 +306,7 @@ export function createBackOffice(options: {
 
   const answerSoon = () =>
     new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ANSWER_WINDOW_MS);
+      const timer = setTimeout(resolve, answerWindowMs);
       answerArrived = () => {
         clearTimeout(timer);
         answerArrived = null;
@@ -318,7 +324,7 @@ export function createBackOffice(options: {
     },
     /** The model called its tool: the same turn, with the outcome as the tool's result. */
     async asked(request: string): Promise<string> {
-      const recent = () => answer && (!answer.done || Date.now() - answer.at < ANSWER_WINDOW_MS);
+      const recent = () => answer && (!answer.done || Date.now() - answer.at < answerWindowMs);
       if (!recent() && !options.session().pendingConfirmation) return counted(turnFor(request, { request: true }).then((reply) => reply || NOTHING_TO_ADD));
       if (!recent()) await answerSoon();
       if (!recent()) return NO_ANSWER;

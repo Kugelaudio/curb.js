@@ -370,7 +370,7 @@ test("npm gets ten minutes per package to serve a publication, inside the job's 
 // rerun does not clear that. A publish before the tag once left a version on npm that no rerun could
 // finish, so the tag has to exist before npm can hear of the version.
 test("npm hears of a version only after its tag exists", () => {
-  assert.deepEqual(needs("tag"), ["plan", "verify"]);
+  assert.deepEqual(needs("tag"), ["plan", "verify", "linux", "macos"]);
   assert.ok(needs("publish").includes("tag"));
   assert.ok(needs("release").includes("publish"));
   assert.doesNotMatch(job("tag"), /npm publish/);
@@ -387,7 +387,7 @@ test("a dry run neither tags nor publishes", () => {
 });
 
 test("only tag and release can write to the repository, and neither can reach npm", () => {
-  const writers = ["plan", "verify", "tag", "publish", "installed", "release"].filter((name) =>
+  const writers = ["plan", "linux", "macos", "proofs", "verify", "tag", "publish", "installed", "release"].filter((name) =>
     /contents: write/.test(job(name)),
   );
   assert.deepEqual(writers, ["tag", "release"]);
@@ -478,4 +478,16 @@ test("no shipped framework file imports a test file or a test fixture, so skippi
     }
   }
   assert.deepEqual(offenders, []);
+});
+
+test("a release runs the nightly compatibility commands itself", () => {
+  const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8");
+  const runs = (text) => [...text.matchAll(/^ {6}- run: (.*)$/gm)].map((match) => match[1]);
+  assert.deepEqual([...runs(job("linux")), ...runs(job("macos"))], runs(nightly));
+});
+
+test("a release waits for the test run of its commit", () => {
+  assert.deepEqual(needs("verify"), ["plan", "proofs"]);
+  assert.doesNotMatch(job("proofs"), /^ *if:/m, "a skipped job would skip tag and publish");
+  assert.match(job("proofs"), /workflows\/test\.yml\/runs\?event=push&head_sha=\$GITHUB_SHA/);
 });

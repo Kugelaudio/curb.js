@@ -1,41 +1,139 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
 import { afterAll, describe, expect, it } from "vitest";
 import { formatAuthoringLocation } from "../authoring.js";
 import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
-import { typeCheckProject } from "./typecheck.js";
+import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typecheck.js";
 
 describe("typeCheckProject", () => {
+  const scenarioFile = (body: string) =>
+    `import { fake, scenario } from "curb/testing";\nimport * as Billing from "./skill.js";\nimport { findOrder, issueRefund } from "./tools.js";\n\n${body}`;
   const root = createTestProject({
     ...SEEDED_FAULT_FILES,
-    // Not loaded by the framework (AGENT_ORCHESTRATION_IGNORED), so not type-checked either.
+    // Legacy initialPath on defineAgent is ignored without reporting AGENT_TYPE_ERROR.
+    "src/agent/agent.tsx": SEEDED_FAULT_FILES["src/agent/agent.tsx"].replace(
+      "defineAgent({ app: App })",
+      'defineAgent({ app: App, initialPath: "/" })',
+    ),
+    // Legacy src/agent/skill.tsx and src/orchestration/ are ignored, so their type errors are not reported.
+    "src/agent/skill.tsx": [
+      'import { Instruction, type SkillMeta } from "curb";',
+      'export const ignored: number = "not-a-number";',
+      'export const meta: SkillMeta = { title: "Today", description: "Return to today." };',
+      "export default function Today() { return <Instruction>{`Plan the day.`}</Instruction>; }",
+      "",
+    ].join("\n"),
     "src/orchestration/session.ts": 'export const port: number = "4000";\n',
+    // A billing skill that declares the order it needs and exports its tools as values, valid scenarios,
+    // and four scenarios with one mistake each.
+    "src/agent/billing/tools.ts": `import { defineTool, z } from "curb";
+
+export const findOrder = defineTool({
+  name: "find_order",
+  description: "Look an order up.",
+  schema: z.object({ order: z.string() }),
+  onSubmit: async ({ order }) => ({ ok: true, data: { id: order, paid: 49 } }),
+});
+
+export const issueRefund = defineTool({
+  name: "issue_refund",
+  description: "Refund an order.",
+  schema: z.object({ order: z.string() }),
+  onSubmit: async () => ({ ok: true, data: { refunded: 49 } }),
+});
+`,
+    "src/agent/billing/skill.tsx": `import { Instruction, Tool, useAgentInfo, z, type SkillMeta } from "curb";
+import { findOrder, issueRefund } from "./tools.js";
+
+export const meta = {
+  title: "Billing",
+  description: "Use for questions about a bill.",
+  info: z.object({ "order.id": z.string(), "order.note": z.string().optional() }),
+} satisfies SkillMeta;
+
+export default function Billing() {
+  const info = useAgentInfo(meta);
+  const order: string | undefined = info["order.id"];
+  return (
+    <>
+      <Instruction>{\`Look order \${order ?? "unknown"} up with \${findOrder.name} first.\`}</Instruction>
+      <Tool {...findOrder} />
+      <Tool {...issueRefund} />
+    </>
+  );
+}
+`,
+    "src/agent/billing/refund.scenario.ts": scenarioFile(`export default scenario({
+  start: { skills: [Billing], info: { "order.id": "A-1042" } },
+  turns: ["Please refund order A-1042."],
+  fakes: [fake(findOrder, { ok: true, data: { id: "A-1042", paid: 49 } }), fake(issueRefund, { ok: true, data: { refunded: 49 } })],
+  expect: ({ called, notCalled, calledInOrder }) => [called(issueRefund, { order: "A-1042" }), notCalled("cancel_order"), calledInOrder(findOrder, issueRefund)],
+});
+`),
+    "src/agent/billing/misspelled-tool.scenario.ts": scenarioFile(`export default scenario({
+  turns: ["Please refund order A-1042."],
+  expect: ({ called }) => [called(issueRefnd)],
+});
+`),
+    "src/agent/billing/wrong-fake.scenario.ts": scenarioFile(`export default scenario({
+  turns: ["Please refund order A-1042."],
+  fakes: [fake(findOrder, { ok: true, data: { id: "A-1042", paid: "49" } })],
+});
+`),
+    "src/agent/billing/missing-info.scenario.ts": scenarioFile(`export default scenario({
+  start: { skills: [Billing], info: { "order.note": "late" } },
+  turns: ["Please refund order A-1042."],
+});
+`),
+    "src/agent/booking.scenario.ts": `import { scenario } from "curb/testing";
+
+export default scenario({
+  caller: { goal: "Book a follow-up call for next week", knows: "Name Max Mustermann", language: "de" },
+  maxTurns: 12,
+  expect: ({ called, transcript, check }) => [
+    called("book_meeting", { email: "max@example.com" }),
+    check("asks for the email", transcript.some((turn) => turn.reply.includes("E-Mail"))),
+  ],
+});
+`,
+    "src/agent/typo.scenario.ts": `import { scenario } from "curb/testing";
+
+export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_meeting")] });
+`,
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("reports the project's own type errors, including code a render never reaches", async () => {
+  it("reports own and scenario type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
     const result = await typeCheckProject(root, "agent");
 
-    expect(
-      result.diagnostics.map((diagnostic) => [
-        diagnostic.code,
-        diagnostic.severity,
-        diagnostic.message,
-        formatAuthoringLocation(diagnostic.location),
-      ]),
-    ).toEqual([
-      [
-        "AGENT_TYPE_ERROR",
-        "error",
-        "Cannot find name 'finsh'. Did you mean 'finish'? (TS2552)",
-        "src/agent/tasks/skill.tsx:13:9",
-      ],
-      ["AGENT_TYPE_ERROR", "error", "Cannot find name 'summary'. (TS2304)", "src/agent/tasks/skill.tsx:17:16"],
+    const found = result.diagnostics.map((diagnostic) => ({
+      at: formatAuthoringLocation(diagnostic.location),
+      code: diagnostic.code,
+      severity: diagnostic.severity,
+      message: diagnostic.message,
+      fix: diagnostic.fix,
+    }));
+    expect(found.map(({ at }) => at)).toEqual([
+      "src/agent/typo.scenario.ts:3:53",
+      "src/agent/billing/missing-info.scenario.ts:6:31",
+      "src/agent/billing/misspelled-tool.scenario.ts:7:35",
+      "src/agent/billing/wrong-fake.scenario.ts:7:27",
+      "src/agent/tasks/skill.tsx:13:9",
+      "src/agent/tasks/skill.tsx:17:16",
     ]);
-    expect(result.diagnostics[0].fix).toContain("Declare or import this name");
-    // agent.tsx and tasks/skill.tsx; the framework source it imports and src/orchestration/ are not counted.
-    expect(result.checkedFiles).toBe(2);
+    expect(found.every(({ code, severity }) => code === "AGENT_TYPE_ERROR" && severity === "error")).toBe(true);
+    expect(found[0].message).toContain("Property 'calld' does not exist");
+    expect(found[1].message).toContain(`Property '"order.id"' is missing`);
+    expect(found[2].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
+    expect(found[3].message).toContain("The types of 'data.paid' are incompatible");
+    expect(found[4].message).toBe("Cannot find name 'finsh'. Did you mean 'finish'? (TS2552)");
+    expect(found[4].fix).toContain("Declare or import this name");
+    expect(found[5].message).toBe("Cannot find name 'summary'. (TS2304)");
+    // 10 files under src/agent/ (framework source, src/agent/skill.tsx, and src/orchestration/ are not counted).
+    expect(result.checkedFiles).toBe(10);
     expect(result.unlisted).toBe(0);
   }, 120_000);
 
@@ -100,105 +198,32 @@ describe("Node's types in the type check", () => {
   });
 });
 
-describe("tools and info as values in the type check", () => {
-  // A billing skill that declares the order it needs and exports its tools as values, a scenario
-  // that uses them correctly, and three scenarios with one mistake each.
-  const scenarioFile = (body: string) =>
-    `import { fake, scenario } from "curb/testing";\nimport * as Billing from "./skill.js";\nimport { findOrder, issueRefund } from "./tools.js";\n\n${body}`;
-  const root = createTestProject({
-    "src/agent/agent.tsx": `import { Agent, Skill, Skills, SystemPrompt, defineAgent } from "curb";
 
-export function App() {
-  return (
-    <Agent>
-      <SystemPrompt>You help with bills.</SystemPrompt>
-      <Skills>
-        <Skill path="/billing" description="Use for questions about a bill.">Billing</Skill>
-      </Skills>
-    </Agent>
-  );
-}
-
-export const agent = defineAgent({ app: App });
-`,
-    "src/agent/billing/tools.ts": `import { defineTool, z } from "curb";
-
-export const findOrder = defineTool({
-  name: "find_order",
-  description: "Look an order up.",
-  schema: z.object({ order: z.string() }),
-  onSubmit: async ({ order }) => ({ ok: true, data: { id: order, paid: 49 } }),
-});
-
-export const issueRefund = defineTool({
-  name: "issue_refund",
-  description: "Refund an order.",
-  schema: z.object({ order: z.string() }),
-  onSubmit: async () => ({ ok: true, data: { refunded: 49 } }),
-});
-`,
-    "src/agent/billing/skill.tsx": `import { Instruction, Tool, useAgentInfo, z, type SkillMeta } from "curb";
-import { findOrder, issueRefund } from "./tools.js";
-
-export const meta = {
-  title: "Billing",
-  description: "Use for questions about a bill.",
-  info: z.object({ "order.id": z.string(), "order.note": z.string().optional() }),
-} satisfies SkillMeta;
-
-export default function Billing() {
-  const info = useAgentInfo(meta);
-  const order: string | undefined = info["order.id"];
-  return (
-    <>
-      <Instruction>{\`Look order \${order ?? "unknown"} up with \${findOrder.name} first.\`}</Instruction>
-      <Tool {...findOrder} />
-      <Tool {...issueRefund} />
-    </>
-  );
-}
-`,
-    "src/agent/billing/refund.scenario.ts": scenarioFile(`export default scenario({
-  start: { skills: [Billing], info: { "order.id": "A-1042" } },
-  turns: ["Please refund order A-1042."],
-  fakes: [fake(findOrder, { ok: true, data: { id: "A-1042", paid: 49 } }), fake(issueRefund, { ok: true, data: { refunded: 49 } })],
-  expect: ({ called, notCalled, calledInOrder }) => [called(issueRefund, { order: "A-1042" }), notCalled("cancel_order"), calledInOrder(findOrder, issueRefund)],
-});
-`),
-    "src/agent/billing/misspelled-tool.scenario.ts": scenarioFile(`export default scenario({
-  turns: ["Please refund order A-1042."],
-  expect: ({ called }) => [called(issueRefnd)],
-});
-`),
-    "src/agent/billing/wrong-fake.scenario.ts": scenarioFile(`export default scenario({
-  turns: ["Please refund order A-1042."],
-  fakes: [fake(findOrder, { ok: true, data: { id: "A-1042", paid: "49" } })],
-});
-`),
-    "src/agent/billing/missing-info.scenario.ts": scenarioFile(`export default scenario({
-  start: { skills: [Billing], info: { "order.note": "late" } },
-  turns: ["Please refund order A-1042."],
-});
-`),
-  });
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-  it("fails on a misspelled tool, a fake of the wrong shape and a missing info key, and on nothing else", async () => {
-    const result = await typeCheckProject(root, "agent");
-
-    const found = result.diagnostics.map((diagnostic) => ({
-      at: formatAuthoringLocation(diagnostic.location),
-      code: diagnostic.code,
-      message: diagnostic.message,
-    }));
-    expect(found.map(({ at }) => at)).toEqual([
-      "src/agent/billing/missing-info.scenario.ts:6:31",
-      "src/agent/billing/misspelled-tool.scenario.ts:7:35",
-      "src/agent/billing/wrong-fake.scenario.ts:7:27",
-    ]);
-    expect(found.every(({ code }) => code === "AGENT_TYPE_ERROR")).toBe(true);
-    expect(found[0].message).toContain(`Property '"order.id"' is missing`);
-    expect(found[1].message).toContain("Cannot find name 'issueRefnd'. Did you mean 'issueRefund'?");
-    expect(found[2].message).toContain("The types of 'data.paid' are incompatible");
+describe("Build your own tests doc examples in the type check", () => {
+  it("type-check against the public API, in a project of the default template", () => {
+    const page = fileURLToPath(new URL("../../docs/agent-guide/testing-foundation.md", import.meta.url));
+    const template = fileURLToPath(new URL("../../../create-curb.js/templates/default/", import.meta.url));
+    const blocks = [...readFileSync(page, "utf8").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
+    const files = Object.fromEntries(blocks.map(([, path, body]) => [path!, `// ${path}\n${body}`]));
+    const root = createTestProject(files);
+    try {
+      for (const sub of ["src", "context"]) cpSync(join(template, sub), join(root, sub), { recursive: true });
+      for (const [path, source] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), source);
+      }
+      const config = ts.parseJsonConfigFileContent(JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")), ts.sys, root);
+      const paths = Object.keys(files).map((path) => join(root, path));
+      const nodeTypes = resolveNodeTypes(ts, root, config.options);
+      const options = { ...config.options, skipLibCheck: true };
+      const host = cachedCompilerHost(ts, options, root.replaceAll("\\", "/"));
+      const program = ts.createProgram({ rootNames: [...paths, ...(nodeTypes ? [nodeTypes] : [])], options, host });
+      const problems = paths.flatMap((path) =>
+        ts.getPreEmitDiagnostics(program, program.getSourceFile(path)).map((diagnostic) => `${path.slice(root.length + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`),
+      );
+      expect(problems).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 120_000);
 });

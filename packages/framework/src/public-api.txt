@@ -29,6 +29,7 @@
 . AgentSiteRuntime
 . AgentToolCall
 . AgentToolGoal
+. AgentTurnTaking
 . AuthoringDiagnostic
 . AuthoringDiagnosticCode
 . AuthoringDiagnosticSeverity
@@ -123,6 +124,8 @@
 . TransferEndedDecision
 . TransferEndedOption
 . TransferOutcome
+. UiJson
+. UiView
 . UseAgentStore
 . UseMessageWithSchema
 . UseMessageWithoutSchema
@@ -163,7 +166,9 @@
 . useRouter
 . useSend
 . useSession
+. useShowUi
 . useTransferCall
+. useUiAction
 . useVariant
 . validateSchemaInput
 . z
@@ -172,17 +177,26 @@
 ./client AgentClient
 ./client AgentIssue
 ./client AgentRefusedError
+./client AgentUiClient
+./client AgentUiOptions
+./client AgentUiWidgetOptions
 ./client AgentUnavailableError
 ./client ConnectAgentOptions
 ./client DEFAULT_AGENT_TIMEOUT_MS
 ./client EffectiveSettings
 ./client MAX_CLIENT_MESSAGE_BYTES
 ./client SessionUpdate
+./client UiJson
+./client UiSnapshot
+./client UiView
 ./client connectAgent
+./client connectAgentUi
+./client mountAgentUi
 ./orchestration AgentFirstTurn
 ./orchestration AgentModelUsage
 ./orchestration AgentSessionBundle
 ./orchestration AgentTurnStreamEvent
+./orchestration AgentTurnTaking
 ./orchestration AudioFrame
 ./orchestration AutoSubscribe
 ./orchestration ClientBridgeTarget
@@ -207,6 +221,7 @@
 ./orchestration SwapAgentFactory
 ./orchestration SwapSession
 ./orchestration TtsProviderId
+./orchestration UiGrant
 ./orchestration VoiceAgentBundle
 ./orchestration VoiceOrchestrationModule
 ./orchestration VoicePipeline
@@ -235,6 +250,7 @@
 ./orchestration messagesFrame
 ./orchestration runAiSdkAgent
 ./orchestration serveCall
+./orchestration signUiToken
 ./orchestration silero
 ./orchestration voice
 ./providers AgentProviderProps
@@ -250,6 +266,7 @@
 ./providers KugelaudioLlmOptions
 ./providers KugelaudioSttOptions
 ./providers KugelaudioTtsOptions
+./providers KugelaudioTurnOptions
 ./providers LlmDescriptor
 ./providers LlmProviderId
 ./providers OpenaiCompatibleOptions
@@ -263,6 +280,7 @@
 ./providers SttProviderId
 ./providers TtsDescriptor
 ./providers TtsProviderId
+./providers TurnDescriptor
 ./providers WebSearchResult
 ./providers anthropic
 ./providers azure

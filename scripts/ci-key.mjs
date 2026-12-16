@@ -6,19 +6,21 @@
 // this script and affected.mjs themselves, the runner label, the Node version and the image of the
 // runner deciding.
 //
-// What a pull request asks for: the suites its changes can affect, except that a change inside the
-// framework (not its public surface) does not ask for the suites built on it (examples, compat, smoke,
-// browser, package), and macOS does not run. Main runs all of them, macOS included, and the release
-// runs every test again (publish.yml).
+// What a pull request asks for: the suites its changes can affect, except that a framework source
+// change never asks for the ones that build or pack whole projects (examples, compat, smoke,
+// package), and one inside the framework (not its public surface) does not ask for the browser build
+// either. Main runs all Linux suites on Node 22.12, and publish.yml's verify job needs a green result
+// for each of them before anything is tagged; Node 24 Linux and macOS run in
+// compat-nightly.yml on a nightly schedule and on workflow_dispatch.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
 // succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, and main reuses what the pull request proved for the same inputs. Anyone who can push a
-// branch here could write a proof by editing the workflow: the same trust as merging.
-//
-// publish.yml's verify job is not part of this: it runs every suite again before a release.
+// proved, main reuses what the pull request proved for the same inputs, and publish.yml's verify
+// job reuses the full-suite proofs from main before packing and dry-running the release tarballs.
+// Anyone who can push a branch here could write a proof by editing the workflow: the same trust as
+// merging.
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -42,16 +44,29 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
  * packages/, plus its own directories. A key with too many inputs only reruns; one with too few
  * skips wrongly. */
 const PACKAGES = /^packages\//;
+/** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
+ * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
+ * browser, or package suites (the `framework`, `types`, and `scripts` suites still hash
+ * all of packages/). create-curb's tests are not published either; only `scaffolders` runs them. */
+const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$|packages\/create-curb\.js\/test\/)packages\//;
 export const READS = {
   framework: [PACKAGES],
-  scaffolders: [PACKAGES],
+  scaffolders: [PACKAGES_RUNTIME, /^packages\/create-curb\.js\/test\//],
   scripts: [/./],
-  examples: [PACKAGES, /^examples\//, /^scripts\//],
-  compat: [PACKAGES, /^compat\//, /^scripts\//],
-  smoke: [PACKAGES, /^examples\//, /^scripts\//],
-  browser: [PACKAGES, /^scripts\//],
-  package: [PACKAGES, /^scripts\//],
-  website: [PACKAGES, /^website\//, /^[^/]+\.md$/],
+  examples: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
+  compat: [PACKAGES_RUNTIME, /^compat\//, /^scripts\//],
+  smoke: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
+  browser: [PACKAGES_RUNTIME, /^scripts\//],
+  package: [PACKAGES_RUNTIME, /^scripts\//],
+  // The site does not build on the framework: it reads these files, and no others.
+  website: [
+    /^website\//,
+    /^[^/]+\.md$/,
+    /^packages\/framework\/docs\/agent-guide\//,
+    /^packages\/(framework|create-curb\.js)\/(package\.json|README\.md)$/,
+    /^packages\/create-curb\.js\/templates\/default\/AGENTS\.md$/,
+    /^packages\/framework\/src\/cli\/main\.ts$/,
+  ],
 };
 
 /** The input entries of a suite, from `gitEntries`. */
@@ -93,7 +108,7 @@ export function gitEntries(cwd = process.cwd()) {
 
 /** The suites built on the framework, which a framework-internal change does not ask for on a pull
  * request. */
-export const DEPENDENTS = ["examples", "compat", "smoke", "browser", "package"];
+export const DEPENDENTS = ["scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"];
 
 /** What a project sees of the framework: its entry points and public API, its manifest and its CLI
  * shim. A change here asks for the suites built on it on a pull request too. */
@@ -107,24 +122,47 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/vite\//,
 ];
 
+/** The suites that build or pack whole projects, about 100 s together. A push to main does not run
+ * them, and a pull request does not ask for them because of framework source: publish.yml runs each of
+ * them on the commit it publishes, and a failure blocks the publish. */
+export const RELEASE_ONLY = ["examples", "compat", "smoke", "package"];
+
+/** The framework files whose changes wait for the release for those suites. What builds the tarball
+ * (scripts/, tsconfig, the manifest, licenses) still asks for them on the pull request. */
+const FRAMEWORK_SOURCE = /^packages\/framework\/(src|bin)\//;
+
 /** The suites affected.mjs gives any framework file with no rule of its own. */
 const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join(" ");
 
 /** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
- * framework rule covers and that is not its public surface asks only for the framework's own suites.
- * A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
+ * framework rule covers asks for no RELEASE_ONLY suite when it is source, and for the framework's own
+ * suites only when it is not public surface. A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
   for (const file of files) {
-    const internal =
-      file.startsWith("packages/framework/") &&
-      affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT &&
-      !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
+    const generic = file.startsWith("packages/framework/") && affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT;
+    const internal = generic && !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
+    const source = generic && FRAMEWORK_SOURCE.test(file);
     for (const suite of affectedSuites([file])) {
-      if (!(internal && DEPENDENTS.includes(suite))) suites.add(suite);
+      if (internal && DEPENDENTS.includes(suite)) continue;
+      if (source && RELEASE_ONLY.includes(suite)) continue;
+      suites.add(suite);
     }
   }
   return SUITES.filter((suite) => suites.has(suite));
+}
+
+/** All framework unit and integration test files, relative to the package, sorted. */
+export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoots() } = {}) {
+  const all = testFiles(tracked);
+  const unit = [];
+  const integration = [];
+  for (const test of all) {
+    const rel = test.slice(PACKAGE.length);
+    if (isIntegration(test, { tracked, roots })) integration.push(rel);
+    else unit.push(rel);
+  }
+  return { unit, integration };
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
@@ -135,6 +173,30 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
   const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+}
+
+/** test.yml's run of a push to main, which keeps to unit tests. publish.yml names its suites in
+ * CI_SUITES, so it still gets those; so does a dispatch of test.yml. */
+function mainPush({ event, changed, named }) {
+  return !changed && event === "push" && !named;
+}
+
+/** The suites a push to main also leaves to the release: they build whole projects (the static
+ * browser build, and the scaffolders suite, which builds every starter template). */
+const NOT_ON_MAIN = [...RELEASE_ONLY, "browser", "scaffolders"];
+
+/** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but
+ * NOT_ON_MAIN, which publish.yml runs. */
+export function runSuites({ event, changed, named }) {
+  if (changed) return pullRequestSuites(changed);
+  if (mainPush({ event, changed, named })) return SUITES.filter((suite) => !NOT_ON_MAIN.includes(suite));
+  return SUITES;
+}
+
+/** The framework test files a push to main runs: the unit tests, since the integration tests run in
+ * the release. null: this run is not a push to main. */
+export function pushedFrameworkFiles({ event, changed, named, unit }) {
+  return mainPush({ event, changed, named }) ? unit : null;
 }
 
 /** The files that may share one module cache per worker (vitest --no-isolate) and those that run
@@ -162,50 +224,89 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
   return { shared: files.filter((file) => !isolated.has(file)), isolated: files.filter((file) => isolated.has(file)) };
 }
 
-/** The checks one kind of run asks for. A Linux job runs one group of them on one Node version
- * (test.yml's matrix): a pull request runs the engines floor, main also 24. macOS runs on main only. */
+/** The checks one kind of run asks for. test.yml runs every Linux suite in one job on the engines
+ * floor (Node 22.12), with native Windows framework and scaffolder checks. Node 24 Linux and
+ * macOS run in compat-nightly.yml. */
 export function checksFor({ event }) {
-  const pullRequest = event === "pull_request";
-  const nodes = pullRequest ? ["22.12"] : ["22.12", "24"];
-  const linux = nodes.flatMap((node) =>
-    ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", ...(node === "22.12" ? ["browser", "package"] : [])].map(
-      (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node }),
-    ),
+  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"].map(
+    (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node: "22.12" }),
   );
-  const macos = pullRequest
-    ? []
-    : ["framework", "scaffolders"].map((suite) => ({ suite, job: "macos", runsOn: "macos-latest", node: "22.12" }));
   const website = [{ suite: "website", job: "website", runsOn: "ubuntu-24.04", node: "24" }];
-  return [...linux, ...macos, ...website];
+  const windows = ["framework", "scaffolders"].map(
+    (suite) => ({ suite, job: "windows", runsOn: "windows-latest", node: "22.12" }),
+  );
+  return [...linux, ...website, ...windows];
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
-export async function decide({ checks, affected, entries, env, proven, frameworkFiles = null, frameworkSplit = null }) {
-  const decided = [];
-  for (const original of checks) {
-    // On a pull request the framework check runs the test files the change reaches (null: all),
-    // those that change no shared state sharing modules (frameworkSplit).
-    const check =
-      original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
-    if (check.files && !check.files.length) {
-      decided.push({ ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run on main" });
-      continue;
-    }
-    const key = checkKey(check, entries, env);
-    if (!affected.includes(inputSuite(check.suite))) {
-      decided.push({ ...check, key, run: false, why: "not affected" });
-      continue;
-    }
-    if (check.runsOn.startsWith("macos")) {
-      decided.push({ ...check, key, run: true, why: "macOS runs on every push to main" });
-      continue;
-    }
-    const url = await proven(key);
-    decided.push({ ...check, key, run: !url, why: url ? `reused ${url}` : "no green result for these inputs" });
-  }
-  return decided;
+export async function decide({
+  checks,
+  affected,
+  entries,
+  env,
+  proven,
+  frameworkFiles = null,
+  frameworkSplit = null,
+  frameworkUnitFiles = null,
+  frameworkIntegrationFiles = null,
+}) {
+  return Promise.all(
+    checks.map(async (original) => {
+      // On a pull request the framework check runs the test files the change reaches (null: all),
+      // those that change no shared state sharing modules (frameworkSplit).
+      const check =
+        original.suite === "framework" && frameworkFiles ? { ...original, files: frameworkFiles, ...(frameworkSplit ?? {}) } : original;
+      if (check.files && !check.files.length) {
+        return { ...check, key: checkKey(check, entries, env), run: false, why: "no unit test reaches the change; the integration tests run in the release" };
+      }
+      const key = checkKey(check, entries, env);
+      if (!affected.includes(inputSuite(check.suite))) {
+        return { ...check, key, run: false, why: "not affected" };
+      }
+      if (check.runsOn.startsWith("macos")) {
+        return { ...check, key, run: true, why: "macOS runs on every push to main" };
+      }
+      // When a pull request runs every non-integration unit test, also record the unit-set proof
+      // key so main can reuse it and run only the remaining integration tests for the same tree.
+      const coversAllUnit =
+        original.suite === "framework" &&
+        frameworkFiles &&
+        frameworkUnitFiles &&
+        frameworkUnitFiles.length > 0 &&
+        frameworkUnitFiles.every((file) => frameworkFiles.includes(file));
+      const unitKey = coversAllUnit ? checkKey({ ...original, files: frameworkUnitFiles }, entries, env) : undefined;
+      const url = await proven(key);
+      if (url) {
+        return { ...check, key, ...(unitKey ? { unitKey } : {}), run: false, why: `reused ${url}` };
+      }
+      // On main (full framework suite), if a trusted run already proved every non-integration unit
+      // test for this exact tree, run only the remaining integration files and still upload `key`
+      // (proving the complete suite once integration passes).
+      if (
+        original.suite === "framework" &&
+        !frameworkFiles &&
+        frameworkUnitFiles &&
+        frameworkUnitFiles.length > 0 &&
+        frameworkIntegrationFiles &&
+        frameworkIntegrationFiles.length > 0
+      ) {
+        const pushUnitKey = checkKey({ ...original, files: frameworkUnitFiles }, entries, env);
+        const unitUrl = await proven(pushUnitKey);
+        if (unitUrl) {
+          return {
+            ...check,
+            files: frameworkIntegrationFiles,
+            key,
+            run: true,
+            why: `reused unit proof ${unitUrl}; running ${frameworkIntegrationFiles.length} integration files`,
+          };
+        }
+      }
+      return { ...check, key, ...(unitKey ? { unitKey } : {}), run: true, why: "no green result for these inputs" };
+    }),
+  );
 }
 
 /** A proof lookup against GitHub's artifacts API that trusts only runs of this repository. */
@@ -248,12 +349,13 @@ export function legOutputs(decided, job, node) {
  * run, naming its checks (" a b ", padded so `contains` matches whole names) and each one's key. */
 export function matrices(decided) {
   const out = {};
-  for (const job of ["linux", "macos", "website"]) {
+  for (const job of ["linux", "macos", "website", "windows"]) {
     const groups = new Map();
     for (const check of decided.filter((c) => c.job === job && c.run)) {
       const entry = groups.get(check.node) ?? { node: check.node, checks: " " };
       entry.checks += `${check.suite} `;
       entry[`key_${check.suite}`] = check.key;
+      if (check.unitKey) entry[`key_${check.suite}_unit`] = check.unitKey;
       if (check.files) entry[`files_${check.suite}`] = check.files.join(" ");
       if (check.shared) entry[`shared_${check.suite}`] = check.shared.join(" ");
       if (check.isolated) entry[`isolated_${check.suite}`] = check.isolated.join(" ");
@@ -273,25 +375,49 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     event === "pull_request"
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
-  const affected = changed ? pullRequestSuites(changed) : SUITES;
-  // A job decides only its own group of Linux suites (test.yml).
+  // publish.yml and the website job name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
-  const checks = checksFor({ event }).filter((check) => check.job !== "linux" || !suites || suites.includes(check.suite));
+  const windows = process.env.CI_JOB === "windows";
+  // Windows runs the two suites at the merge gate, including integration cases reached
+  // by the diff because the release's integration tests run on Linux.
+  const affected = windows ? (changed ? affectedSuites(changed) : SUITES) : runSuites({ event, changed, named: suites });
+  const checks = checksFor({ event }).filter((check) =>
+    windows ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !suites || suites.includes(check.suite)),
+  );
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
-  // The integration tests (processes, builds, what the graph cannot judge) run on main and in the
-  // release, which run every test file.
+  // A push to main runs every unit test file. The integration tests (processes, builds) run in the
+  // release and on a dispatch, which run every test file.
   let frameworkFiles = null;
   let frameworkSplit = null;
+  let frameworkUnitFiles = null;
+  let frameworkIntegrationFiles = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
-  if (changed && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
-    const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
-    frameworkFiles = files;
-    frameworkSplit = { shared, isolated };
-    console.log(
-      `framework: ${picked} of ${total} test files reach the change; ` +
-        `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests on main`,
-    );
+  if (windows && changed && affected.includes("framework")) {
+    const tracked = trackedFiles();
+    const total = testFiles(tracked).length;
+    const files = reached(changed, { tracked }).sort().map((path) => path.slice(PACKAGE.length));
+    if (files.length !== total) frameworkFiles = files;
+    console.log(`Windows framework: ${files.length} of ${total} test files reach the change`);
+  } else if (!windows && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
+    const groups = frameworkFileGroups();
+    frameworkUnitFiles = groups.unit;
+    frameworkIntegrationFiles = groups.integration;
+    if (changed) {
+      const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
+      frameworkFiles = files;
+      frameworkSplit = { shared, isolated };
+      console.log(
+        `framework: ${picked} of ${total} test files reach the change; ` +
+          `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests in the release`,
+      );
+    }
+    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: groups.unit });
+    if (pushed) {
+      frameworkFiles = pushed;
+      frameworkSplit = splitByIsolation(pushed);
+      console.log(`framework: ${pushed.length} unit test files run here, ${groups.integration.length} integration files in the release`);
+    }
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
   const proven = trusted
@@ -309,6 +435,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     proven,
     frameworkFiles,
     frameworkSplit,
+    frameworkUnitFiles,
+    frameworkIntegrationFiles,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

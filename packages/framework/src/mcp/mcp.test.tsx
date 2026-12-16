@@ -255,14 +255,8 @@ describe("mcp tools in the runtime", () => {
 
 describe("implicit MCP credentials", () => {
   const KEY = mcpTokenEnvVar("linear");
-  let saved: string | undefined;
   beforeEach(() => {
-    saved = process.env[KEY];
-    delete process.env[KEY];
-  });
-  afterEach(() => {
-    if (saved === undefined) delete process.env[KEY];
-    else process.env[KEY] = saved;
+    vi.stubEnv(KEY, undefined);
   });
 
   it("derives the token env var from the id by convention", () => {
@@ -271,12 +265,12 @@ describe("implicit MCP credentials", () => {
   });
 
   it("an explicit auth prop always wins", () => {
-    process.env[KEY] = "should-be-ignored";
+    vi.stubEnv(KEY, "should-be-ignored");
     expect(resolveImplicitAuth("linear", { kind: "none" })).toEqual({ kind: "none" });
   });
 
   it("uses MCP_<ID>_TOKEN as a bearer token when set", () => {
-    process.env[KEY] = "  lin_abc123  ";
+    vi.stubEnv(KEY, "  lin_abc123  ");
     expect(resolveImplicitAuth("linear")).toEqual({ kind: "bearer", token: "lin_abc123" });
   });
 

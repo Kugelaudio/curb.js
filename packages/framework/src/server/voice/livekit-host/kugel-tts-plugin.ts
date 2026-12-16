@@ -17,6 +17,7 @@ import {
   tts,
 } from "@livekit/agents";
 import { createTimedString, type TimedString } from "@livekit/agents";
+import type { AudioFrame } from "@livekit/rtc-node";
 import { logError, logInfo } from "../../log.js";
 import {
   KugelTtsSession,
@@ -117,7 +118,11 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream {
   private firstAudioAt: number | null = null;
   private inputDoneAt: number | null = null;
   private chunksIn = 0;
-  private lastFrameB64: string | null = null;
+  /** The newest decoded frame, held until the next one shows it is not the reply's last:
+   * the last frame is flagged `final` in handleDone (cartesia's lastFrame pattern). Held per
+   * frame, not per Kugel audio chunk: holding the whole chunk delayed the reply's first audio
+   * by one chunk interval (~100 ms measured), since chunk 1 waited for chunk 2 to arrive. */
+  private lastFrame: AudioFrame | null = null;
   private done = false;
   private failure?: APIError;
   private resolveDone!: () => void;
@@ -134,17 +139,20 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream {
     super(kugel, connOptions);
     this.kugel = kugel;
     this.turnId = turnId;
-    this.bstream = new AudioByteStream(kugel.sampleRate, kugel.numChannels);
+    // 20 ms frames, not AudioByteStream's 100 ms default: Kugel sends ~70 ms audio chunks, so
+    // with 100 ms frames the reply's first frame could only form once the second chunk arrived.
+    this.bstream = new AudioByteStream(kugel.sampleRate, kugel.numChannels, kugel.sampleRate / 50);
     this.abortSignal.addEventListener("abort", () => this.resolveDone(), { once: true });
   }
 
   handleAudio(b64: string): void {
     if (this.closed) return;
     this.firstAudioAt ??= performance.now();
-    // Emit the PREVIOUS chunk now that we know it isn't the last — the last
-    // one is flagged `final` in handleDone (cartesia's lastFrame pattern).
-    this.emitBuffered(false);
-    this.lastFrameB64 = b64;
+    const bytes = Buffer.from(b64, "base64");
+    const frames = this.bstream.write(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    );
+    for (const frame of frames) this.hold(frame);
   }
 
   handleWords(words: TtsWordTimestamp[]): void {
@@ -175,7 +183,9 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream {
         ? `tts alignment: ${this.wordsSeen} word timestamp(s) for reply ${this.turnId}`
         : `tts alignment: NONE for reply ${this.turnId} — the ingress returned no word_timestamps, so an interrupted reply cannot be cut at the word the caller heard`,
     );
-    this.emitBuffered(true);
+    for (const frame of this.bstream.flush()) this.hold(frame);
+    if (this.lastFrame !== null) this.put(this.lastFrame, true);
+    this.lastFrame = null;
     if (!this.queue.closed) this.queue.put(tts.SynthesizeStream.END_OF_STREAM);
     this.resolveDone();
   }
@@ -194,26 +204,13 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream {
     logError("voice", `Kugel TTS stream error: ${message}`);
   }
 
-  private emitBuffered(final: boolean): void {
-    if (this.lastFrameB64 === null) {
-      if (!final) return;
-      // Final with nothing buffered: still flush the byte stream remainder.
-      for (const frame of this.bstream.flush()) this.put(frame, true);
-      return;
-    }
-    const bytes = Buffer.from(this.lastFrameB64, "base64");
-    this.lastFrameB64 = null;
-    const frames = this.bstream.write(
-      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-    );
-    const tail = final ? this.bstream.flush() : [];
-    const all = [...frames, ...tail];
-    for (let i = 0; i < all.length; i += 1) {
-      this.put(all[i]!, final && i === all.length - 1);
-    }
+  /** Emit the held frame, now known not to be the last, and hold `frame`. */
+  private hold(frame: AudioFrame): void {
+    if (this.lastFrame !== null) this.put(this.lastFrame, false);
+    this.lastFrame = frame;
   }
 
-  private put(frame: import("@livekit/rtc-node").AudioFrame, final: boolean): void {
+  private put(frame: AudioFrame, final: boolean): void {
     if (this.queue.closed) return;
     this.queue.put({
       requestId: this.requestId,

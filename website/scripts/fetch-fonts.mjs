@@ -28,12 +28,23 @@ const required = process.argv.includes('--required')
 const directory = new URL('../public/fonts/', import.meta.url)
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
+/** Three tries: one dropped connection to Fontshare should not fail a build. */
+async function download(file, url, attempt = 1) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+    if (!response.ok) throw new Error(`${file}: Fontshare answered ${response.status}`)
+    return Buffer.from(await response.arrayBuffer())
+  } catch (error) {
+    if (attempt === 3) throw new Error(`${file}: ${error.message.replace(`${file}: `, '')}`)
+    await new Promise((resolve) => setTimeout(resolve, attempt * 1000))
+    return download(file, url, attempt + 1)
+  }
+}
+
 async function fetchFont({ file, url, sha256: expected }) {
   const target = new URL(file, directory)
   if (existsSync(target) && sha256(readFileSync(target)) === expected) return
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-  if (!response.ok) throw new Error(`${file}: Fontshare answered ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
+  const bytes = await download(file, url)
   const actual = sha256(bytes)
   if (actual !== expected) throw new Error(`${file}: SHA-256 is ${actual}, expected ${expected}. Check the new file, then update the pin in scripts/fetch-fonts.mjs`)
   writeFileSync(target, bytes)

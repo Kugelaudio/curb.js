@@ -6,8 +6,8 @@
  * One socket per stream, kept open across the caller's turns. The base class resamples room
  * audio to 16 kHz; it goes out as base64 PCM16 `audio_chunk` frames of 50 ms. The server
  * ends each turn itself (KugelTurn by default) and sends the turn's fast final, then a
- * revision (`alternatives` with `revises_final`): the whole turn decoded again, usually within
- * a second. The REVISION is the turn's text, because the fast final can miss the start
+ * revision (any frame with `revises_final`, `alternatives` today): the whole turn decoded
+ * again, usually within a second. The REVISION is the turn's text, because the fast final can miss the start
  * of a turn (in testing it held only the second of two German sentences). The
  * fast final stands in when no revision arrives within {@link REVISION_WAIT_MS}. Either way
  * the turn becomes one FINAL_TRANSCRIPT plus END_OF_SPEECH, the events the Azure plugin
@@ -17,6 +17,18 @@
  * Without speech the server closes an empty turn about once a second, and the revision of an
  * empty turn invents words ("Okay.", "Yeah."), so a turn whose fast final is empty is dropped
  * together with its revision.
+ *
+ * With `sessionEndsTurn` (the agent's `turnTaking: { endOfTurn: "pause" }`) the session's own
+ * voice detector ends the turn instead. The
+ * plugin declares LiveKit's `manualFlush` capability, LiveKit flushes the stream when its
+ * detector hears the caller stop, and the plugin answers that flush with `end_of_speech`. The
+ * service then sends the turn's final and revision and closes the socket: `end_of_speech` is
+ * the protocol's only way to end a turn from the client, and it ends the stream with it. So
+ * the next audio goes to a new socket, opened at once while the old one delivers its turn,
+ * and audio that arrives while it opens waits in the stream's input. The service runs in its
+ * `vad` mode there: it drops the stretches without speech (the agent's replies) instead of
+ * decoding them with the next turn, and still ends a turn after a second of pause should the
+ * session never flush.
  *
  * Failures go through LiveKit's own retry (`stt.SpeechStream.mainTask`): a server-side error
  * frame (code 429 or 5xx, which ingress sends before it closes 1011 or 1013), a server
@@ -41,7 +53,7 @@ import {
 } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { logError, logInfo } from "../../log.js";
-import type { CallReporter } from "../../../hosted/call-reporter.js";
+import { finalBoundaryMs } from "./turn-boundary.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
 export const KUGEL_STT_MODEL = "kugel-ear-1";
@@ -66,6 +78,7 @@ const DRAIN_TIMEOUT_MS = 5000;
 export const REVISION_WAIT_MS = 2000;
 /** Liveness: a ping this often, and a socket that has not answered the previous one is dead. */
 export const PING_INTERVAL_MS = 10_000;
+const SERVICE_TURN_DETECTION = new Set(["kugelturn", "vad"]);
 const TURN_END_REASONS = new Set([
   "client_end_of_speech",
   "model_end_of_turn",
@@ -79,15 +92,18 @@ export type KugelSttPluginConfig = {
   apiKey: string;
   /** Language code(s); several detect among them, expecting the first. Unset: German or English. */
   language?: string[];
+  /** How the service ends a caller's turn: its KugelTurn model (default), or after a second
+   * of pause ("vad"). */
   turnDetection?: "kugelturn" | "vad";
   turnDetectionLevel?: "responsive" | "conservative";
+  /** The session's own voice detector ends the turn, not the service (see the header): the
+   * agent's `turnTaking: { endOfTurn: "pause" }`. Excludes `turnDetection` and its level. */
+  sessionEndsTurn?: boolean;
   boostedPhrases?: string[];
   dictionaryIds?: number[];
   projectId?: number;
   /** HTTP CONNECT proxy supplied by the hosted runner's egress policy. */
   proxyUrl?: string;
-  /** THIS CALL'S reporter (a runner may serve several calls at once). */
-  reporter?: CallReporter;
   /** How long a fast final waits for its revision. Default {@link REVISION_WAIT_MS}. */
   revisionWaitMs?: number;
   /** Liveness ping interval. Default {@link PING_INTERVAL_MS}. */
@@ -104,7 +120,20 @@ export function kugelSttUrl(apiBase: string): string {
 
 /** The `config` frame: only what is set, so the service keeps its defaults for the rest. */
 export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string, unknown> {
-  if (config.turnDetectionLevel !== undefined && config.turnDetection === "vad") {
+  const turnDetection = config.turnDetection;
+  if (turnDetection !== undefined && !SERVICE_TURN_DETECTION.has(turnDetection)) {
+    throw new KugelSttError(
+      `kugelaudio.stt({ turnDetection }) is "kugelturn" or "vad"; got ${JSON.stringify(turnDetection)}.`,
+    );
+  }
+  if (config.sessionEndsTurn && (turnDetection !== undefined || config.turnDetectionLevel !== undefined)) {
+    const option = turnDetection !== undefined ? "turnDetection" : "turnDetectionLevel";
+    throw new KugelSttError(
+      `defineAgent({ turnTaking: { endOfTurn: "pause" } }) ends the caller's turn in Curb, so kugelaudio.stt({ ${option} }) ` +
+        'would do nothing; drop it, or use endOfTurn "auto" to let the service decide.',
+    );
+  }
+  if (config.turnDetectionLevel !== undefined && turnDetection !== undefined && turnDetection !== "kugelturn") {
     throw new KugelSttError(
       'kugelaudio.stt({ turnDetectionLevel }) only works with turnDetection "kugelturn"; drop one of them.',
     );
@@ -119,9 +148,15 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
     type: "config",
     sample_rate: KUGEL_STT_SAMPLE_RATE,
     model: KUGEL_STT_MODEL,
+    // A turn waits for its revision's text and never reads its alternative spellings: without
+    // them the revision is sent as soon as the text is ready (~100 ms sooner per turn). A
+    // service that predates the field ignores it.
+    word_alternatives: false,
   };
   if (config.language?.length) frame.language = config.language.length === 1 ? config.language[0] : config.language;
-  if (config.turnDetection !== undefined) frame.turn_detection = config.turnDetection;
+  // With sessionEndsTurn the service runs in its "vad" mode (see the header).
+  if (config.sessionEndsTurn) frame.turn_detection = "vad";
+  else if (turnDetection !== undefined) frame.turn_detection = turnDetection;
   if (config.turnDetectionLevel !== undefined) frame.turn_detection_level = config.turnDetectionLevel;
   if (config.boostedPhrases?.length) frame.boosted_phrases = config.boostedPhrases;
   if (config.dictionaryIds !== undefined) frame.dictionary_ids = config.dictionaryIds;
@@ -134,7 +169,9 @@ export class KugelSTT extends stt.STT {
   readonly config: KugelSttPluginConfig;
 
   constructor(config: KugelSttPluginConfig) {
-    super({ streaming: true, interimResults: true });
+    // manualFlush: LiveKit flushes the stream when its voice detector hears the caller stop,
+    // and waits for the final that flush produces before it ends the turn.
+    super({ streaming: true, interimResults: true, manualFlush: config.sessionEndsTurn === true });
     // Fail at construction, not on the first spoken turn of a live call.
     kugelSttConfigFrame(config);
     this.config = config;
@@ -156,28 +193,47 @@ type ServerFrame = {
   is_final?: boolean;
   revises_final?: boolean;
   turn_end_reason?: string;
+  decision_to_final_ms?: number;
   language?: string;
   error?: string;
   error_code?: string;
   code?: number;
 };
 
+
+/** One socket and the turn state that belongs to it. With `sessionEndsTurn` each turn
+ * has its own, and the one before stays open until the service has sent its turn. */
+type Link = {
+  ws: WebSocket;
+  /** START_OF_SPEECH was sent for the current turn (by a partial or by its final). */
+  speechStarted: boolean;
+  /** The fast final waiting for its revision. */
+  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number } | null;
+  /** When the last non-empty fast final arrived, to time a revision that comes after its wait. */
+  lastFinalAt: number | null;
+  /** An audio_chunk went out on this socket; without one there is no turn to end. */
+  audioSent: boolean;
+  /** end_of_speech went out: the service sends the open turn, then closes this socket. */
+  ending: boolean;
+  heartbeat: NodeJS.Timeout | null;
+  /** Ends a socket the service does not close after end_of_speech. */
+  endTimer: NodeJS.Timeout | null;
+  /** Resolves when the socket has closed. */
+  closed: Promise<void>;
+  resolveClosed: () => void;
+};
+
 export class KugelSpeechStream extends stt.SpeechStream {
   label = "kugelaudio.SpeechStream";
   private readonly config: KugelSttPluginConfig;
-  private ws: WebSocket | null = null;
+  /** The socket the audio goes to. */
+  private link: Link | null = null;
+  /** Every open socket of this attempt: `link`, and those still delivering an ended turn. */
+  private readonly links = new Set<Link>();
   /** Why this attempt has to end; the audio loop throws it at its next frame. */
   private failure: Error | null = null;
-  /** START_OF_SPEECH was sent for the current turn (by a partial or by its final). */
-  private speechStarted = false;
-  /** The fast final waiting for its revision. */
-  private pendingFinal: { text: string; timer: NodeJS.Timeout; at: number } | null = null;
-  /** When the last non-empty fast final arrived, to time a revision that comes after its wait. */
-  private lastFinalAt: number | null = null;
-  private resolveDrained: (() => void) | null = null;
-  /** An audio_chunk went out on this attempt's socket; without one there is no turn to end. */
-  private audioSent = false;
-  private heartbeat: NodeJS.Timeout | null = null;
+  /** The call is over: sockets close without that being a failure. */
+  private draining = false;
   /** The connect timeout of LiveKit's options: a handshake that takes longer is a failed attempt. */
   private readonly connectTimeoutMs: number;
 
@@ -193,7 +249,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     this.failure = error;
   }
 
-  private emit(type: stt.SpeechEventType, text?: string): void {
+  private emit(type: stt.SpeechEventType, text?: string, boundary?: number): void {
     if (this.queue.closed) return;
     const event: stt.SpeechEvent = { type };
     if (text !== undefined) {
@@ -207,10 +263,11 @@ export class KugelSpeechStream extends stt.SpeechStream {
         },
       ];
     }
+    if (boundary !== undefined) finalBoundaryMs.set(event, boundary);
     this.queue.put(event);
   }
 
-  private handleFrame(raw: WebSocket.RawData): void {
+  private handleFrame(link: Link, raw: WebSocket.RawData): void {
     let frame: ServerFrame;
     try {
       frame = JSON.parse(raw.toString()) as ServerFrame;
@@ -227,15 +284,17 @@ export class KugelSpeechStream extends stt.SpeechStream {
       return;
     }
     const text = frame.partial_text?.trim() ?? "";
-    if (frame.type === "alternatives" && frame.revises_final) {
-      if (this.pendingFinal) {
-        logInfo("voice", `stt revision after ${Math.round(performance.now() - this.pendingFinal.at)} ms`);
-        this.lastFinalAt = null;
-        this.settle(text);
+    // Known by `revises_final` alone, whatever its type: a revision sent without word alternatives
+    // must still end the wait, or every turn would wait out `revisionWaitMs` on its fast final.
+    if (frame.revises_final === true) {
+      if (link.pendingFinal) {
+        logInfo("voice", `stt revision after ${Math.round(performance.now() - link.pendingFinal.at)} ms`);
+        link.lastFinalAt = null;
+        this.settle(link, text);
       } else {
         // Its fast final was empty (the revision then invents words) or already stood in.
-        const late = this.lastFinalAt === null ? "" : ` ${Math.round(performance.now() - this.lastFinalAt)} ms after its final`;
-        this.lastFinalAt = null;
+        const late = link.lastFinalAt === null ? "" : ` ${Math.round(performance.now() - link.lastFinalAt)} ms after its final`;
+        link.lastFinalAt = null;
         logInfo("voice", `stt revision without a waiting final${late}, dropped: ${JSON.stringify(text)}`);
       }
       return;
@@ -247,27 +306,32 @@ export class KugelSpeechStream extends stt.SpeechStream {
         return;
       }
       // A new final with one still waiting: the earlier turn's revision is not coming.
-      if (this.pendingFinal) this.settle(this.pendingFinal.text);
+      if (link.pendingFinal) this.settle(link, link.pendingFinal.text);
       if (!text) {
-        this.lastFinalAt = null;
-        this.speechStarted = false; // no speech in this turn; its revision is dropped above
+        link.lastFinalAt = null;
+        link.speechStarted = false; // no speech in this turn; its revision is dropped above
         return;
       }
       logInfo("voice", `stt final (${reason}), waiting for its revision: ${JSON.stringify(text)}`);
       const waitMs = this.config.revisionWaitMs ?? REVISION_WAIT_MS;
       const timer = setTimeout(() => {
-        if (!this.pendingFinal) return;
+        if (!link.pendingFinal) return;
         logInfo("voice", `stt: no revision within ${waitMs} ms; the fast final stands`);
-        this.settle(this.pendingFinal.text);
+        this.settle(link, link.pendingFinal.text);
       }, waitMs);
-      this.lastFinalAt = performance.now();
-      this.pendingFinal = { text, timer, at: this.lastFinalAt };
+      link.lastFinalAt = performance.now();
+      // This is the first final. By the time its revision arrives the caller may
+      // already be saying something else. Subtract just the reported server
+      // processing time. Network delay is unknown. Ignore implausible offsets.
+      const cost = frame.decision_to_final_ms;
+      const elapsed = typeof cost === "number" && cost >= 0 && cost <= REVISION_WAIT_MS ? cost : 0;
+      link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed };
       return;
     }
     if (frame.type === "partial") {
       if (!text) return;
-      if (!this.speechStarted) {
-        this.speechStarted = true;
+      if (!link.speechStarted) {
+        link.speechStarted = true;
         this.emit(stt.SpeechEventType.START_OF_SPEECH);
       }
       this.emit(stt.SpeechEventType.INTERIM_TRANSCRIPT, text);
@@ -276,24 +340,24 @@ export class KugelSpeechStream extends stt.SpeechStream {
   }
 
   /** The turn's text is decided: hand it to LiveKit as the final transcript. */
-  private settle(text: string): void {
-    if (this.pendingFinal) clearTimeout(this.pendingFinal.timer);
-    this.pendingFinal = null;
+  private settle(link: Link, text: string): void {
+    const boundary = link.pendingFinal?.boundary;
+    if (link.pendingFinal) clearTimeout(link.pendingFinal.timer);
+    link.pendingFinal = null;
     if (!text) {
       logInfo("voice", "stt turn dropped: its revision is empty");
-      this.speechStarted = false;
+      link.speechStarted = false;
       return;
     }
     logInfo("voice", `stt turn: ${JSON.stringify(text)}`);
-    this.config.reporter?.turn({ speaker: "caller", text, final: true });
-    if (!this.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
-    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text);
+    if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
+    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);
-    this.speechStarted = false;
+    link.speechStarted = false;
   }
 
-  /** Opens the socket and sends the config frame; rejects with the refusal's HTTP status. */
-  private connect(): Promise<WebSocket> {
+  /** Opens a socket and sends the config frame; rejects with the refusal's HTTP status. */
+  private connect(): Promise<Link> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(kugelSttUrl(this.config.apiBase), {
         headers: { Authorization: `Bearer ${this.config.apiKey}` },
@@ -322,49 +386,67 @@ export class KugelSpeechStream extends stt.SpeechStream {
       );
       ws.once("open", () => {
         ws.removeAllListeners("error");
+        let resolveClosed = (): void => {};
+        const closed = new Promise<void>((done) => (resolveClosed = done));
+        const link: Link = {
+          ws,
+          speechStarted: false,
+          pendingFinal: null,
+          lastFinalAt: null,
+          audioSent: false,
+          ending: false,
+          heartbeat: null,
+          endTimer: null,
+          closed,
+          resolveClosed,
+        };
+        this.links.add(link);
         ws.on("error", (error) =>
           this.fail(new APIConnectionError({ message: `Kugel STT socket error: ${error.message}` })),
         );
-        ws.on("message", (raw) => this.handleFrame(raw));
-        ws.on("close", (code, reason) => this.handleClose(ws, code, reason.toString()));
-        this.startHeartbeat(ws);
+        ws.on("message", (raw) => this.handleFrame(link, raw));
+        ws.on("close", (code, reason) => this.handleClose(link, code, reason.toString()));
+        this.startHeartbeat(link);
         ws.send(JSON.stringify(kugelSttConfigFrame(this.config)));
-        resolve(ws);
+        resolve(link);
       });
     });
   }
 
   /** A half-open connection is silent forever; an unanswered ping ends it (close 1006, retried). */
-  private startHeartbeat(ws: WebSocket): void {
+  private startHeartbeat(link: Link): void {
     let answered = true;
-    ws.on("pong", () => (answered = true));
-    this.heartbeat = setInterval(() => {
+    link.ws.on("pong", () => (answered = true));
+    link.heartbeat = setInterval(() => {
       if (!answered) {
         logError("voice", "kugel stt: no pong within the ping interval; reconnecting");
-        ws.terminate();
+        link.ws.terminate();
         return;
       }
       answered = false;
-      ws.ping();
+      link.ws.ping();
     }, this.config.pingIntervalMs ?? PING_INTERVAL_MS);
   }
 
-  private stopHeartbeat(): void {
-    if (this.heartbeat) clearInterval(this.heartbeat);
-    this.heartbeat = null;
+  private stopTimers(link: Link): void {
+    if (link.heartbeat) clearInterval(link.heartbeat);
+    link.heartbeat = null;
+    if (link.endTimer) clearTimeout(link.endTimer);
+    link.endTimer = null;
   }
 
-  private handleClose(ws: WebSocket, code: number, reason: string): void {
-    if (ws !== this.ws) return;
-    this.ws = null;
-    this.stopHeartbeat();
+  private handleClose(link: Link, code: number, reason: string): void {
+    // A socket of an attempt that is over (its cleanup closed it): nothing depends on it.
+    if (!this.links.delete(link)) return;
+    if (link === this.link) this.link = null;
+    this.stopTimers(link);
     // A final that already arrived is the caller's turn whatever happens to the socket next
     // (ingress sends it right before closing 1012 for a restart); its revision is not coming.
-    if (this.pendingFinal) this.settle(this.pendingFinal.text);
-    if (this.resolveDrained) {
-      this.resolveDrained();
-      return;
-    }
+    if (link.pendingFinal) this.settle(link, link.pendingFinal.text);
+    link.resolveClosed();
+    if (this.draining) return;
+    // The close the service answers end_of_speech with: the turn it carried has been sent.
+    if (link.ending && code === 1000) return;
     const message = `Kugel STT closed the stream: ${code} ${reason}`.trim();
     this.fail(
       code === 1000 || !RETRYABLE_CLOSES.has(code)
@@ -374,26 +456,55 @@ export class KugelSpeechStream extends stt.SpeechStream {
   }
 
   private send(chunk: Buffer): void {
-    if (!this.ws) return;
-    this.ws.send(JSON.stringify({ type: "audio_chunk", audio_b64: chunk.toString("base64") }));
-    this.audioSent = true;
+    const link = this.link;
+    if (!link) return;
+    link.ws.send(JSON.stringify({ type: "audio_chunk", audio_b64: chunk.toString("base64") }));
+    link.audioSent = true;
+  }
+
+  /** Tells the service the turn on this socket is over; it sends the turn, then closes. */
+  private sendEndOfSpeech(link: Link): void {
+    link.ending = true;
+    link.ws.send(JSON.stringify({ type: "end_of_speech" }));
+  }
+
+  /**
+   * `sessionEndsTurn`: the session's voice detector heard the caller stop. Ends the turn
+   * on the open socket and moves the audio to a new one, since the service closes a socket
+   * after `end_of_speech`. Audio that arrives while the new socket opens waits in the input.
+   */
+  private async endTurn(): Promise<void> {
+    const ended = this.link;
+    // No audio since this socket opened: there is no turn to end, and end_of_speech on an
+    // empty stream is refused (close 1008).
+    if (!ended || !ended.audioSent || ended.ws.readyState !== WebSocket.OPEN) return;
+    const at = performance.now();
+    this.sendEndOfSpeech(ended);
+    ended.endTimer = setTimeout(() => {
+      logError("voice", `kugel stt: no close within ${DRAIN_TIMEOUT_MS} ms of end_of_speech; reconnecting`);
+      ended.ws.terminate();
+    }, DRAIN_TIMEOUT_MS);
+    this.link = null;
+    // If this connect fails, the attempt ends and `run()` lets the ended turn be delivered first.
+    this.link = await this.connect();
+    logInfo("voice", `stt turn ended by the voice detector; next socket open after ${Math.round(performance.now() - at)} ms`);
   }
 
   protected async run(): Promise<void> {
     // LiveKit may run this again after a retryable failure: start each attempt clean.
     this.failure = null;
-    this.speechStarted = false;
-    this.resolveDrained = null;
-    this.audioSent = false;
-    this.ws = await this.connect();
-    logInfo("voice", "kugel stt stream started");
+    this.draining = false;
+    const endsTurns = this.config.sessionEndsTurn === true;
     let pending = Buffer.alloc(0);
     try {
+      this.link = await this.connect();
+      logInfo("voice", "kugel stt stream started");
       for await (const item of this.input) {
         if (this.failure) throw this.failure;
         if (item === stt.SpeechStream.FLUSH_SENTINEL) {
           if (pending.length > 0) this.send(pending);
           pending = Buffer.alloc(0);
+          if (endsTurns) await this.endTurn();
           continue;
         }
         const frame = item as AudioFrame;
@@ -407,35 +518,45 @@ export class KugelSpeechStream extends stt.SpeechStream {
       if (pending.length > 0) this.send(pending);
       await this.drain();
     } finally {
-      this.stopHeartbeat();
-      if (this.pendingFinal) clearTimeout(this.pendingFinal.timer);
-      this.pendingFinal = null;
-      const ws = this.ws;
-      this.ws = null;
-      ws?.close();
+      // Any other way out (a failed socket, a failed connect, a throw): the turns that already
+      // ended are still the caller's, so the sockets delivering them get the drain window first.
+      if (!this.draining) await this.awaitDelivery();
+      const links = [...this.links];
+      this.links.clear();
+      this.link = null;
+      for (const link of links) {
+        this.stopTimers(link);
+        // A final that arrived is the caller's turn even without its revision: it stands.
+        if (link.pendingFinal) this.settle(link, link.pendingFinal.text);
+        link.ws.close();
+      }
     }
   }
 
-  /** End of the call: end the last turn and let the server send its final before closing. */
-  private async drain(): Promise<void> {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    // No audio, no turn: end_of_speech on an empty stream is refused (close 1008). A call
-    // nobody joined ends here; the socket is closed normally below.
-    if (!this.audioSent) return;
-    const drained = new Promise<void>((resolve) => (this.resolveDrained = resolve));
-    ws.send(JSON.stringify({ type: "end_of_speech" }));
+  /** Waits, at most the drain window, for every socket that is delivering an ended turn to close. */
+  private async awaitDelivery(): Promise<void> {
+    const delivering = [...this.links].filter((link) => link.ending);
+    if (delivering.length === 0) return;
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
-      drained,
+      Promise.all(delivering.map((link) => link.closed)),
       new Promise<void>((resolve) => {
-        // KEEP-JUSTIFIED: the call is over; a server that does not close within the drain
-        // window only costs the last turn's transcript, and the socket is closed below.
+        // KEEP-JUSTIFIED: a server that does not close within the drain window only costs that
+        // turn's revision; its fast final is settled by the cleanup, which closes the socket.
         timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
       }),
     ]);
     clearTimeout(timer);
-    // The last turn's final arrived but its revision did not before the close: it stands.
-    if (this.pendingFinal) this.settle(this.pendingFinal.text);
+  }
+
+  /** End of the call: end the last turn and let the server send its final before closing. */
+  private async drain(): Promise<void> {
+    this.draining = true;
+    const last = this.link;
+    // No audio, no turn: end_of_speech on an empty stream is refused (close 1008). A call
+    // nobody joined ends here; the socket is closed normally by the cleanup.
+    if (last && last.audioSent && last.ws.readyState === WebSocket.OPEN) this.sendEndOfSpeech(last);
+    // A final whose revision did not come before the close stands: the cleanup settles it.
+    await this.awaitDelivery();
   }
 }

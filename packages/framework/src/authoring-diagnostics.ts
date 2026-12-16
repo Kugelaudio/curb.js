@@ -25,6 +25,7 @@ import { agentAppElement, type AgentRoute } from "./routing.js";
 import type { SemanticNode } from "./types.js";
 import { parseSkillBlueprint } from "./preview/skill-blueprint.js";
 import { diagnoseS2s } from "./s2s-diagnostics.js";
+import { diagnoseTurnTaking } from "./turn-taking-diagnostics.js";
 import { diagnoseVoiceLanguage } from "./voice-language-diagnostics.js";
 
 export type DiagnosableAgent = {
@@ -120,6 +121,13 @@ export function diagnoseAgentAuthoring(agent: DiagnosableAgent): AuthoringDiagno
         agentSource: agentSourceLabel(agent.id),
       }),
       ...diagnoseS2s({ agentId: agent.id, tree, skillPaths: [...knownPaths] }),
+      ...diagnoseTurnTaking({
+        agentId: agent.id,
+        tree,
+        skillPaths: [...knownPaths],
+        agentSource: agentSourceLabel(agent.id),
+        endOfTurn: agent.definition.turnTaking?.endOfTurn,
+      }),
       ...diagnoseLiteralDates({
         agentId: agent.id,
         tree,

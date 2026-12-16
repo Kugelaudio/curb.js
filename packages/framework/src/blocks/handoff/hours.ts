@@ -11,6 +11,7 @@ import { isTimeZone } from "../../llm/localized.js";
 
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
+/** A weekday key of {@link OpeningHours}, "sun" to "sat". */
 export type Weekday = (typeof WEEKDAYS)[number];
 
 /** Opening hours: per weekday (`mon`), or a run of weekdays (`mon-fri`), one or more

@@ -193,3 +193,43 @@ describe("TurnSpeech", () => {
     expect(speech.leakedTool).toBeUndefined();
   });
 });
+
+describe("spoken classification labels", () => {
+  it.each([
+    "Transactional Question. Passt Dienstag?",
+    "Transactional Question: Passt Dienstag?",
+    "transactional question\nPasst Dienstag?",
+    "[Transactional Question] Passt Dienstag?",
+    "Transactional Question. Transactional Question. Passt Dienstag?",
+  ])("says %j without its label", (text) => {
+    expect(new TurnSpeech(true).wholeStep(text, true)).toBe("Passt Dienstag?");
+    const streamed = new TurnSpeech(true);
+    const said = stream(streamed, [...text]).join("") + streamed.endStep(true);
+    expect(said).toBe("Passt Dienstag?");
+  });
+
+  it.each([
+    "Is that a transactional question?",
+    "Transactional question types are listed online.",
+    'The field says "Transactional Question." Is that right?',
+    "Transactional Questions: there are two.",
+  ])("keeps %j", (text) => {
+    expect(new TurnSpeech(true).wholeStep(text, true)).toBe(text);
+  });
+
+  it("drops isolated labels across chunks without delaying the previous sentence", () => {
+    const speech = new TurnSpeech(true);
+    expect(stream(speech, ["Ja. [Trans", "actional Question] Passt Dienstag?"])).toEqual(["Ja. ", ""]);
+    expect(speech.endStep(true)).toBe("Passt Dienstag?");
+    expect(speech.reply).toBe("Ja. Passt Dienstag?");
+    expect(new TurnSpeech(true).wholeStep("Transactional Question. Guten Tag.", true)).toBe("Guten Tag.");
+  });
+
+  it("preserves chat, tool readbacks, ordinary wording and language switches", () => {
+    const text = "Transactional Question. Passt Dienstag?";
+    expect(new TurnSpeech().wholeStep(text, true)).toBe(text);
+    expect(new TurnSpeech(true).line(text)).toBe(text);
+    const reply = "What is a transactional question? 好的。";
+    expect(new TurnSpeech(true).wholeStep(reply, true)).toBe(reply);
+  });
+});

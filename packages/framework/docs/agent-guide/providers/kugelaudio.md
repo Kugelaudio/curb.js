@@ -9,6 +9,7 @@ kugelaudio.llm(options?: KugelaudioLlmOptions): LlmDescriptor;
 kugelaudio.search(): SearchProvider;
 kugelaudio.stt(options?: KugelaudioSttOptions): SttDescriptor;
 kugelaudio.tts(options?: KugelaudioTtsOptions): TtsDescriptor;
+kugelaudio.turn(options?: KugelaudioTurnOptions): TurnDescriptor;
 ```
 
 ## `kugelaudio.llm(options?)`
@@ -104,8 +105,8 @@ Kugel Ear 1.
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `language` | `string` | detects German or English | `"de"`, or `"de,fr"` to detect among several, expecting the first. Supported: de, en, fr, it, es, pt, nl, pl, ro |
-| `turnDetection` | `"kugelturn"`, `"vad"` | `"kugelturn"` | What ends a caller's turn: KugelTurn hears when the speaker finished; `vad` waits for a second of pause |
-| `turnDetectionLevel` | `"responsive"`, `"conservative"` | `"responsive"` | `conservative` holds longer through a pause mid-thought |
+| `turnDetection` | `"kugelturn"`, `"vad"` | `"kugelturn"` | What ends a caller's turn inside the service: KugelTurn hears when the speaker finished; `vad` is the service waiting for a second of pause. To end turns on a pause you set, use `defineAgent({ turnTaking })` instead ([Turn-taking](../voice.md#turn-taking)) |
+| `turnDetectionLevel` | `"responsive"`, `"conservative"` | `"responsive"` | `conservative` holds longer through a pause mid-thought. Only with `turnDetection: "kugelturn"`. The same setting as `kugelaudio.turn({ level })`; set one of the two |
 | `boostedPhrases` | `string[]` | | Names and terms to spell the way you write them ([Pronunciation](../pronunciation.md)) |
 | `dictionaryIds` | `number[]` | every active dictionary | Dictionaries used as vocabulary; `[]` for none |
 | `projectId` | `number` | the key's project | The project whose dictionaries apply |
@@ -121,16 +122,38 @@ Kugel Ear 1.
 | `dictionaryIds` | `number[]` | | Pronunciation dictionaries. Needs `projectId` |
 | `projectId` | `number` | | The number in your dashboard URL |
 
+## `kugelaudio.turn(options?)`
+
+KugelTurn, the model that hears when a caller has finished, for
+`defineAgent({ turnTaking: { endOfTurn } })` ([Turn-taking](../voice.md#turn-taking)).
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `level` | `"responsive"`, `"conservative"` | `"responsive"` | How readily KugelTurn ends a turn. `conservative` holds longer through a pause mid-thought |
+
+KugelTurn runs inside `kugelaudio.stt()` and is on there without this. An agent with another
+speech-to-text is refused with `kugelaudio.turn()`; it ends turns on a pause instead
+(`endOfTurn: "pause"`).
+
 ## Example
 
 ```tsx
 <Agent llm={kugelaudio.llm()} stt={kugelaudio.stt({ language: "de" })} tts={kugelaudio.tts({ language: "de" })} />
 ```
 
+```tsx
+export const agent = defineAgent({
+  app: App,
+  turnTaking: { endOfTurn: kugelaudio.turn({ level: "conservative" }) },
+});
+```
+
 ## Version history
 
 | Version | Changes |
 |---|---|
+| Unreleased | `kugelaudio.turn()` added: KugelTurn and its level, named in `defineAgent({ turnTaking })` |
+| Unreleased | With `defineAgent({ turnTaking: { endOfTurn: "pause" } })`, `kugelaudio.stt()` leaves the end of a turn to Curb's voice detector |
 | Unreleased | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
 | Unreleased | `kugelaudio.search()` added |
 | Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |

@@ -67,6 +67,8 @@ export type ToolCallOutcome = {
   contextDiff: string[];
 };
 
+/** Thrown by a handler when the call's input is wrong: the tool result is not ok, and the model
+ * reads `message` and `data`, so say what to correct. */
 export class ToolInputError extends Error {
   readonly data?: unknown;
 
@@ -85,6 +87,7 @@ export class ToolInputError extends Error {
   }
 }
 
+/** Whether a caught error is a `ToolInputError`. */
 export function isToolInputError(error: unknown): error is ToolInputError {
   return error instanceof ToolInputError;
 }
@@ -106,6 +109,7 @@ export class ToolUnavailableError extends Error {
   }
 }
 
+/** Whether a caught error is a `ToolUnavailableError`. */
 export function isToolUnavailableError(error: unknown): error is ToolUnavailableError {
   return error instanceof ToolUnavailableError;
 }

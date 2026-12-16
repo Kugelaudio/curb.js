@@ -105,6 +105,16 @@ describe("the back office takes the answer to its question", () => {
     expect(ran).toEqual(["Block my card."]);
   });
 
+  it("leaves the caller to the model after an offer of more help", async () => {
+    const { backOffice, ran, says } = office(["Die Karte ist gesperrt. Kann ich sonst noch etwas für Sie tun?"]);
+    await backOffice.delegated("del_1", "Sperren Sie meine Karte.");
+    vi.advanceTimersByTime(2000);
+    says("Wann kommt die neue?");
+    await vi.advanceTimersByTimeAsync(1500);
+    await backOffice.settled();
+    expect(ran).toEqual(["Sperren Sie meine Karte."]);
+  });
+
   it("leaves the answer to the endpoint on verbatim", async () => {
     const { backOffice, ran, says } = office(["Shall I block the card ending 4821?"], { verbatim: true });
     await backOffice.delegated("del_1", "Block my card.");

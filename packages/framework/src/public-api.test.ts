@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { REVIEW_OPTIONS } from "./cli/review.js";
 import { MCP_COMMANDS } from "./cli/mcp.js";
 import { TEST_OPTIONS } from "./cli/test.js";
+import { cachedCompilerHost } from "./cli/typecheck.js";
 
 /**
  * What a project can reach: every entry point's exported names, every CLI command, and the
@@ -28,7 +29,24 @@ function exportedNames(): string[] {
   const entries = entryPoints();
   const { config } = ts.readConfigFile(resolve(root, "tsconfig.json"), ts.sys.readFile);
   const { options } = ts.parseJsonConfigFileContent(config, ts.sys, root);
-  const program = ts.createProgram(entries.map(([, file]) => file), { ...options, noEmit: true });
+  const programOptions = {
+    ...options,
+    noEmit: true,
+    noLib: true,
+    types: [],
+    skipLibCheck: true,
+    skipDefaultLibCheck: true,
+  };
+  const host = cachedCompilerHost(ts, programOptions, "/__never__");
+  // Exporting names from the framework's own entry points never needs external node_modules .d.ts files.
+  const origGetSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) =>
+    fileName.includes("/node_modules/") || fileName.includes("\\node_modules\\")
+      ? undefined
+      : origGetSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+  host.fileExists = (fileName) =>
+    !fileName.includes("/node_modules/") && !fileName.includes("\\node_modules\\") && ts.sys.fileExists(fileName);
+  const program = ts.createProgram(entries.map(([, file]) => file), programOptions, host);
   const checker = program.getTypeChecker();
   return entries.flatMap(([name, file]) => {
     const module = checker.getSymbolAtLocation(program.getSourceFile(file)!)!;

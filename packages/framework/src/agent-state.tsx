@@ -66,6 +66,7 @@ function materialize<T>(stores: StoreMap, key: string, initializer: StoreInitial
 /** Zustand's setState/getState: `set` merges partials (or takes
  * `(state) => partial`), `get` reads the current state inside actions. */
 export type SetState<T> = StoreApi<T>["setState"];
+/** Reads a store's current state: `get()` inside an action, after earlier writes. */
 export type GetState<T> = StoreApi<T>["getState"];
 
 /** Builds the store's initial state, with `set`/`get` for its actions.

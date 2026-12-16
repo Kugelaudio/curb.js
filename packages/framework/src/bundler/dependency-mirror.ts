@@ -1,5 +1,5 @@
-import { cp, mkdir } from "node:fs/promises";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
+import { constants, existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { BuildTarget } from "./build-target.js";
 
@@ -205,15 +205,49 @@ export function isForeignOnnxBinary(path: string, target: BuildTarget): boolean 
   return false;
 }
 
-/** Copy a package whole while excluding native payloads for other targets. */
+/** Copy a package whole while excluding native payloads for other targets, using copy-on-write
+ * reflinks where supported and bounded parallel file copies. */
 export async function copyPackageForTarget(options: PackageCopyOptions): Promise<void> {
   const source = resolve(options.source);
-  await cp(source, options.destination, {
-    recursive: true,
-    dereference: true,
-    force: true,
-    filter: (candidate) => !isForeignOnnxBinary(join(options.name, relative(source, candidate)), options.target),
-  });
+  const destination = resolve(options.destination);
+  const files: Array<{ src: string; dst: string }> = [];
+  const dirs = new Set<string>([destination]);
+
+  const walk = async (srcDir: string, dstDir: string): Promise<void> => {
+    const entries = await readdir(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcPath = join(srcDir, entry.name);
+      if (isForeignOnnxBinary(join(options.name, relative(source, srcPath)), options.target)) continue;
+      const dstPath = join(dstDir, entry.name);
+      if (entry.isDirectory()) {
+        dirs.add(dstPath);
+        await walk(srcPath, dstPath);
+      } else if (entry.isSymbolicLink()) {
+        const info = await stat(srcPath);
+        if (info.isDirectory()) {
+          dirs.add(dstPath);
+          await walk(srcPath, dstPath);
+        } else {
+          files.push({ src: srcPath, dst: dstPath });
+        }
+      } else {
+        files.push({ src: srcPath, dst: dstPath });
+      }
+    }
+  };
+
+  await walk(source, destination);
+  await Promise.all([...dirs].map((dir) => mkdir(dir, { recursive: true })));
+  let index = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const next = index++;
+      if (next >= files.length) return;
+      const { src, dst } = files[next]!;
+      await copyFile(src, dst, constants.COPYFILE_FICLONE);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(32, Math.max(1, files.length)) }, () => worker()));
 }
 
 /**
@@ -296,6 +330,15 @@ async function repairSweep(
     const required = Object.keys(manifest.dependencies ?? {});
     const optional = Object.keys(manifest.optionalDependencies ?? {});
 
+    const pending: Array<{
+      name: string;
+      sourceResolved: string;
+      sourceVersion: string;
+      destination: string;
+      missing: boolean;
+    }> = [];
+    const plannedDestinations = new Set<string>();
+
     for (const name of [...required, ...optional]) {
       const sourceResolved = resolveDependencyDir(candidate.sourceDir, base, name);
       if (!sourceResolved) continue; // not installed here either; nothing to reproduce
@@ -321,21 +364,33 @@ async function repairSweep(
         dependentDir: candidate.artifactDir,
         name,
       });
-      await mkdir(dirname(destination), { recursive: true });
-      await copyPackageForTarget({ name, source: sourceResolved, destination, target });
-      report.copied.push({
-        name,
-        version: sourceVersion,
-        destination: relative(outDir, destination),
-        reason: missing ? "missing-from-whole-copy" : "version-mismatch",
-      });
+      if (plannedDestinations.has(destination)) continue;
+      plannedDestinations.add(destination);
+      pending.push({ name, sourceResolved, sourceVersion, destination, missing });
+    }
 
-      // The copy shipped whole, so its own closure has to be completed too -- this is
-      // where `@livekit/agents` -> `@opentelemetry/core` -> its dependencies comes from.
-      wholeCopied.push(destination);
-      if (!seen.has(destination)) {
-        seen.add(destination);
-        queue.push({ artifactDir: destination, sourceDir: sourceResolved, whole: true });
+    if (pending.length > 0) {
+      await Promise.all(
+        pending.map(async ({ name, sourceResolved, destination }) => {
+          await mkdir(dirname(destination), { recursive: true });
+          await copyPackageForTarget({ name, source: sourceResolved, destination, target });
+        }),
+      );
+      for (const { name, sourceResolved, sourceVersion, destination, missing } of pending) {
+        report.copied.push({
+          name,
+          version: sourceVersion,
+          destination: relative(outDir, destination),
+          reason: missing ? "missing-from-whole-copy" : "version-mismatch",
+        });
+
+        // The copy shipped whole, so its own closure has to be completed too -- this is
+        // where `@livekit/agents` -> `@opentelemetry/core` -> its dependencies comes from.
+        wholeCopied.push(destination);
+        if (!seen.has(destination)) {
+          seen.add(destination);
+          queue.push({ artifactDir: destination, sourceDir: sourceResolved, whole: true });
+        }
       }
     }
   }

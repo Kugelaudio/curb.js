@@ -51,6 +51,7 @@ export type {
   AgentDefinition,
   AgentFirstTurn,
   AgentPreviewHints,
+  AgentTurnTaking,
 } from "./config.js";
 export type { AgentGoal, AgentGoals, AgentJudgeGoal, AgentToolGoal } from "./goals.js";
 export type { AgentExperiment, AgentExperiments } from "./experiments.js";
@@ -58,6 +59,8 @@ export type { CallEvent, CallHook, CallRecord } from "./hooks.js";
 export { AgentInfoStore } from "./info-store.js";
 export type { AgentInfo } from "./info-store.js";
 export type { ProviderSettings, ProviderSlot } from "./session-settings.js";
+export { useShowUi, useUiAction } from "./interactive-ui.js";
+export type { UiJson, UiView } from "./wire.js";
 export { useSession } from "./session-context.js";
 export type { CallView, SessionView } from "./session-context.js";
 export { SettingsRefusedError } from "./settings-update.js";

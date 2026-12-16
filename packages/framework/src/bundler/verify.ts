@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -325,7 +325,9 @@ export async function verifyArtifactStarts(options: VerifyOptions): Promise<Veri
     }
 
     const env = verificationEnv(options.env);
-    const started = await runUntilMarker({
+    // Start and render both read the isolated artifact without mutating it or binding ports, so
+    // run them concurrently when render verification is requested; start errors still take precedence.
+    const startPromise = runUntilMarker({
       isolatedDir,
       entrypoint,
       entryFile,
@@ -333,23 +335,28 @@ export async function verifyArtifactStarts(options: VerifyOptions): Promise<Veri
       timeoutMs,
       env,
     });
-
-    // The second start, timed apart from the first. Same entrypoint, same isolated tree;
-    // what differs is that this one renders the agent and exits on its own.
-    let render: RenderCheckReport | undefined;
-    if (options.expectedContextFiles !== undefined) {
-      const renderStartedAt = Date.now();
-      render = await runRenderCheck({
-        isolatedDir,
-        entrypoint,
-        entryFile,
-        nodePath,
-        timeoutMs,
-        env,
-        expectedContextFiles: options.expectedContextFiles,
-      });
-      renderMs = Date.now() - renderStartedAt;
-    }
+    const renderPromise =
+      options.expectedContextFiles !== undefined
+        ? (async () => {
+            const renderStartedAt = Date.now();
+            const report = await runRenderCheck({
+              isolatedDir,
+              entrypoint,
+              entryFile,
+              nodePath,
+              timeoutMs,
+              env,
+              expectedContextFiles: options.expectedContextFiles!,
+            });
+            return { report, ms: Date.now() - renderStartedAt };
+          })()
+        : null;
+    const [startOutcome, renderOutcome] = await Promise.allSettled([startPromise, renderPromise]);
+    if (startOutcome.status === "rejected") throw startOutcome.reason;
+    if (renderOutcome.status === "rejected") throw renderOutcome.reason;
+    const started = startOutcome.value;
+    const render = renderOutcome.value?.report;
+    renderMs = renderOutcome.value?.ms ?? 0;
     result = {
       ...started,
       render,
@@ -452,15 +459,15 @@ function runUntilMarker(options: RunOptions): Promise<StartedArtifact> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      stopChild(child.pid);
-      if (error) rejectPromise(error);
-      else
-        resolvePromise({
+      void stopChild(child).then(() => {
+        if (error) rejectPromise(error);
+        else resolvePromise({
           entrypoint,
           isolatedDir,
           durationMs: Date.now() - startedAt,
           output: captured,
         });
+      }, rejectPromise);
     }
   });
 }
@@ -558,9 +565,10 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      stopChild(child.pid);
-      if (error) rejectPromise(error);
-      else resolvePromise({ output: captured });
+      void stopChild(child).then(() => {
+        if (error) rejectPromise(error);
+        else resolvePromise({ output: captured });
+      }, rejectPromise);
     };
 
     const timer = setTimeout(() => {
@@ -577,7 +585,7 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
       settle(new ArtifactVerificationError(`curb build: could not run the artifact: ${error.message}`, captured));
     });
 
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       if (code === 0) return settle();
       const how = signal !== null ? `was killed by ${signal}` : `exited with code ${code ?? "null"}`;
       settle(
@@ -592,8 +600,27 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
 
 /** Stop the worker and the job processes it forked, then stop insisting. The child must have
  * been spawned `detached`, so it leads a process group of its own. */
-export function stopChild(pid: number | undefined): void {
+export async function stopChild(child: ChildProcess): Promise<void> {
+  const { pid } = child;
   if (pid === undefined) return;
+  if (process.platform === "win32") {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    // Windows has no POSIX process-group signals. Kill the tree and wait for the
+    // direct child to release its working directory before deleting it.
+    const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
+    const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+    await new Promise<void>((resolveKill, rejectKill) => {
+      execFile(taskkill, ["/pid", String(pid), "/t", "/f"], { windowsHide: true }, (error) => {
+        if (error && child.exitCode === null && child.signalCode === null && !child.kill()) {
+          rejectKill(error);
+          return;
+        }
+        resolveKill();
+      });
+    });
+    await exited;
+    return;
+  }
   const signal = (name: NodeJS.Signals): void => {
     try {
       // Negative pid: the whole process group created by `detached`.

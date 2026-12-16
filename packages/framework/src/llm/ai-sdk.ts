@@ -1,20 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createAnthropic, type AnthropicProviderOptions } from "@ai-sdk/anthropic";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import {
-  APICallError,
-  NoSuchToolError,
-  generateText,
-  jsonSchema,
-  streamText,
-  tool,
-  type LanguageModelUsage,
-  type ModelMessage,
-  type TextStreamPart,
-  type ToolSet,
+import type { AnthropicProviderOptions } from "@ai-sdk/anthropic";
+import type {
+  LanguageModelUsage,
+  ModelMessage,
+  TextStreamPart,
+  ToolSet,
+  streamText as StreamTextFn,
 } from "ai";
+
+type AiModule = typeof import("ai");
+let aiModuleCache: AiModule | undefined;
+let aiModulePromise: Promise<AiModule> | undefined;
+function loadAi(): Promise<AiModule> {
+  return (aiModulePromise ??= import("ai").then((mod) => (aiModuleCache = mod)));
+}
+let anthropicSdkPromise: Promise<typeof import("@ai-sdk/anthropic")> | undefined;
+let openaiSdkPromise: Promise<typeof import("@ai-sdk/openai")> | undefined;
+let openaiCompatSdkPromise: Promise<typeof import("@ai-sdk/openai-compatible")> | undefined;
+const NO_SUCH_TOOL_MARKER = Symbol.for("vercel.ai.error.AI_NoSuchToolError");
 import { COMPILED, packageRoot } from "../layout.js";
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
@@ -51,17 +55,18 @@ export type AiSdkAgentOptions = {
 
 /** The model fields of an AI SDK call: the model, its sampling and its provider options. */
 type ModelCall = Pick<
-  Parameters<typeof streamText>[0],
+  Parameters<typeof StreamTextFn>[0],
   "model" | "providerOptions" | "temperature" | "topP" | "seed" | "maxOutputTokens"
 >;
 
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
-function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall {
+async function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): Promise<ModelCall> {
   const config = resolveLlmProvider(options.llm);
   const modelName = config.model;
   switch (config.kind) {
-    case "kugelaudio":
+    case "kugelaudio": {
+      const { createOpenAICompatible } = await (openaiCompatSdkPromise ??= import("@ai-sdk/openai-compatible"));
       // OpenAI Chat Completions on KugelAudio's AI gateway, the model id sent as written
       // ("auto" too: the gateway resolves it to KugelAudio's own LLM). Sampling, the reasoning
       // effort and the output cap go only when the agent set them: unset, the gateway runs each
@@ -82,7 +87,9 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
         providerOptions:
           config.reasoningEffort === undefined ? undefined : { openaiCompatible: { reasoningEffort: config.reasoningEffort } },
       };
-    case "anthropic":
+    }
+    case "anthropic": {
+      const { createAnthropic } = await (anthropicSdkPromise ??= import("@ai-sdk/anthropic"));
       return {
         model: createAnthropic({ apiKey: getAnthropicApiKey(), fetch: keepAliveFetch })(modelName),
         providerOptions: {
@@ -92,9 +99,13 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
           } satisfies AnthropicProviderOptions,
         },
       };
-    case "openai":
+    }
+    case "openai": {
+      const { createOpenAI } = await (openaiSdkPromise ??= import("@ai-sdk/openai"));
       return { model: createOpenAI({ apiKey: config.apiKey, fetch: keepAliveFetch })(modelName), providerOptions: undefined };
-    case "openai-compatible":
+    }
+    case "openai-compatible": {
+      const { createOpenAICompatible } = await (openaiCompatSdkPromise ??= import("@ai-sdk/openai-compatible"));
       return {
         model: createOpenAICompatible({
           name: "openai-compatible",
@@ -107,6 +118,7 @@ function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): ModelCall
         topP: config.topP,
         providerOptions: openaiCompatibleProviderOptions(config),
       };
+    }
   }
 }
 
@@ -151,7 +163,7 @@ function sendsStrict(key: string | null): key is string {
 
 /** The endpoint refused the request for a tool grammar it cannot compile. */
 function refusedStrictGrammar(error: unknown): boolean {
-  if (!APICallError.isInstance(error) || error.statusCode !== 400) return false;
+  if (!aiModuleCache?.APICallError.isInstance(error) || error.statusCode !== 400) return false;
   return /grammar|json.?schema|strict/i.test(`${error.responseBody ?? ""} ${error.message}`);
 }
 
@@ -180,9 +192,15 @@ export function resetStrictToolsForTests(): void {
   strictRefused.clear();
 }
 
-function buildAgentCallParams(request: AgentRunRequest, options: AiSdkAgentOptions, streamUsage = false, strict = false) {
+async function buildAgentCallParams(
+  ai: AiModule,
+  request: AgentRunRequest,
+  options: AiSdkAgentOptions,
+  streamUsage = false,
+  strict = false,
+) {
   quietSdkWarnings();
-  const { model, providerOptions, temperature, topP, seed, maxOutputTokens } = buildModel(options, streamUsage);
+  const { model, providerOptions, temperature, topP, seed, maxOutputTokens } = await buildModel(options, streamUsage);
   const input = serializeLlmInput(request);
 
   return {
@@ -197,9 +215,9 @@ function buildAgentCallParams(request: AgentRunRequest, options: AiSdkAgentOptio
     tools: Object.fromEntries(
       request.tools.map((definition) => [
         definition.name,
-        tool({
+        ai.tool({
           description: definition.description,
-          inputSchema: jsonSchema(definition.inputSchema as Parameters<typeof jsonSchema>[0]),
+          inputSchema: ai.jsonSchema(definition.inputSchema as Parameters<AiModule["jsonSchema"]>[0]),
           ...(strict ? { strict: true } : {}),
         }),
       ]),
@@ -234,8 +252,17 @@ export function mapToolCalls(toolCalls: readonly SdkToolCall[]): AgentRunRespons
   }));
 }
 
+function isNoSuchToolError(error: unknown): boolean {
+  if (aiModuleCache?.NoSuchToolError.isInstance(error)) return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    ((error as Record<symbol, unknown>)[NO_SUCH_TOOL_MARKER] === true || (error as { name?: unknown }).name === "AI_NoSuchToolError")
+  );
+}
+
 function describeInvalidToolCall(call: SdkToolCall): string {
-  if (NoSuchToolError.isInstance(call.error)) {
+  if (isNoSuchToolError(call.error)) {
     return `Unknown tool "${call.toolName}". Call only the tools you currently have.`;
   }
   const detail = call.error instanceof Error ? call.error.message : "the input does not match the tool's schema";
@@ -288,10 +315,11 @@ export async function runAiSdkAgent(
   request: AgentRunRequest,
   options: AiSdkAgentOptions & { maxOutputTokens?: number },
 ): Promise<AgentRunResponse> {
+  const ai = await loadAi();
   // The non-streaming call yields nothing, so the generator only carries the fallback.
   const steps = withStrictFallback(options, async function* (strict) {
-    const params = buildAgentCallParams(request, options, false, strict);
-    const result = await generateText({
+    const params = await buildAgentCallParams(ai, request, options, false, strict);
+    const result = await ai.generateText({
       ...params,
       abortSignal: request.signal,
       maxOutputTokens: options.maxOutputTokens ?? params.maxOutputTokens,
@@ -316,15 +344,17 @@ export async function* streamAiSdkAgent(
   request: AgentRunRequest,
   options: AiSdkAgentOptions,
 ): AsyncGenerator<AgentStreamPart, AgentRunResponse> {
-  return yield* withStrictFallback(options, (strict) => {
-    const result = streamText({
-      ...buildAgentCallParams(request, options, options.onUsage !== undefined, strict),
+  const ai = await loadAi();
+  return yield* withStrictFallback(options, async function* (strict) {
+    const params = await buildAgentCallParams(ai, request, options, options.onUsage !== undefined, strict);
+    const result = ai.streamText({
+      ...params,
       abortSignal: request.signal,
       maxRetries: options.maxRetries,
       // Rethrown from the error part by readAgentStream; the default would log it a second time.
       onError: () => {},
     });
-    return readAgentStream(result.stream, request.signal, options.onUsage);
+    return yield* readAgentStream(result.stream, request.signal, options.onUsage);
   });
 }
 

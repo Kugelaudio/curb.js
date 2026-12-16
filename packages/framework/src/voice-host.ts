@@ -157,8 +157,6 @@ async function buildBundle(
   const bundle = await createAgentSession(used.llm, used.streamLlm, hosted.id, {
     spokenStyleSuffix: VOICE_STYLE.join("\n"),
     llmTimeoutMs: used.llmTimeoutMs,
-    // A spoken turn that says it is doing something a tool does gets one more step to call it.
-    checkFollowThrough: true,
     recordConversation: options?.recordConversation,
     ...(options?.mcpTools ? { mcpTools: options.mcpTools } : {}),
   });

@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import pc from "picocolors";
 import { blockedInstallScripts, installScriptsFix } from "./install-scripts.js";
 import { exitOnUnsupportedNode } from "./node-version.js";
@@ -120,7 +120,7 @@ const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // templates/default is the whole project; every other template is only the part that differs
 // (src/agent, context and README.md) and is laid over it, so the shared files exist once.
 const templatesDir = join(pkgDir, "templates");
-const DEFAULT_STARTER_SENTENCE = "The project starts as Juno, a demo assistant: replace\nher prompt, skills and tools with the user's agent";
+const DEFAULT_STARTER_SENTENCE = /The project starts as Juno, a demo assistant: replace(\r?\n)her prompt, skills and tools with the user's agent/;
 const TEMPLATES = readdirSync(templatesDir).sort((a, b) => (a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b)));
 if (!TEMPLATES.includes(template)) fail(`Invalid --template "${template}". Choose one of: ${TEMPLATES.join(", ")}.`);
 // A repo checkout installs the sibling framework package; a published copy, curb.js from npm.
@@ -191,12 +191,20 @@ const defaultTtsModel = (provider) => DEFAULT_TTS_MODEL[provider] ?? null;
 // "auto" is new in this release: a project pinned to any other curb.js (another version, or a
 // file: path that is not the framework beside this copy) starts on qwen3.8-27b, as starters
 // did before, since an older one refuses "auto".
-/** The directory npm installs a file: spec from: `~` is the home directory, and a relative path is
- * read from the project's package.json. */
+/** The directory npm installs a file: spec from. npm reads the spec as a URL (npm-package-arg), so
+ * "." and ".." segments go before "~" is read: file:~/../x is not beside the home directory. "~" is
+ * the home directory, and a relative path is read from the project's package.json. */
 function fileSpecPath(spec) {
-  const path = spec.slice("file:".length);
-  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
-  return resolve(targetDir, path);
+  const windows = process.platform === "win32";
+  const pathSpec = windows ? spec.replaceAll("\\", "/") : spec;
+  const url = pathSpec
+    .replace(/[%#?\\]/g, encodeURIComponent)
+    .replace(/^file:\/\/(?=[^/])/, "file:/")
+    .replace(/^file:\/{1,3}(?=\.\.?(\/|$))/, "file:");
+  const written = decodeURIComponent(new URL(url).pathname);
+  if (/^\/~(\/|$)/.test(written)) return resolve(homedir(), written.slice(3));
+  const pathname = decodeURIComponent(new URL(url, pathToFileURL(`${targetDir}/`)).pathname);
+  return windows ? resolve(targetDir, pathname.replace(/^\/+([a-z]:\/)/i, "$1")) : pathname;
 }
 const sameDirectory = (a, b) => {
   try {
@@ -360,8 +368,11 @@ try {
     // AGENTS.md is shared; only its sentence about the starting agent depends on the template.
     const guidePath = join(targetDir, "AGENTS.md");
     const guide = readFileSync(guidePath, "utf8");
-    if (!guide.includes(DEFAULT_STARTER_SENTENCE)) fail("create-curb.js: templates/default/AGENTS.md lost the sentence this installer rewrites.");
-    writeFileSync(guidePath, guide.replace(DEFAULT_STARTER_SENTENCE, () => "The project starts as a demo agent (README.md names it): replace\nits prompt, skills and tools with the user's agent"));
+    if (!DEFAULT_STARTER_SENTENCE.test(guide)) fail("create-curb.js: templates/default/AGENTS.md lost the sentence this installer rewrites.");
+    writeFileSync(guidePath, guide.replace(
+      DEFAULT_STARTER_SENTENCE,
+      (_match, newline) => `The project starts as a demo agent (README.md names it): replace${newline}its prompt, skills and tools with the user's agent`,
+    ));
   }
 } catch (error) {
   fail(`Cannot create the project in ${targetDir} (${error.code ?? error.message}). Choose a directory you can write to.`);
@@ -380,13 +391,10 @@ for (const id of new Set([answers.stt, answers.tts])) {
 }
 
 const manifestPath = join(targetDir, "package.json");
-const manifest = JSON.parse(
-  readFileSync(manifestPath, "utf8")
-    .replaceAll("{{APP_NAME}}", appName)
-    .replaceAll("{{FRAMEWORK_SPEC}}", frameworkSpec),
-);
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+manifest.name = appName;
 manifest.dependencies = Object.fromEntries(
-  Object.entries({ ...manifest.dependencies, ...pluginDeps }).sort(([a], [b]) => a.localeCompare(b)),
+  Object.entries({ ...manifest.dependencies, curb: frameworkSpec, ...pluginDeps }).sort(([a], [b]) => a.localeCompare(b)),
 );
 // The keys a hosted build refuses to start without: those of the SELECTED providers, not the
 // template's defaults (an Azure STT project must also be asked for its Azure key).

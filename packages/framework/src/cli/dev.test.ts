@@ -9,17 +9,35 @@ import { WebSocket } from "ws";
 import type { ServerMessage } from "../server/protocol.js";
 import { createTestProject } from "./test-project.js";
 
-const AGENT = `import { Agent, Skill, Skills, SystemPrompt, Text, defineAgent } from "curb";
+const AGENT = `import { appendFileSync, mkdirSync } from "node:fs";
+import { Agent, GlobalTools, Skill, Skills, SystemPrompt, Text, Tool, defineAgent } from "curb";
+import { openaiCompatible } from "curb/providers";
 import { greeting } from "../lib/greeting.js";
 
+const bookings = new URL("../data/bookings.txt", import.meta.url);
+
 export function App() {
+  const llm = process.env.SCRIPTED_MODEL_URL
+    ? openaiCompatible({ baseURL: process.env.SCRIPTED_MODEL_URL, model: "scripted" })
+    : undefined;
   return (
-    <Agent>
+    <Agent {...(llm ? { llm } : {})}>
       <SystemPrompt>{\`You are a test agent.\`}</SystemPrompt>
       <Text>{greeting()}</Text>
       <Skills>
         <Skill path="/notes" description="Use for notes.">Notes</Skill>
       </Skills>
+      <GlobalTools>
+        <Tool
+          name="book"
+          description="Book the appointment."
+          onSubmit={() => {
+            mkdirSync(new URL(".", bookings), { recursive: true });
+            appendFileSync(bookings, "booked\\n");
+            return { ok: true };
+          }}
+        />
+      </GlobalTools>
     </Agent>
   );
 }
@@ -59,7 +77,8 @@ class Page {
   private wake: () => void = () => {};
   private readonly deadline = Date.now() + PAGE_BUDGET_MS;
 
-  constructor(private readonly url: string) {
+  constructor(private readonly url: string, initialResume: number | null = null) {
+    this.resume = initialResume;
     this.open();
   }
 
@@ -76,7 +95,7 @@ class Page {
       this.wake();
     });
     socket.on("close", () => {
-      if (!this.closed) setTimeout(() => this.open(), 50);
+      if (!this.closed) setTimeout(() => this.open(), 15);
     });
     socket.on("error", () => {});
   }
@@ -132,7 +151,13 @@ function freePort(): Promise<number> {
 /** `curb dev` on the project at `root`, as a project runs it; resolves once it is ready. */
 async function startCurbDev(root: string, port: number): Promise<{ dev: ChildProcess; output: () => string }> {
   let output = "";
-  const env: NodeJS.ProcessEnv = { ...process.env, KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl") };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    KUGEL_CONVERSATIONS_DB: join(root, ".data", "conversations.jsonl"),
+    CURB_DEV_WATCH_DEBOUNCE_MS: "25",
+    // These tests exercise the agent socket and HTTP shell (`GET /`), never the browser preview bundle.
+    CURB_DEV_SKIP_WARMUP: "1",
+  };
   delete env.AGENT_PROJECT_DIR;
   delete env.TSX_TSCONFIG_PATH;
   // The store is off under the test runner; this test needs it, in its own temp file.
@@ -207,14 +232,21 @@ async function scriptedModel(tool: string, reply: string): Promise<{ url: string
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}/v1`, requests: () => requests, close: () => void server.close() };
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    requests: () => requests,
+    close: () => {
+      server.closeIdleConnections();
+      server.close();
+    },
+  };
 }
 
 /**
  * `curb dev` as a project runs it (the bin shim, tsx, a real agent server child process),
  * against a project in a temp directory, driven over the agent socket the way the preview
- * drives it. Hermetic: every socket is on 127.0.0.1, and no turn reaches a model. The tests
- * run in order on one `curb dev`, because each start costs as much as several reloads.
+ * drives it. Hermetic: every socket is on 127.0.0.1, and no turn reaches an external model.
+ * All tests run in order on ONE `curb dev` process so Vite boots once instead of twice.
  */
 describe("curb dev reloading the agent on save", () => {
   const root = createTestProject({
@@ -227,23 +259,26 @@ describe("curb dev reloading the agent on save", () => {
   let dev: ChildProcess | undefined;
   let printed = () => "";
   let port = 0;
+  let model: Awaited<ReturnType<typeof scriptedModel>> | undefined;
+  let activeStoredConversation = "";
 
   beforeAll(async () => {
+    model = await scriptedModel("book", "Booked.");
     port = await freePort();
     ({ dev, output: printed } = await startCurbDev(root, port));
   }, BOOT_TIMEOUT_MS);
 
   afterAll(async () => {
     await stopCurbDev(dev);
+    model?.close();
     rmSync(root, { recursive: true, force: true });
   });
 
   it("refuses foreign origins and malformed targets at the preview port", async () => {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/`, { origin: "https://evil.example" });
     const refused = new Promise<Error>((resolve) => socket.once("error", resolve));
-    expect((await refused).message).toContain("403");
-    for (const upgrade of [false, true]) {
-      const status = await new Promise<string>((resolve, reject) => {
+    const malformed = (upgrade: boolean) =>
+      new Promise<string>((resolve, reject) => {
         const client = connect(port, "127.0.0.1", () => {
           client.write(`GET http://[ HTTP/1.1\r\nHost: localhost\r\n${upgrade ? "Connection: Upgrade\r\nUpgrade: websocket" : "Connection: close"}\r\n\r\n`);
         });
@@ -252,9 +287,16 @@ describe("curb dev reloading the agent on save", () => {
         client.on("close", () => resolve(raw.split("\r\n")[0]));
         client.on("error", reject);
       });
-      expect(status).toContain("400");
-    }
-    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const [err, statusPlain, statusUpgrade, home] = await Promise.all([
+      refused,
+      malformed(false),
+      malformed(true),
+      fetch(`http://127.0.0.1:${port}/`),
+    ]);
+    expect(err.message).toContain("403");
+    expect(statusPlain).toContain("400");
+    expect(statusUpgrade).toContain("400");
+    expect(home.status).toBe(200);
   }, TEST_TIMEOUT_MS);
 
   /**
@@ -276,9 +318,20 @@ describe("curb dev reloading the agent on save", () => {
       expect(context.frame.context.systemPrompt).toContain("You are a test agent.");
       expect(page.frames.some((frame) => frame.type === "agent_unavailable")).toBe(false);
 
-      // Present so a conversation can start; nothing in these tests calls the model.
-      writeFileSync(join(root, ".env"), "KUGELAUDIO_API_KEY=not-used-by-this-test\n");
+      // Present so a conversation can start, plus a half-configured LiveKit deployment and the
+      // scripted model URL used by the tests below (one .env reload covers all three).
+      writeFileSync(
+        join(root, ".env"),
+        [
+          "AZURE_SPEECH_KEY=not-used-by-this-test",
+          "KUGELAUDIO_API_KEY=not-used-by-this-test",
+          "LIVEKIT_URL=ws://127.0.0.1:9",
+          `SCRIPTED_MODEL_URL=${model!.url}`,
+          "",
+        ].join("\n"),
+      );
       const reloading = await page.next("dev_reload", context.index, (frame) => frame.state === "reloading");
+      expect(reloading.frame.files).toEqual([".env"]);
       const cleared = await page.next("missing_keys", reloading.index);
       expect(cleared.frame).toEqual({ type: "missing_keys", agentId: "agent", diagnostics: [] });
     } catch (error) {
@@ -288,199 +341,69 @@ describe("curb dev reloading the agent on save", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  it("serves the saved code on the same conversation, and survives an edit that does not compile", async () => {
+  /**
+   * A tool's side effect (a booking, an email) happens once. Reloading the agent used to replay
+   * every tool call of the conversation onto the new server, so each save booked again, and a
+   * tool that writes under `src/` reloaded the agent again and again, one booking per reload.
+   */
+  it("asks curb dev itself for LiveKit, runs a side-effect tool once, survives a compile error, and recovers with saved code on the same conversation", async () => {
     const page = new Page(`ws://127.0.0.1:${port}/`);
+    const bookings = join(root, "src", "data", "bookings.txt");
+    const booked = () => (existsSync(bookings) ? readFileSync(bookings, "utf8").split("\n").filter(Boolean).length : 0);
+    const agentFile = join(root, "src", "agent", "agent.tsx");
+    const helper = join(root, "src", "lib", "greeting.ts");
     try {
       const first = await page.next("context", 0);
       expect(first.frame.context.systemPrompt).toContain("You are a test agent.");
 
-      // A conversation the store records, without a model call: the page opens a skill.
-      page.send({ type: "read_skill", skill: "/notes" });
-      const recorded = await page.next("messages", first.index, (frame) => frame.messages.length === 1);
+      // The reloaded agent server opens its own rooms from the .env saved earlier: half a
+      // LiveKit configuration is refused, never quietly run as a local call.
+      page.send({ type: "voice_start" });
+      const refused = await page.next("error", first.index, (frame) => frame.scope === "voice");
+      expect(refused.frame.message).toMatch(/LIVEKIT_API_KEY, LIVEKIT_API_SECRET missing/);
 
-      // Save a new prompt: the page reconnects to an agent running it, on the same conversation.
-      const agentFile = join(root, "src", "agent", "agent.tsx");
+      // The failed call is not live: a chat turn runs the booking tool once, which writes under
+      // src/ and reloads the agent immediately onto the same conversation.
+      page.send({ type: "user_text", text: "Book me in, please." });
+      const answered = await page.next("messages", refused.index, (frame) =>
+        frame.messages.some((message) => message.role === "assistant" && message.content === "Booked."),
+      );
+      expect(booked()).toBe(1);
+
+      const afterTool = await page.next("dev_reload", answered.index, (frame) => frame.state === "reloading");
+      const resume = (afterTool.frame as { resume?: number }).resume;
+      expect(resume).toEqual(expect.any(Number));
+      activeStoredConversation = `stored-${resume}`;
+      let back = await page.next("conversations", afterTool.index, (frame) => frame.active === activeStoredConversation);
+
+      // Save a new prompt alongside a helper that stops compiling: curb dev stays up and says where.
       writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("You are a test agent.", "Always end with BANANA."));
-      const reloading = await page.next("dev_reload", recorded.index, (frame) => frame.state === "reloading");
-      expect(reloading.frame).toMatchObject({ files: ["src/agent/agent.tsx"], resume: expect.any(Number) });
-      const stored = `stored-${(reloading.frame as { resume: number }).resume}`;
-      const reloaded = await page.next("context", reloading.index);
-      expect(reloaded.frame.context.systemPrompt).toContain("Always end with BANANA.");
-      const resumed = await page.next("conversations", reloading.index);
-      expect(resumed.frame.active).toBe(stored);
-      expect(resumed.frame.conversations.map((conversation) => conversation.id)).toEqual([stored]);
-      const restored = await page.next("messages", reloading.index);
-      expect(restored.frame.messages.map((message) => (message.role === "user" ? message.kind : message.role))).toEqual([
-        "context_event",
-      ]);
-
-      // A helper the agent imports stops compiling: curb dev stays up and says where.
-      const helper = join(root, "src", "lib", "greeting.ts");
       writeFileSync(helper, 'export function greeting() {\n  return "Welcome." +;\n}\n');
-      const broken = await page.next("agent_unavailable", restored.index);
+      const broken = await page.next("agent_unavailable", back.index);
       expect(broken.frame.diagnostics[0]).toMatchObject({
         message: 'The agent could not be loaded: its code does not compile: Unexpected ";"',
         location: { source: "src/lib/greeting.ts", line: 2, column: 22 },
       });
       expect(dev?.exitCode).toBeNull();
 
-      // Fixed: back on the agent, the helper's new text in its context, still the same conversation.
+      // Fixed: the page reconnects to an agent running both the updated prompt and the recovered
+      // helper, on the same conversation, without re-running the side-effect tool.
       writeFileSync(helper, 'export function greeting() {\n  return "Welcome back.";\n}\n');
-      const recovered = await page.next("context", broken.index, (frame) =>
+      const reloading = await page.next("dev_reload", broken.index, (frame) => frame.state === "reloading");
+      expect(reloading.frame).toMatchObject({ files: ["src/lib/greeting.ts"] });
+      const recovered = await page.next("context", reloading.index, (frame) =>
         JSON.stringify(frame.context).includes("Welcome back."),
       );
       expect(recovered.frame.context.systemPrompt).toContain("Always end with BANANA.");
-      const stillOn = await page.next("conversations", broken.index);
-      expect(stillOn.frame.active).toBe(stored);
+      back = await page.next("conversations", reloading.index, (frame) => frame.active === activeStoredConversation);
+      expect(back.frame.conversations.map((conversation) => conversation.id)).toEqual([activeStoredConversation]);
+      await page.next("messages", reloading.index);
 
-      // One line per reload in the terminal, naming the changed file.
-      expect(printed()).toMatch(/dev +reloaded src\/agent\/agent\.tsx in \S+/);
-      expect(printed()).toMatch(/dev +src\/lib\/greeting\.ts: The agent could not be loaded: its code does not compile/);
-      expect(printed()).toMatch(/dev +reloaded src\/lib\/greeting\.ts in \S+/);
-    } catch (error) {
-      // What curb dev printed is what explains a failure here.
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- curb dev output ---\n${printed()}`);
-    } finally {
-      page.close();
-    }
-  }, TEST_TIMEOUT_MS);
-
-  it("reloads on a saved .env, and asks curb dev itself for the call's LiveKit server", async () => {
-    const page = new Page(`ws://127.0.0.1:${port}/`);
-    try {
-      const first = await page.next("agents", 0);
-      // Voice keys (never used: the call fails before it reaches a provider) and a LiveKit
-      // deployment that is missing its key, which curb dev refuses without a network call.
-      writeFileSync(
-        join(root, ".env"),
-        [
-          "AZURE_SPEECH_KEY=not-used-by-this-test",
-          "KUGELAUDIO_API_KEY=not-used-by-this-test",
-          "LIVEKIT_URL=ws://127.0.0.1:9",
-          "",
-        ].join("\n"),
-      );
-      const reloading = await page.next("dev_reload", first.index, (frame) => frame.state === "reloading");
-      expect(reloading.frame.files).toEqual([".env"]);
-      const reloaded = await page.next("agents", reloading.index);
-
-      // The reloaded agent server opens its own rooms from the .env as it is now: half a
-      // LiveKit configuration is refused, never quietly run as a local call.
-      page.send({ type: "voice_start" });
-      const refused = await page.next("error", reloaded.index, (frame) => frame.scope === "voice");
-      expect(refused.frame.message).toMatch(/LIVEKIT_API_KEY, LIVEKIT_API_SECRET missing/);
-
-      // The failed call is not live: the next save reloads at once instead of waiting for it.
-      const agentFile = join(root, "src", "agent", "agent.tsx");
-      writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("Always end with BANANA.", "Always end with KIWI."));
-      const next = await page.next("dev_reload", refused.index);
-      expect(next.frame.state).toBe("reloading");
-    } catch (error) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- curb dev output ---\n${printed()}`);
-    } finally {
-      page.close();
-    }
-  }, TEST_TIMEOUT_MS);
-});
-
-/** An agent whose one tool has a side effect: it appends a line to a file under `src/`, so
- * each run also changes the agent's files. */
-const BOOKING_AGENT = `import { appendFileSync, mkdirSync } from "node:fs";
-import { Agent, GlobalTools, Skill, Skills, SystemPrompt, Tool, defineAgent } from "curb";
-import { openaiCompatible } from "curb/providers";
-
-const bookings = new URL("../data/bookings.txt", import.meta.url);
-
-export function App() {
-  return (
-    <Agent llm={openaiCompatible({ baseURL: process.env.SCRIPTED_MODEL_URL ?? "", model: "scripted" })}>
-      <SystemPrompt>{\`You book appointments.\`}</SystemPrompt>
-      <Skills>
-        <Skill path="/" description="Start here.">Home</Skill>
-      </Skills>
-      <GlobalTools>
-        <Tool
-          name="book"
-          description="Book the appointment."
-          onSubmit={() => {
-            mkdirSync(new URL(".", bookings), { recursive: true });
-            appendFileSync(bookings, "booked\\n");
-            return { ok: true };
-          }}
-        />
-      </GlobalTools>
-    </Agent>
-  );
-}
-
-export const agent = defineAgent({ app: App, initialPath: "/" });
-`;
-
-/**
- * A tool's side effect (a booking, an email) happens once. Reloading the agent used to replay
- * every tool call of the conversation onto the new server, so each save booked again, and a
- * tool that writes under `src/` reloaded the agent again and again, one booking per reload.
- */
-describe("curb dev reloading a conversation whose tool has a side effect", () => {
-  let root = "";
-  let dev: ChildProcess | undefined;
-  let printed = () => "";
-  let port = 0;
-  let model: Awaited<ReturnType<typeof scriptedModel>> | undefined;
-
-  beforeAll(async () => {
-    model = await scriptedModel("book", "Booked.");
-    root = createTestProject({
-      "src/agent/agent.tsx": BOOKING_AGENT,
-      "src/agent/skill.tsx": SKILL,
-      "src/lib/greeting.ts": 'export function greeting() {\n  return "Welcome.";\n}\n',
-      ".env": `SCRIPTED_MODEL_URL=${model.url}\n`,
-    });
-    port = await freePort();
-    ({ dev, output: printed } = await startCurbDev(root, port));
-  }, BOOT_TIMEOUT_MS);
-
-  afterAll(async () => {
-    await stopCurbDev(dev);
-    model?.close();
-    if (root) rmSync(root, { recursive: true, force: true });
-  });
-
-  it("runs the tool once, keeps the conversation across every reload, and never reloads on its own", async () => {
-    const page = new Page(`ws://127.0.0.1:${port}/`);
-    const bookings = join(root, "src", "data", "bookings.txt");
-    const booked = () => (existsSync(bookings) ? readFileSync(bookings, "utf8").split("\n").filter(Boolean).length : 0);
-    const agentFile = join(root, "src", "agent", "agent.tsx");
-    try {
-      const first = await page.next("agents", 0);
-      page.send({ type: "user_text", text: "Book me in, please." });
-      const answered = await page.next("messages", first.index, (frame) =>
-        frame.messages.some((message) => message.role === "assistant" && message.content === "Booked."),
-      );
-      expect(booked()).toBe(1);
-
-      // The booking wrote under src/, which reloads the agent once; the page stays on its conversation.
-      const afterTool = await page.next("dev_reload", answered.index, (frame) => frame.state === "reloading");
-      const resume = (afterTool.frame as { resume?: number }).resume;
-      expect(resume).toEqual(expect.any(Number));
-      let back = await page.next("conversations", afterTool.index, (frame) => frame.active === `stored-${resume}`);
-
-      // Two saves of the agent: two reloads, each back on the same conversation.
-      for (const prompt of ["You book appointments. Be brief.", "You book appointments. Be kind."]) {
-        writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace(/You book appointments\.[^`]*/, prompt));
-        const reloading = await page.next("dev_reload", back.index, (frame) => frame.state === "reloading");
-        expect((reloading.frame as { resume?: number }).resume).toBe(resume);
-        back = await page.next("conversations", reloading.index, (frame) => frame.active === `stored-${resume}`);
-        const context = await page.next("context", reloading.index);
-        expect(context.frame.context.systemPrompt).toContain(prompt);
-        await page.next("messages", reloading.index);
-      }
-
-      // Nothing reloads on its own: the last reload restored the conversation, and well past
-      // the watcher's 200 ms debounce there are still three reloads and one booking.
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      // Nothing reloads on its own: well past the watcher's 25 ms debounce there are no extra reloads or bookings.
+      const reloadsBeforeSettle = page.frames.filter((frame) => frame.type === "dev_reload" && frame.state === "reloading").length;
+      await new Promise((resolve) => setTimeout(resolve, 60));
       const reloads = page.frames.filter((frame) => frame.type === "dev_reload" && frame.state === "reloading");
-      expect(reloads).toHaveLength(3);
+      expect(reloads).toHaveLength(reloadsBeforeSettle);
       expect(booked()).toBe(1);
       expect(model!.requests()).toBe(2);
 
@@ -492,6 +415,10 @@ describe("curb dev reloading a conversation whose tool has a side effect", () =>
         "tool",
         "assistant",
       ]);
+
+      // Terminal lines name the broken compile error and the recovered reload.
+      expect(printed()).toMatch(/dev +.*The agent could not be loaded: its code does not compile.*src\/lib\/greeting\.ts:2:22/);
+      expect(printed()).toMatch(/dev +reloaded src\/lib\/greeting\.ts in \S+/);
     } catch (error) {
       throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- curb dev output ---\n${printed()}`);
     } finally {

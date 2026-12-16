@@ -1,5 +1,5 @@
 import type { Room } from "@livekit/rtc-node";
-import type { AgentFirstTurn } from "../../config.js";
+import type { AgentFirstTurn, AgentTurnTaking } from "../../config.js";
 import type { AgentSessionBundle } from "../connection.js";
 import type { ConversationClips } from "./livekit-host/clip-store.js";
 import type { CallReporter } from "../../hosted/call-reporter.js";
@@ -28,6 +28,8 @@ export type VoiceSessionStartOptions = {
   firstTurn?: AgentFirstTurn;
   /** The project's changes to the session: the agent's `defineAgent({ pipeline })`. */
   pipeline?: VoicePipeline;
+  /** When a caller's turn is over: the agent's `defineAgent({ turnTaking })`. */
+  turnTaking?: AgentTurnTaking;
   env?: NodeJS.ProcessEnv;
   /** Called exactly once after the room/session has closed. */
   onClosed?: () => void;

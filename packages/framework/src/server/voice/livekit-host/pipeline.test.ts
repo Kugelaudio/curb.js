@@ -1,7 +1,9 @@
 import { llm, voice } from "@livekit/agents";
 import { describe, expect, it } from "vitest";
 import { AgentInfoStore } from "../../../info-store.js";
+import { kugelaudio } from "../../../providers.js";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
+import { LoudnessVAD } from "../../../test-fixtures/relay-voice.js";
 import { CurbVoiceAgent } from "./curb-agent.js";
 import { startVoiceAgent, type VoiceAgentStartOptions } from "./host.js";
 import { voiceAgentClass, voiceSessionOptions, type VoicePipeline, type VoiceSessionOptions } from "./pipeline.js";
@@ -119,11 +121,117 @@ describe("a project's voice pipeline", () => {
       },
       client: { bind() {} },
       providers: { stt: {}, tts: {} },
-      vad: {},
+      vad: new LoudnessVAD(),
       pipeline,
     } as unknown as VoiceAgentStartOptions);
 
     await expect(start).rejects.toBe(reached);
     expect(steps).toEqual(["agent", "session vad", "onSession room-1"]);
+  });
+
+  // LiveKit starts a reply on every STT final unless told not to, and Curb's llmNode runs the
+  // whole turn: a reply LiveKit later discards (the caller kept talking) has already run its
+  // tools and written its user message to the history, which the model then sees twice.
+  it("starts no reply on a turn that is not over", async () => {
+    const reached = new Error("the session was built");
+    let built: voice.AgentSession | undefined;
+    const pipeline: VoicePipeline = {
+      onSession: ({ session }) => {
+        built = session;
+        throw reached;
+      },
+    };
+    const start = startVoiceAgent({
+      room: {},
+      roomName: "room-1",
+      bundle: {
+        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+        session: { spanAttributes: () => ({}) },
+      },
+      client: { bind() {} },
+      providers: { stt: {}, tts: {} },
+      vad: new LoudnessVAD(),
+      pipeline,
+    } as unknown as VoiceAgentStartOptions);
+
+    await expect(start).rejects.toBe(reached);
+    // What LiveKit resolved and reads before each preemptive reply.
+    expect(built?.sessionOptions.turnHandling.preemptiveGeneration.enabled).toBe(false);
+  });
+
+  it("ends a turn after the agent's turnTaking.pauseMs, else VOICE_ENDPOINTING_MIN_MS, else 300 ms", async () => {
+    const reached = new Error("the session was built");
+    const minDelayOf = async (extra: Partial<VoiceAgentStartOptions>) => {
+      let endpointing: unknown;
+      const start = startVoiceAgent({
+        room: {},
+        roomName: "room-1",
+        bundle: {
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          session: { spanAttributes: () => ({}) },
+        },
+        client: { bind() {} },
+        providers: { stt: {}, tts: {} },
+        vad: new LoudnessVAD(),
+        pipeline: {
+          session: (current: VoiceSessionOptions) => {
+            endpointing = current.turnHandling?.endpointing;
+            return current;
+          },
+          onSession: () => {
+            throw reached;
+          },
+        },
+        ...extra,
+      } as unknown as VoiceAgentStartOptions);
+      await expect(start).rejects.toBe(reached);
+      return endpointing;
+    };
+    expect(await minDelayOf({ env: {} })).toEqual({ minDelay: 300, maxDelay: 3000 });
+    expect(await minDelayOf({ env: { VOICE_ENDPOINTING_MIN_MS: "800" } })).toEqual({ minDelay: 800, maxDelay: 3000 });
+    expect(await minDelayOf({ env: { VOICE_ENDPOINTING_MIN_MS: "800" }, turnTaking: { endOfTurn: "pause", pauseMs: 450 } })).toEqual({
+      minDelay: 450,
+      maxDelay: 3000,
+    });
+  });
+
+  // A final at every pause would start a whole Curb turn, tools included, on each one.
+  it("keeps LiveKit's early replies off whatever ends the turn", async () => {
+    const reached = new Error("the session was built");
+    const turnHandlingOf = async (extra: Partial<VoiceAgentStartOptions>) => {
+      let turnHandling: VoiceSessionOptions["turnHandling"];
+      const start = startVoiceAgent({
+        room: {},
+        roomName: "room-1",
+        bundle: {
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          session: { spanAttributes: () => ({}) },
+        },
+        client: { bind() {} },
+        providers: { stt: {}, tts: {} },
+        vad: new LoudnessVAD(),
+        env: {},
+        pipeline: {
+          session: (current: VoiceSessionOptions) => {
+            turnHandling = current.turnHandling;
+            return current;
+          },
+          onSession: () => {
+            throw reached;
+          },
+        },
+        ...extra,
+      } as unknown as VoiceAgentStartOptions);
+      await expect(start).rejects.toBe(reached);
+      return turnHandling;
+    };
+    for (const turnTaking of [undefined, { endOfTurn: "auto" as const }, { endOfTurn: "pause" as const }, { endOfTurn: kugelaudio.turn() }]) {
+      const turnHandling = await turnHandlingOf(turnTaking ? { turnTaking } : {});
+      expect(turnHandling).toMatchObject({
+        turnDetection: "vad",
+        endpointing: { minDelay: 300, maxDelay: 3000 },
+        preemptiveGeneration: { enabled: false },
+      });
+    }
   });
 });

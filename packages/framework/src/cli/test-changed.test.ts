@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { says, tasksBundle, steps } from "../test-fixtures/tasks.js";
 import { createTestProject } from "./test-project.js";
 import { parseTestArgs, testCommand, type TestHost, type TestReport } from "./test.js";
@@ -25,26 +25,35 @@ const META = `export const meta = { title: "Orders", description: "Use for order
 
 describe("curb test --changed", () => {
   const roots: string[] = [];
-  afterEach(() => {
+  afterAll(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  /** A project in git, with one commit: the agent, a skill "orders" with its scenario, and a
-   * scenario at the agent level. */
-  function repository() {
-    const root = createTestProject({
-      ".gitignore": "node_modules\n.curb\n",
-      "src/agent/agent.tsx": "export default function App() { return null; }\n",
-      "src/agent/orders/skill.tsx": `${META}export default function Orders() { return null; }\n`,
-      "src/agent/orders/orders.scenario.ts": SCRIPTED("orders"),
-      "src/agent/greets.scenario.ts": SCRIPTED("greets"),
-    });
-    roots.push(root);
-    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const files = {
+    ".gitignore": "node_modules\n.curb\n",
+    "src/agent/agent.tsx": "export default function App() { return null; }\n",
+    "src/agent/orders/skill.tsx": `${META}export default function Orders() { return null; }\n`,
+    "src/agent/orders/orders.scenario.ts": SCRIPTED("orders"),
+    "src/agent/greets.scenario.ts": SCRIPTED("greets"),
+  };
+  let baseline: string;
+  beforeAll(() => {
+    baseline = createTestProject(files);
+    roots.push(baseline);
+    const git = (...args: string[]) => execFileSync("git", ["-C", baseline, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     git("init", "-q", "-b", "main");
+    // repository() copies .git immediately after the commits. A detached Git
+    // maintenance process can remove its lock while cpSync is reading it.
+    git("config", "--local", "maintenance.auto", "false");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "empty");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "agent");
+  });
+
+  function repository() {
+    const root = createTestProject(files);
+    roots.push(root);
+    cpSync(join(baseline, ".git"), join(root, ".git"), { recursive: true });
     return { root, write: (path: string, text: string) => writeFileSync(join(root, path), text) };
   }
 

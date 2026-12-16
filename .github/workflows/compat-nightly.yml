@@ -1,0 +1,61 @@
+name: compat-nightly
+
+# Node 24 Linux and macOS Node 22.12 compatibility checks. Moved off every push to main so
+# test.yml stays a single fast Linux Node 22.12 job while still proving cross-version and
+# cross-OS compatibility nightly and on manual dispatch.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-node24:
+    name: compat (Linux, Node 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - run: npm test
+      - run: npm run check:examples
+      - run: npm run check:compat
+      - run: npm run check:independence
+      - run: npm run smoke:self-host
+      - run: npm run build
+
+  macos-node22:
+    name: compat (macOS, Node 22.12)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.12'
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - run: npm test --workspace packages/framework
+      - run: npm test --workspace packages/create-curb.js

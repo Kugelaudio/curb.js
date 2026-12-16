@@ -57,7 +57,8 @@ npm test        # framework test suite
   runs before they start, so the checks show as waiting until then. They run on GitHub-hosted
   runners with no access to this repository's secrets.
 - **Every check must pass:** `pr-rules` checks the title and body, `test` runs the suites the change
-  affects, and `gate` passes only when everything it needs passed.
+  affects, and `gate` fails unless everything it needs passed. When it all did, `gate` shows as
+  skipped, which counts as passed.
 - **Only maintainers merge,** and always as a squash: the whole pull request becomes one commit on
   `main` that takes its title. Push fixes for review comments to the same branch; there is no need
   to squash or force-push yourself.

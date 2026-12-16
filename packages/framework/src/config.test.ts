@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defineAgent, openingLineOf, type AgentDefinition } from "./config.js";
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
+import { kugelaudio } from "./providers.js";
 
 /**
  * `defineAgent` refuses a configuration no call could run with. A scaffold placeholder in the
@@ -58,6 +59,63 @@ describe("defineAgent({ firstTurn })", () => {
     const unknown = firstTurnError("assistant");
     expect(unknown?.message).toBe('defineAgent({ firstTurn: "assistant" }) is not a way to open a conversation.');
     expect(unknown?.fix).toContain('{ say: "<the exact opening line>" }');
+  });
+});
+
+describe("defineAgent({ turnTaking })", () => {
+  /** The authoring error `defineAgent` throws for a `turnTaking`, or null when it accepts it. */
+  function turnTakingError(turnTaking: unknown) {
+    try {
+      defineAgent({ app: App, turnTaking } as AgentDefinition);
+      return null;
+    } catch (error) {
+      expect(error).toBeInstanceOf(AgentAuthoringError);
+      return (error as AgentAuthoringError).diagnostic;
+    }
+  }
+
+  it("takes who ends the caller's turn and the pause it ends after, each on its own", () => {
+    for (const turnTaking of [undefined, {}, { endOfTurn: "auto" }, { endOfTurn: "pause" }, { pauseMs: 0 }, { endOfTurn: "pause", pauseMs: 450 }]) {
+      expect(turnTakingError(turnTaking)).toBeNull();
+    }
+  });
+
+  it("takes KugelTurn by name, with or without its level", () => {
+    for (const endOfTurn of [kugelaudio.turn(), kugelaudio.turn({ level: "responsive" }), kugelaudio.turn({ level: "conservative" })]) {
+      expect(turnTakingError({ endOfTurn })).toBeNull();
+      expect(turnTakingError({ endOfTurn, pauseMs: 200 })).toBeNull();
+    }
+  });
+
+  it("refuses a turn descriptor it could not run, even one written by hand", () => {
+    const cases: Array<[unknown, string]> = [
+      [{ provider: "kugelaudio", kind: "turn", options: { level: "fast" } }, 'kugelaudio.turn({ level: "fast" }) is neither "responsive" nor "conservative"'],
+      [{ provider: "kugelaudio", kind: "turn", options: { pauseMs: 300 } }, "kugelaudio.turn({ pauseMs }) is not an option of KugelTurn: it takes level"],
+      [{ provider: "deepgram", kind: "turn", options: {} }, 'A turn descriptor of provider "deepgram" is not one Curb knows'],
+    ];
+    for (const [endOfTurn, message] of cases) {
+      const diagnostic = turnTakingError({ endOfTurn });
+      expect(diagnostic?.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
+      expect(diagnostic?.message).toContain(message);
+    }
+  });
+
+  it("refuses a value no call could run with, naming it and the options there are", () => {
+    const cases: Array<[unknown, string]> = [
+      ["pause", "is not an object of turn-taking options"],
+      [{ endOfTurn: "vad" }, 'endOfTurn: "vad" } }) is neither "auto", "pause" nor kugelaudio.turn()'],
+      [{ endOfTurn: kugelaudio.stt() }, 'is neither "auto", "pause" nor kugelaudio.turn()'],
+      [{ pauseMs: -1 }, "pauseMs: -1 } }) is not a number of milliseconds"],
+      [{ pauseMs: "300" }, "is not a number of milliseconds"],
+      [{ pauseMs: Number.NaN }, "is not a number of milliseconds"],
+      [{ minDelay: 300 }, "turnTaking: { minDelay } }) is not a turnTaking option: it takes endOfTurn and pauseMs"],
+    ];
+    for (const [turnTaking, message] of cases) {
+      const diagnostic = turnTakingError(turnTaking);
+      expect(diagnostic?.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
+      expect(diagnostic?.message).toContain(message);
+      expect(diagnostic?.fix).toContain('endOfTurn: "auto" | "pause" | kugelaudio.turn()');
+    }
   });
 });
 

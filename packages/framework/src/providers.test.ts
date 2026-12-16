@@ -103,6 +103,42 @@ describe("curb/providers factories", () => {
   });
 });
 
+describe("kugelaudio.turn", () => {
+  it("names KugelTurn as a plain descriptor, with the level when one is given", () => {
+    expect(kugelaudio.turn()).toEqual({ provider: "kugelaudio", kind: "turn", options: {} });
+    expect(kugelaudio.turn({})).toEqual({ provider: "kugelaudio", kind: "turn", options: {} });
+    expect(kugelaudio.turn({ level: undefined })).toEqual({ provider: "kugelaudio", kind: "turn", options: {} });
+    expect(kugelaudio.turn({ level: "conservative" })).toEqual({
+      provider: "kugelaudio",
+      kind: "turn",
+      options: { level: "conservative" },
+    });
+    // It crosses to a call's worker as JSON, like the other descriptors.
+    expect(JSON.parse(JSON.stringify(kugelaudio.turn({ level: "responsive" })))).toEqual(kugelaudio.turn({ level: "responsive" }));
+  });
+
+  it("refuses an option KugelTurn does not have, where it is written", () => {
+    const cases: Array<[unknown, string]> = [
+      [{ level: "fast" }, 'kugelaudio.turn({ level: "fast" }) is neither "responsive" nor "conservative".'],
+      [{ pauseMs: 300 }, "kugelaudio.turn({ pauseMs }) is not an option of KugelTurn: it takes level."],
+      ["conservative", 'kugelaudio.turn("conservative") is not an object of options.'],
+    ];
+    for (const [options, message] of cases) {
+      let thrown: unknown;
+      try {
+        kugelaudio.turn(options as never);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(AgentAuthoringError);
+      const diagnostic = (thrown as AgentAuthoringError).diagnostic;
+      expect(diagnostic.code).toBe(AUTHORING_DIAGNOSTIC_CODES.invalidProp);
+      expect(diagnostic.message).toBe(message);
+      expect(diagnostic.fix).toBe('Use kugelaudio.turn(), or kugelaudio.turn({ level: "responsive" | "conservative" }).');
+    }
+  });
+});
+
 describe("kugelaudio.llm sampling", () => {
   function kugelRefusal(options: Record<string, unknown>) {
     try {

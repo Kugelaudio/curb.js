@@ -8,6 +8,7 @@ import { isTimeZone } from "./llm/localized.js";
 import type { McpServerConfig } from "./mcp/config.js";
 import type { AgentRoute } from "./routing.js";
 import type { VoicePipeline } from "./server/voice/livekit-host/pipeline.js";
+import { isTurnDescriptor, turnDescriptorIssue, type TurnDescriptor } from "./turn-descriptor.js";
 
 /** Dev-dashboard hints. Purely cosmetic — never sent to the LLM. */
 export type AgentPreviewHints = {
@@ -26,6 +27,23 @@ export type AgentOpeningLine = string | ((info: AgentInfo) => string);
 /** Who opens a conversation: the caller (`"user"`), a greeting the model writes (`"agent"`), or
  * exactly the line given (`{ say }`). */
 export type AgentFirstTurn = "user" | "agent" | { say: AgentOpeningLine };
+
+/**
+ * When a caller's turn is over in a voice call, with any speech-to-text. A turn ends once the
+ * caller has paused for `pauseMs` and the speech-to-text has sent the turn's text.
+ */
+export type AgentTurnTaking = {
+  /** Who decides that the caller has finished. `"auto"` (default): the speech-to-text, when it
+   * has a model for it (KugelTurn in `kugelaudio.stt()`); with any other, the pause. `"pause"`:
+   * always the pause, heard by Curb's own voice detector. The agent then answers sooner with
+   * `kugelaudio.stt()`, also after a pause in the middle of a sentence. `kugelaudio.turn()`
+   * from `curb/providers`: KugelTurn, with its options; it needs `kugelaudio.stt()`. */
+  endOfTurn?: "auto" | "pause" | TurnDescriptor;
+  /** How long the caller must be silent before the turn can end, in ms. Default 300, or
+   * `VOICE_ENDPOINTING_MIN_MS`. The voice detector needs 200 ms to hear a pause, so a lower
+   * value acts as 200. */
+  pauseMs?: number;
+};
 
 /**
  * Everything a framework user can tune without touching agent code. Part of
@@ -49,6 +67,10 @@ export type AgentConfig = {
    * that line and no model call: wording that must not vary, such as a legal notice.
    * Default: `"user"`. */
   firstTurn?: AgentFirstTurn;
+  /** When a caller's turn is over: who decides it and after how long a pause. Applies to
+   * voice calls with any speech-to-text; a speech-to-speech model (`<Agent s2s>`) decides
+   * that itself. Default: `{ endOfTurn: "auto", pauseMs: 300 }`. */
+  turnTaking?: AgentTurnTaking;
   /** Changes to the LiveKit pipeline: its session options, its agent class, its events.
    * Applies to voice calls only. A module this imports stays free of runtime imports from
    * `curb/orchestration`, because the agent also loads where those cannot. */
@@ -181,13 +203,50 @@ function openingLine(say: AgentOpeningLine, info: AgentInfo): string {
   );
 }
 
+/** Refuse a `turnTaking` no call could run with, before the first call does. */
+function assertTurnTaking(definition: AgentDefinition): void {
+  const turnTaking: unknown = definition.turnTaking;
+  if (turnTaking === undefined) return;
+  const fail = (message: string): AgentAuthoringError =>
+    new AgentAuthoringError({
+      code: AUTHORING_DIAGNOSTIC_CODES.invalidProp,
+      severity: "error",
+      message,
+      location: { source: "src/agent/agent.tsx", component: "defineAgent" },
+      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds> }; both are optional.',
+    });
+  if (typeof turnTaking !== "object" || turnTaking === null || Array.isArray(turnTaking)) {
+    throw fail(`defineAgent({ turnTaking: ${JSON.stringify(turnTaking)} }) is not an object of turn-taking options.`);
+  }
+  const extra = Object.keys(turnTaking).filter((key) => key !== "endOfTurn" && key !== "pauseMs");
+  if (extra.length > 0) {
+    throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn and pauseMs.`);
+  }
+  const { endOfTurn, pauseMs } = turnTaking as { endOfTurn?: unknown; pauseMs?: unknown };
+  if (isTurnDescriptor(endOfTurn)) {
+    const issue = turnDescriptorIssue(endOfTurn);
+    if (issue) throw fail(`defineAgent({ turnTaking: { endOfTurn } }): ${issue}`);
+  } else if (endOfTurn !== undefined && endOfTurn !== "auto" && endOfTurn !== "pause") {
+    throw fail(
+      `defineAgent({ turnTaking: { endOfTurn: ${JSON.stringify(endOfTurn)} } }) is neither "auto", "pause" nor kugelaudio.turn().`,
+    );
+  }
+  if (pauseMs !== undefined && !(typeof pauseMs === "number" && Number.isFinite(pauseMs) && pauseMs >= 0)) {
+    throw fail(
+      `defineAgent({ turnTaking: { pauseMs: ${JSON.stringify(pauseMs) ?? String(pauseMs)} } }) is not a number of milliseconds, 0 or more.`,
+    );
+  }
+}
+
 /** Identity helper that gives the definition full type checking and
  * autocomplete at the definition site. Also catches a time zone that does
- * not exist, a `firstTurn` no conversation can open with, goals or experiments
+ * not exist, a `firstTurn` no conversation can open with, a `turnTaking` no call could run
+ * with, goals or experiments
  * no platform could evaluate or assign, and a hook that is not a function. */
 export function defineAgent(definition: AgentDefinition): AgentDefinition {
   assertTimeZone(definition);
   assertFirstTurn(definition);
+  assertTurnTaking(definition);
   assertGoals(definition.goals);
   assertExperiments(definition.experiments);
   assertHooks(definition);

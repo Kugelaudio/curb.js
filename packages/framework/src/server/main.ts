@@ -1,8 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { Room } from "@livekit/rtc-node";
-import { AgentAuthoringError, type AuthoringDiagnostic } from "../authoring.js";
+import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES, type AuthoringDiagnostic } from "../authoring.js";
 import { getMcpManager, setMcpOAuthCallbackUrl, setMcpOAuthSignInUrl } from "../mcp/manager.js";
 import { createAgentRuntime, ensureHostPrerequisites, getHostedAgent, listAgentIds } from "./bootstrap.js";
 import {
@@ -43,16 +42,14 @@ import {
 } from "./protocol.js";
 import { s2sCredentialDiagnostic } from "../s2s-diagnostics.js";
 import type { AgentSiteRuntime } from "../runtime.js";
-import { describeMissingVoiceEnv } from "./voice/providers.js";
+import { describeMissingVoiceEnv, VoiceProviderError } from "./voice/providers.js";
+import { turnTakingIssue } from "./voice/turn-taking.js";
+import type { AgentTurnTaking } from "../config.js";
 import type { ProviderSettings } from "../session-settings.js";
-import { synthesizeWav } from "./voice/synthesize.js";
-import { VoiceProviderError } from "./voice/providers.js";
 import type { VoiceCallRoom } from "./voice/call-room.js";
-import { startVoiceAgent } from "./voice/livekit-host/host.js";
-import { livekitCallRoom } from "./voice/livekit-host/livekit-call-room.js";
-import { attachClientMessages, type ClientMessageBridge } from "./voice/livekit-host/messages.js";
+import type { ClientMessageBridge } from "./voice/livekit-host/messages.js";
 import { openLivekitRoom, type LivekitRoomTicket } from "./voice/livekit-host/rooms.js";
-import { LocalVoiceCalls } from "./voice/local-host/local-call-room.js";
+import type { LocalVoiceCalls } from "./voice/local-host/local-call-room.js";
 import type { VoiceSessionHandle } from "./voice/orchestration.js";
 import type { VoiceTransport } from "./protocol.js";
 import { llmCredentialDiagnostic } from "../llm/ai-sdk.js";
@@ -156,6 +153,7 @@ async function handleTtsRequest(
     }
     // The agent did not render at boot, so there is no voice to speak with: say why.
     if (settings instanceof Error) throw new VoiceProviderError(settings.message);
+    const { synthesizeWav } = await import("./voice/synthesize.js");
     const wav = await synthesizeWav(body.text, settings.tts);
     res.writeHead(200, { "content-type": "audio/wav", "content-length": wav.length });
     res.end(wav);
@@ -219,14 +217,31 @@ const NO_CLIENT_APP: ClientMessageBridge = { bind: () => undefined, detach: () =
 /** The agent's side of a LiveKit room `ticket` names, joined. */
 /** Why no call can start on these settings: an `<Agent s2s>` needs its model, any other agent
  * its speech providers. */
-function callEnvIssue(settings: Pick<AgentSiteRuntime["settings"], "current" | "s2s">): string | null {
+function callEnvIssue(
+  settings: Pick<AgentSiteRuntime["settings"], "current" | "s2s">,
+  agent: { definition: { turnTaking?: AgentTurnTaking }; diagnostics: readonly AuthoringDiagnostic[] },
+): string | null {
   const s2s = settings.s2s();
-  if (!s2s) return describeMissingVoiceEnv(settings.current());
+  // A speech-to-speech model decides the end of a turn itself: `turnTaking` is not its setting.
+  if (!s2s) {
+    // A skill's stt is built only when the call opens that skill: its conflict is refused now.
+    const conflict = agent.diagnostics.find((diagnostic) => diagnostic.code === AUTHORING_DIAGNOSTIC_CODES.turnTakingConflict);
+    return (
+      describeMissingVoiceEnv(settings.current()) ??
+      turnTakingIssue(settings.current().stt, agent.definition.turnTaking?.endOfTurn) ??
+      (conflict ? `${conflict.message} ${conflict.fix}` : null)
+    );
+  }
   const issue = s2sCredentialDiagnostic(s2s, process.env);
   return issue && `${issue.message} ${issue.fix}`;
 }
 
 async function joinLivekitRoom(ticket: LivekitRoomTicket): Promise<BrowserCall> {
+  const [{ Room }, { livekitCallRoom }, { attachClientMessages }] = await Promise.all([
+    import("@livekit/rtc-node"),
+    import("./voice/livekit-host/livekit-call-room.js"),
+    import("./voice/livekit-host/messages.js"),
+  ]);
   const room = new Room();
   await room.connect(ticket.agent.url, ticket.agent.token, { autoSubscribe: true, dynacast: false });
   return {
@@ -275,22 +290,25 @@ function openLocalCall(calls: LocalVoiceCalls): BrowserCall {
 const createVoiceHostAdapter = (options: {
   registrar: CallRegistrar | null;
   openRoom: () => Promise<LivekitRoomTicket | null>;
-  localCalls: LocalVoiceCalls;
+  getLocalCalls: () => Promise<LocalVoiceCalls>;
   activity: ServerActivity;
 }): VoiceHostAdapter => ({
   start: async ({ bundle, agentId, onClosed }) => {
     // `curb dev` shows an agent whose LLM has no key; a call on it could only apologise.
     const llmIssue = llmCredentialDiagnostic(bundle.runtime.settings.current().llm);
     if (llmIssue) throw new Error(`${llmIssue.message} ${llmIssue.fix}`);
-    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings);
+    const hosted = await getHostedAgent(agentId);
+    const voiceEnvIssue = callEnvIssue(bundle.runtime.settings, hosted);
     if (voiceEnvIssue) throw new Error(voiceEnvIssue);
     // Counted before the room exists: a reload must not cut a call that is still opening.
     const callKey = randomUUID();
     options.activity.callStarted(callKey);
     try {
-      const ticket = await options.openRoom();
-      const hosted = await getHostedAgent(agentId);
-      const browserCall = ticket ? await joinLivekitRoom(ticket) : openLocalCall(options.localCalls);
+      const [ticket, { startVoiceAgent }] = await Promise.all([
+        options.openRoom(),
+        import("./voice/livekit-host/host.js"),
+      ]);
+      const browserCall = ticket ? await joinLivekitRoom(ticket) : openLocalCall(await options.getLocalCalls());
       const { room, client } = browserCall;
       const roomName = room.name;
       let handle: VoiceSessionHandle;
@@ -302,6 +320,7 @@ const createVoiceHostAdapter = (options: {
             bundle,
             firstTurn: hosted.definition.firstTurn,
             pipeline: hosted.definition.pipeline,
+            turnTaking: hosted.definition.turnTaking,
             client,
             ...(call.reporter === undefined ? {} : { reporter: call.reporter }),
             // Keep clips reachable for a while after hangup — the transcript stays
@@ -463,7 +482,7 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
   let defaultCallIssue: string | null = null;
   const defaultSettings: ProviderSettings | Error = await createAgentRuntime().then(
     ({ runtime }) => {
-      defaultCallIssue = callEnvIssue(runtime.settings);
+      defaultCallIssue = callEnvIssue(runtime.settings, defaultAgent);
       return runtime.settings.current();
     },
     (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
@@ -478,12 +497,20 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
   const mcp = getMcpManager();
   mcp.onChange(() => activity.signInsInProgress(mcp.signInsInProgress().length));
   // Browser calls without a LiveKit run on the page's socket, attached on the local voice path.
-  const localCalls = new LocalVoiceCalls();
+  // Loaded lazily so text-only dev boots and reloads do not pay the @livekit/agents import cost.
+  let localCalls: LocalVoiceCalls | null = null;
+  const getLocalCalls = async (): Promise<LocalVoiceCalls> => {
+    if (!localCalls) {
+      const { LocalVoiceCalls } = await import("./voice/local-host/local-call-room.js");
+      localCalls = new LocalVoiceCalls();
+    }
+    return localCalls;
+  };
   const voiceHostAdapter = createVoiceHostAdapter({
     registrar: management?.registrar ?? null,
     // The environment as it is now: `curb dev` loads the project's .env into this process.
     openRoom: () => openLivekitRoom(process.env),
-    localCalls,
+    getLocalCalls,
     activity,
   });
   /** Conversation recordings being finished after their page left; reload() waits for them. */
@@ -544,6 +571,10 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
       return;
     }
     if (url.pathname === AGENT_HTTP_PATHS.localVoice) {
+      if (!localCalls) {
+        socket.end("HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\n\r\nNo local call open.\n");
+        return;
+      }
       localCalls.upgrade(wss, request, socket, head);
       return;
     }

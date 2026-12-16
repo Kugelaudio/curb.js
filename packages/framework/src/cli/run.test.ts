@@ -3,7 +3,8 @@ import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RUN_USAGE, runScript } from "./run.js";
 import { createTestProject } from "./test-project.js";
 
 /**
@@ -39,7 +40,15 @@ async function helloEndpoint() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { origin: `http://127.0.0.1:${port}`, requests: () => requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    requests: () => requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeIdleConnections();
+      }),
+  };
 }
 
 const AGENT = `import { Agent, SystemPrompt, defineAgent } from "curb";
@@ -98,42 +107,33 @@ function curb(cwd: string, args: string[], env: Record<string, string>, program 
 }
 
 describe("curb run", () => {
-  const roots: string[] = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-  });
-
-  it("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
+  it.concurrent("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
     const endpoint = await helloEndpoint();
+    const root = createTestProject({
+      "src/agent/agent.tsx": AGENT,
+      "scripts/greets.tsx": SCRIPT,
+      ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
+    });
     try {
-      const root = createTestProject({
-        "src/agent/agent.tsx": AGENT,
-        "scripts/greets.tsx": SCRIPT,
-        ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
-      });
-      roots.push(root);
-
-      const passed = await curb(root, ["run", "scripts/greets.tsx", "0", "--help"], {});
-      expect(passed.status, passed.stderr).toBe(0);
-      const [first, ...rest] = passed.stdout.split("\n");
-      expect(JSON.parse(first!)).toEqual({ reply: "Hello there.", argv: ["0", "--help"], note: "jsx" });
+      // Passing "3" verifies both that report(...) returned 0 (0 + 3 = 3) and that the script's
+      // non-zero process.exitCode is forwarded as the CLI command's exit code in one spawn.
+      const result = await curb(root, ["run", "scripts/greets.tsx", "3", "--help"], {});
+      expect(result.status, result.stderr).toBe(3);
+      const [first, ...rest] = result.stdout.split("\n");
+      expect(JSON.parse(first!)).toEqual({ reply: "Hello there.", argv: ["3", "--help"], note: "jsx" });
       expect(rest.join("\n")).toBe('--- greets\n  pass  said "hello there": turn 1\nPASS greets\n1 of 1 passed.\n');
       expect(endpoint.requests()).toBeGreaterThan(0);
-
-      // The script's exit code is the command's.
-      const failed = await curb(root, ["run", "scripts/greets.tsx", "3"], {});
-      expect(failed.status).toBe(3);
     } finally {
       await endpoint.close();
+      rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
 
-  it("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
+  it.concurrent("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
     const endpoint = await helloEndpoint();
-    try {
-      const root = createTestProject({
-        "src/agent/agent.tsx": DESK,
-        "src/agent/desk.test.ts": `import { startCall } from "curb/testing";
+    const root = createTestProject({
+      "src/agent/agent.tsx": DESK,
+      "src/agent/desk.test.ts": `import { startCall } from "curb/testing";
 import { expect, it } from "vitest";
 
 it("books through a call", async () => {
@@ -141,35 +141,44 @@ it("books through a call", async () => {
   const turn = await call.say("Book Alex, please.");
   expect(turn.reply).toBe("Booked.");
   expect(call.state("desk")).toEqual({ booked: ["Alex"] });
-});
+}, 30_000);
 `,
-        ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
-      });
-      roots.push(root);
+      ".env": `KUGELAUDIO_API_KEY=ka_test_0123456789\nKUGELAUDIO_API_BASE=${endpoint.origin}\n`,
+    });
+    try {
       const vitest = fileURLToPath(new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url));
 
-      const result = await curb(root, ["run", "--root", root], {}, vitest);
+      const result = await curb(
+        root,
+        ["run", "--no-isolate", "--maxWorkers=1", "--no-file-parallelism", "--root", root, "src/agent/desk.test.ts"],
+        {},
+        vitest,
+      );
 
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(result.stdout).toContain("1 passed");
     } finally {
       await endpoint.close();
+      rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
 
   it("prints what a script throws and exits 1, and refuses a script that is not there", async () => {
     const root = createTestProject({ "src/agent/agent.tsx": AGENT, "boom.ts": `throw new Error("the harness broke");\n` });
-    roots.push(root);
+    const errors: unknown[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => void errors.push(...args));
+    try {
+      // Test runScript error/missing-file handling and RUN_USAGE in-process (real bin/curb.js
+      // dispatch and exit-code forwarding are covered by the CLI spawns above).
+      const status = await runScript("boom.ts", [], root);
+      expect(status).toBe(1);
+      expect(errors.map(String).join("\n")).toContain("Error: the harness broke");
 
-    const thrown = await curb(root, ["run", "boom.ts"], {});
-    expect(thrown.status).toBe(1);
-    expect(thrown.stderr).toContain("Error: the harness broke");
-
-    const missing = await curb(root, ["run", "nope.ts"], {});
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
-
-    const usage = await curb(root, ["run", "--help"], {});
-    expect(usage.stdout).toContain("Usage: curb run <script> [args...]");
-  }, 120_000);
+      await expect(runScript("nope.ts", [], root)).rejects.toThrow("[CURB_RUN_NOT_FOUND] No script at nope.ts.");
+      expect(RUN_USAGE).toContain("Usage: curb run <script> [args...]");
+    } finally {
+      errorSpy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

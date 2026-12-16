@@ -89,7 +89,7 @@ test("the generated project contains no symbolic link", (t) => {
 test("CLAUDE.md is a regular file that imports AGENTS.md", (t) => {
   const project = scaffold(t);
   assert.ok(lstatSync(join(project, "CLAUDE.md")).isFile());
-  assert.equal(readFileSync(join(project, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
+  assert.match(readFileSync(join(project, "CLAUDE.md"), "utf8"), /^@AGENTS\.md\r?\n$/);
   assert.ok(lstatSync(join(project, "AGENTS.md")).isFile());
 });
 
@@ -279,7 +279,7 @@ test("no generated file keeps a template placeholder", (t) => {
   const project = scaffold(t);
   const unfilled = [...files(project)].filter((path) => /\{\{[A-Z_]+\}\}/.test(readFileSync(path, "utf8")));
   assert.deepEqual(unfilled.map((path) => relative(project, path)), []);
-  assert.match(readFileSync(join(project, "README.md"), "utf8"), /^# app\n/);
+  assert.match(readFileSync(join(project, "README.md"), "utf8"), /^# app\r?\n/);
 });
 
 test("the generated project carries no voice session code of its own", (t) => {
@@ -371,7 +371,7 @@ for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
 test("every project ships a workflow that runs curb check and curb test on pull requests", (t) => {
   for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
     const project = scaffold(t, ["--template", name]);
-    const workflow = readFileSync(join(project, ".github/workflows/curb-test.yml"), "utf8");
+    const workflow = readFileSync(join(project, ".github/workflows/curb-test.yml"), "utf8").replace(/\r\n/g, "\n");
     assert.match(workflow, /^on:\n {2}pull_request:\n/m);
     assert.doesNotMatch(workflow, /pull_request_target/);
     assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
@@ -451,7 +451,7 @@ test("each template's simulated scenario runs three times and needs two of them,
   for (const dir of ALL_TEMPLATES) {
     const agentDir = join(dir, "src/agent");
     for (const file of readdirSync(agentDir).filter((name) => name.endsWith(".scenario.ts"))) {
-      const source = readFileSync(join(agentDir, file), "utf8");
+      const source = readFileSync(join(agentDir, file), "utf8").replace(/\r\n/g, "\n");
       if (/\bcaller: \{/.test(source)) {
         assert.match(source, /\n {2}runs: 3,\n {2}minPassRate: 0\.66,\n/, file);
       } else {
@@ -471,7 +471,7 @@ function scaffoldFromPublishedCopy(t, version, flags = [], read = (project) => r
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ ...readJson(join(source, "package.json")), version }));
   mkdirSync(join(root, "node_modules"));
   const picocolors = dirname(createRequire(import.meta.url).resolve("picocolors/package.json"));
-  symlinkSync(picocolors, join(root, "node_modules", "picocolors"));
+  symlinkSync(picocolors, join(root, "node_modules", "picocolors"), "junction");
   const project = join(root, "app");
   const result = spawnSync(
     process.execPath,
@@ -532,18 +532,20 @@ test("a relative file: pin is read from the new project, where npm installs it, 
   const parent = dirname(localFramework);
   assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
   const project = join(root, "near");
-  assert.equal(model(root, project, `file:${relative(project, localFramework)}`), "auto");
+  const linkedFramework = join(root, "linked-curb");
+  symlinkSync(localFramework, linkedFramework, "junction");
+  assert.equal(model(root, project, `file:${relative(project, linkedFramework)}`), "auto");
 });
 
 test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  symlinkSync(localFramework, join(home, "curb"));
+  symlinkSync(localFramework, join(home, "curb"), "junction");
   const model = (spec) => {
     const project = join(home, "projects", spec.replace(/\W/g, "-"));
     const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd: home,
-      env: { PATH: process.env.PATH, HOME: home },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
@@ -551,6 +553,10 @@ test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   };
   assert.equal(model("file:~/curb"), "auto");
   assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
+  // npm drops the dot segments first, which here leaves a directory beside the new project.
+  mkdirSync(join(home, "projects"), { recursive: true });
+  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
+  assert.equal(model("file:~/../../curb"), "auto");
 });
 
 test("--model auto with another curb.js version is refused, naming the models it can take", () => {
@@ -590,7 +596,7 @@ test("a repo checkout links the sibling framework", (t) => {
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(readJson(join(project, "package.json")).dependencies.curb, /^file:.*packages\/framework$/);
+  assert.equal(readJson(join(project, "package.json")).dependencies.curb, `file:${localFramework}`);
 });
 
 // The business templates lay their own src/agent, context and README over templates/default, so

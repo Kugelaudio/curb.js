@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CURB_MARK } from "../../brand.js";
@@ -83,7 +83,7 @@ describe("curb login", () => {
     expect(projectKey).toBeNull();
     expect(credentials.platformApiUrl).toBe(cloud.url);
     expect(readCredentials(path)?.user.email).toBe("dev@example.com");
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(lines.some((line) => line.includes(signIn?.href ?? "missing"))).toBe(true);
   });
 
@@ -352,8 +352,8 @@ describe("curb login", () => {
 
 describe("credentials", () => {
   it("lives under XDG_CONFIG_HOME when it is set", () => {
-    expect(credentialsPath({ XDG_CONFIG_HOME: "/x/config" })).toBe("/x/config/curb/credentials.json");
-    expect(credentialsPath({})).toMatch(/\.config\/curb\/credentials\.json$/);
+    expect(credentialsPath({ XDG_CONFIG_HOME: dir })).toBe(join(dir, "curb", "credentials.json"));
+    expect(credentialsPath({})).toBe(join(homedir(), ".config", "curb", "credentials.json"));
   });
 
   it("refreshes an expiring token through Supabase and saves the new one", async () => {

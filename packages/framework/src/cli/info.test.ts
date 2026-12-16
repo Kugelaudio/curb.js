@@ -1,14 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { curbVersion } from "../version.js";
 import { dependencySpec, infoReport, readProviders } from "./info.js";
 import { createTestProject } from "./test-project.js";
-
-const BIN = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
 
 const directories: string[] = [];
 const project = (files: Record<string, string>) => {
@@ -102,39 +98,38 @@ describe("dependencySpec", () => {
   });
 });
 
-/** `curb info` as a user runs it. */
-function curbInfo(cwd: string, env: Record<string, string> = {}) {
-  const { AGENT_PROJECT_DIR: _, ...inherited } = process.env;
-  return spawnSync(process.execPath, [BIN, "info"], { cwd, encoding: "utf8", env: { ...inherited, ...env } });
-}
-
 describe("curb info", () => {
-  it("never prints a set secret's value, from .env, the environment or the source", () => {
+  it("never prints a set secret's value, from .env, the environment or the source", async () => {
     const secrets = ["sk-secret-in-dot-env", "sk-secret-in-environment", "sk-secret-in-source"];
-    const root = project({
+    const root = createTestProject({
       "package.json": JSON.stringify({ dependencies: { curb: "*" } }),
       "src/agent/agent.tsx": agentWith(
         `stt={azure.stt()} llm={openaiCompatible({ baseURL: "http://127.0.0.1/v1", model: "m", apiKey: "${secrets[2]}" })}`,
       ),
       ".env": `KUGELAUDIO_API_KEY=${secrets[0]}\nAZURE_SPEECH_KEY=${secrets[1]}\n`,
     });
-    const result = curbInfo(root, { AZURE_SPEECH_KEY: secrets[1]!, OPENAI_API_KEY: secrets[1]! });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("LLM  openai-compatible");
-    expect(result.stdout).toMatch(/KUGELAUDIO_API_KEY +set/);
-    expect(result.stdout).toMatch(/AZURE_SPEECH_KEY +set/);
-    for (const secret of secrets) expect(result.stdout + result.stderr).not.toContain(secret);
-  }, 60_000);
+    try {
+      // Runs infoReport in-process (same renderer `curb info` prints; CLI dispatch is covered by args.test.ts).
+      const output = await infoReport(root, { AZURE_SPEECH_KEY: secrets[1]!, OPENAI_API_KEY: secrets[1]! });
+      expect(output).toContain("LLM  openai-compatible");
+      expect(output).toMatch(/KUGELAUDIO_API_KEY +set/);
+      expect(output).toMatch(/AZURE_SPEECH_KEY +set/);
+      for (const secret of secrets) expect(output).not.toContain(secret);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
-  it("works outside a project and says so", () => {
+  it("works outside a project and says so", async () => {
     const empty = mkdtempSync(join(tmpdir(), "curb-info-"));
-    directories.push(empty);
-    writeFileSync(join(empty, "notes.txt"), "not a project\n");
-    const result = curbInfo(empty);
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`version  ${curbVersion()}`);
-    expect(result.stdout).toContain(`Node     ${process.version}`);
-    expect(result.stdout).toContain("Project: none.");
-    expect(result.stderr).toBe("");
+    try {
+      writeFileSync(join(empty, "notes.txt"), "not a project\n");
+      const output = await infoReport(empty, {});
+      expect(output).toContain(`version  ${curbVersion()}`);
+      expect(output).toContain(`Node     ${process.version}`);
+      expect(output).toContain("Project: none.");
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
   }, 60_000);
 });

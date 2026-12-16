@@ -9,7 +9,7 @@ export { AutoSubscribe, ServerOptions, cli, defineAgent, llm, voice } from "@liv
 export * as silero from "@livekit/agents-plugin-silero";
 export { RoomEvent } from "@livekit/rtc-node";
 export type { AudioFrame } from "@livekit/rtc-node";
-export type { AgentFirstTurn } from "./config.js";
+export type { AgentFirstTurn, AgentTurnTaking } from "./config.js";
 export type { ProviderSettings, SessionSettings } from "./session-settings.js";
 export type { AgentTurnStreamEvent } from "./llm/types.js";
 export { createVoiceAgentBundle } from "./voice-host.js";
@@ -42,6 +42,7 @@ export type {
   SwapSession,
 } from "./server/voice/livekit-host/provider-swap.js";
 export { ConversationClips } from "./server/voice/livekit-host/clip-store.js";
+export { signUiToken, type UiGrant } from "./server/voice/livekit-host/ui-token.js";
 export { attachClientMessages } from "./server/voice/livekit-host/messages.js";
 export type { ClientBridgeTarget, ClientMessageBridge } from "./server/voice/livekit-host/messages.js";
 export { serveCall } from "./hosted/serve-call.js";

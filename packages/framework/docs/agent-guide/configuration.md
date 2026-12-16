@@ -26,8 +26,8 @@ naming it.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `VOICE_ENDPOINTING_MIN_MS` | `300` | The shortest pause that can end a turn |
-| `VOICE_ENDPOINTING_MAX_MS` | `3000` | The longest wait before a turn ends |
+| `VOICE_ENDPOINTING_MIN_MS` | `300` | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs`. With `kugelaudio.stt()` KugelTurn ends the turn, so this is only a lower bound unless the agent sets `turnTaking: { endOfTurn: "pause" }` ([Turn-taking](./voice.md#turn-taking)) |
+| `VOICE_ENDPOINTING_MAX_MS` | `3000` | How long a turn stays open when a LiveKit turn-detection model expects the caller to go on. Without one it is not used |
 | `VOICE_SILENCE_FOLLOWUP_MS` | `6000` | Silence before the agent checks in |
 
 ## LiveKit
@@ -37,6 +37,7 @@ naming it.
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Your LiveKit server or Cloud project. All three, or `curb dev` names what is missing |
 | `CURB_REALTIME_SESSION_URL` | Asks this URL for each call's room and tokens, in place of the three above |
 | `CURB_AGENT_NAME` | The name a worker registers under. Default: the `name` in `package.json` |
+| `CURB_UI_SECRET` | Secret shared with your [interactive UI token issuer](./interactive-ui.md#authorize-the-browser). At least 32 random bytes. Unset leaves the UI protocol disabled |
 | `LIVEKIT_AGENTS_LOG_LEVEL` | Log level of the LiveKit agent runtime. Default `warn` |
 
 ## Running

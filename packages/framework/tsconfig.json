@@ -12,8 +12,6 @@
     "rootDir": "src",
     "skipLibCheck": true,
     "types": ["node", "vitest/globals"],
-    "ignoreDeprecations": "6.0",
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     }

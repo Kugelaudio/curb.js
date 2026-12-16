@@ -8,7 +8,7 @@ import {
   type AgentLlmStreamStep,
 } from "./agent-session.js";
 import { Agent, Text } from "./components.js";
-import { callStaysOpenAfter, FOLLOW_THROUGH_CHECK, namedToolNote } from "./llm/follow-through.js";
+import { callStaysOpenAfter, namedToolNote } from "./llm/follow-through.js";
 import { fallbackReplies } from "./llm/localized.js";
 import type { AgentRunRequest, AgentRunResponse, AgentToolCall, AgentTurnStreamEvent } from "./llm/types.js";
 import { kugelaudio } from "./providers.js";
@@ -642,10 +642,35 @@ describe("AgentSession", () => {
     });
   });
 
-  describe("follow-through: an action the reply speaks of is taken", () => {
+  describe("a tool call written as words, and a reply that only speaks of an action", () => {
     const callback = { name: "Alex Doe", phone: "555 0100", topic: "claim status" };
     const notes = (session: AgentSession) =>
       session.messages.flatMap((message) => (message.role === "user" && message.kind === "context_event" ? [message.content] : []));
+
+    it("a spoken reply that speaks of an action ends the turn: no second request runs a tool it seemed to announce", async () => {
+      // The reply asks the caller something, then says what follows their answer. Nothing may
+      // run a tool on it: a later model request opened a ticket here before (curb.js 1.32).
+      const runtime = createInsuranceDemoRuntime();
+      const { streamLlm, requests } = scriptedStream([
+        {
+          text:
+            "Kein Problem. Können Sie mir kurz sagen, was Sie zurückgeben möchten und ob der Artikel beschädigt ist? " +
+            "Dann richte ich das passende für Sie ein.",
+        },
+        { toolCalls: [{ name: "request_callback", input: callback }] },
+      ]);
+      const session = new AgentSession(runtime, idleLlm, { streamLlm });
+
+      const turn = await streamTurn(session, "Nicht ganz.");
+
+      expect(requests).toHaveLength(1);
+      expect(turn.heard).toBe(
+        "Kein Problem. Können Sie mir kurz sagen, was Sie zurückgeben möchten und ob der Artikel beschädigt ist? " +
+          "Dann richte ich das passende für Sie ein.",
+      );
+      expect(turn.events.filter((event) => event.type === "tool")).toEqual([]);
+      expect(turn.errors).toEqual([]);
+    });
 
     it("never says a tool call written as words, and asks the model once more with a note", async () => {
       const runtime = createInsuranceDemoRuntime();
@@ -681,439 +706,6 @@ describe("AgentSession", () => {
       warn.mockRestore();
     });
 
-    it("asks once, after a statement, whether the reply spoke of a tool it did not call, and runs the call", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const { streamLlm, requests } = scriptedStream([
-        { text: "I have noted your callback request." },
-        { text: "This is never said.", toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow." },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe, 555 0100, call me about my claim status");
-
-      expect(requests).toHaveLength(3);
-      const asked = requests[1]!.messages.at(-1);
-      expect(asked?.role === "user" && asked.content).toBe(FOLLOW_THROUGH_CHECK);
-      expect(turn.heard).toBe("I have noted your callback request. An advisor calls you tomorrow.");
-      expect(turn.events.filter((event) => event.type === "tool").map((event) => event.type === "tool" && event.ok)).toEqual([true]);
-      expect(notes(session)).toEqual([FOLLOW_THROUGH_CHECK]);
-    });
-
-    it("after a plain answer the check's end_call never runs: an answer it misreads as a goodbye cannot hang up", async () => {
-      for (const text of ["Your policy covers water damage.", "Alright, call us any time. Bye for now."]) {
-        const runtime = createInsuranceDemoRuntime();
-        const hangUp = vi.fn();
-        runtime.setEndCallRequest(hangUp);
-        const { streamLlm, requests } = scriptedStream([
-          { text },
-          { toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Goodbye." } }] },
-        ]);
-        const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-        const turn = await streamTurn(session, "does my policy cover water damage");
-
-        expect(requests).toHaveLength(2);
-        expect(turn.heard).toBe(text);
-        expect(turn.events.filter((event) => event.type === "tool")).toEqual([]);
-        expect(hangUp).not.toHaveBeenCalled();
-      }
-    });
-
-    describe("a goodbye runs no task tool, in English and German, with or without an earlier action", () => {
-      // What the default model did on 1.27.1 with a callback booked the turn before: the caller
-      // says goodbye, the reply says goodbye, and the check, offered only the agent's tools,
-      // booked the callback a second time. The check now has end_call to answer a goodbye with,
-      // and an answer that holds an end_call it may not run runs none of its calls.
-      const goodbyes = [
-        { caller: "Thanks, that's all, bye.", reply: "You're welcome, Alex. Take care." },
-        { caller: "Perfect, thank you. Goodbye!", reply: "Glad I could help. Have a great day." },
-        { caller: "Danke, tschüss.", reply: "Gern geschehen. Auf Wiederhören." },
-        { caller: "Alles klar, das war's. Danke, tschüss!", reply: "Alles klar, dann bis morgen. Passen Sie auf sich auf." },
-      ];
-      const checkAnswers: AgentToolCall[][] = [
-        [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }],
-        [{ name: "request_callback", input: callback }, { name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }],
-      ];
-      const earlier = [
-        { name: "after a callback the turn before", steps: [{ toolCalls: [{ name: "request_callback", input: callback }] }, { text: "An advisor calls you tomorrow." }, {}] },
-        { name: "after a plain answer the turn before", steps: [{ text: "Your policy covers water damage." }, {}] },
-      ];
-
-      for (const before of earlier) {
-        it(before.name, async () => {
-          for (const goodbye of goodbyes) {
-            for (const answer of checkAnswers) {
-              const runtime = createInsuranceDemoRuntime();
-              const hangUp = vi.fn();
-              runtime.setEndCallRequest(hangUp);
-              const { streamLlm, requests } = scriptedStream([...before.steps, { text: goodbye.reply }, { toolCalls: answer }]);
-              const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-              await streamTurn(session, "I'm Alex Doe, 555 0100, please call me tomorrow about my claim status");
-              const asked = requests.length;
-              const turn = await streamTurn(session, goodbye.caller);
-
-              const check = requests[asked + 1]!;
-              expect(check.messages.at(-1)).toMatchObject({ role: "user", content: FOLLOW_THROUGH_CHECK });
-              expect(check.tools.map((tool) => tool.name)).toContain(END_CALL_TOOL_NAME);
-              expect(requests).toHaveLength(asked + 2);
-              expect(turn.events.filter((event) => event.type === "tool")).toEqual([]);
-              expect(turn.heard).toBe(goodbye.reply);
-              expect(hangUp).not.toHaveBeenCalled();
-            }
-          }
-        });
-      }
-
-      it("a goodbye after the turn's own action still ends the call, and books nothing twice", async () => {
-        for (const goodbye of goodbyes) {
-          const runtime = createInsuranceDemoRuntime();
-          const hangUp = vi.fn();
-          runtime.setEndCallRequest(hangUp);
-          const { streamLlm } = scriptedStream([
-            { toolCalls: [{ name: "request_callback", input: callback }] },
-            { text: goodbye.reply },
-            { toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }] },
-          ]);
-          const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-          const turn = await streamTurn(session, `I'm Alex Doe, 555 0100, call me about my claim status. ${goodbye.caller}`);
-
-          const tools = turn.events.flatMap((event) => (event.type === "tool" ? [event.toolCall.name] : []));
-          expect(tools).toEqual(["request_callback", END_CALL_TOOL_NAME]);
-          expect(turn.heard).toBe(goodbye.reply);
-          expect(hangUp).toHaveBeenCalledTimes(1);
-        }
-      });
-    });
-
-    it("after the turn's own action, a goodbye without end_call is followed through: the check offers only end_call", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const hangUp = vi.fn();
-      runtime.setEndCallRequest(hangUp);
-      const { streamLlm, requests } = scriptedStream([
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow. Goodbye." },
-        { toolCalls: [{ name: "request_callback", input: callback }, { name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }] },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe, 555 0100, call me about my claim status, bye");
-
-      expect(requests).toHaveLength(3);
-      expect(requests[2]!.tools.map((tool) => tool.name)).toEqual([END_CALL_TOOL_NAME]);
-      // A tool the check did not offer is never run, so the callback is not booked twice.
-      expect(turn.events.filter((event) => event.type === "tool" && event.toolCall.name === "request_callback")).toHaveLength(1);
-      expect(turn.heard).toBe("An advisor calls you tomorrow. Goodbye.");
-      expect(hangUp).toHaveBeenCalledTimes(0);
-
-      const { streamLlm: again } = scriptedStream([
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow. Goodbye." },
-        { toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }] },
-      ]);
-      const ending = createInsuranceDemoRuntime();
-      ending.setEndCallRequest(hangUp);
-      const session2 = new AgentSession(ending, idleLlm, { streamLlm: again, checkFollowThrough: true });
-      const ended = await streamTurn(session2, "I'm Alex Doe, 555 0100, call me about my claim status, bye");
-
-      expect(ended.heard).toBe("An advisor calls you tomorrow. Goodbye.");
-      expect(hangUp).toHaveBeenCalledTimes(1);
-    });
-
-    it("a callback rejected before its handler ran is no action: the check cannot hang up after it", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const hangUp = vi.fn();
-      runtime.setEndCallRequest(hangUp);
-      const { streamLlm, requests } = scriptedStream([
-        { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe" } }] },
-        { text: "An advisor calls you tomorrow. Goodbye." },
-        { toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Bye." } }] },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "call me about my claim status, bye");
-
-      const rejected = turn.events.find((event) => event.type === "tool" && event.toolCall.name === "request_callback");
-      expect(rejected && rejected.type === "tool" ? rejected.ok : undefined).toBe(false);
-      expect(requests.slice(2).flatMap((request) => request.tools.map((tool) => tool.name))).not.toContain(END_CALL_TOOL_NAME);
-      expect(hangUp).toHaveBeenCalledTimes(0);
-    });
-
-    it("a restored tool result the guard cannot serialize never fails the answered turn", async () => {
-      const { streamLlm, requests } = scriptedStream([{ text: "Your policy covers water damage." }, { text: "" }]);
-      const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-      session.restoreTranscript([
-        { role: "user", content: "what is my claim number" },
-        { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "request_callback", input: {} }] },
-        {
-          role: "tool",
-          content: "noted",
-          toolCallId: "c1",
-          toolName: "request_callback",
-          result: { ok: true, data: { claim: 12345678901234567890n } },
-          contextDiff: [],
-        },
-        { role: "assistant", content: "Noted." },
-      ]);
-
-      const turn = await streamTurn(session, "does my policy cover water damage");
-
-      expect(requests).toHaveLength(2);
-      expect(turn.errors).toEqual([]);
-      expect(turn.heard).toBe("Your policy covers water damage.");
-    });
-
-    it("a tool result backs the check's phone field only under a phone key, never through its summary", async () => {
-      const run = async (data: Record<string, string>) => {
-        const { streamLlm } = scriptedStream([
-          { text: "I'm noting your callback." },
-          { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe", phone: "0301234567", topic: "claim" } }] },
-          { text: "" },
-        ]);
-        const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-        const result = { ok: true, data };
-        session.restoreTranscript([
-          { role: "user", content: "I'm Alex Doe, look me up" },
-          { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "lookup", input: {} }] },
-          { role: "tool", content: `lookup: ${JSON.stringify(result)}`, toolCallId: "c1", toolName: "lookup", result, contextDiff: [] },
-          { role: "assistant", content: "Found you." },
-        ]);
-        const turn = await streamTurn(session, "please call me about my claim");
-        return turn.events.filter((event) => event.type === "tool").length;
-      };
-
-      expect(await run({ custno: "0301234567" })).toBe(0);
-      expect(await run({ phone: "0301234567" })).toBe(1);
-    });
-
-    it("the check's instructions hold the hang-up rules with the end_call it is offered, which runs only after an action", async () => {
-      const hangUp = vi.fn();
-      const plain = createInsuranceDemoRuntime();
-      plain.setEndCallRequest(hangUp);
-      const answered = scriptedStream([{ text: "Your policy covers water damage." }, { text: "" }]);
-      await streamTurn(
-        new AgentSession(plain, idleLlm, { streamLlm: answered.streamLlm, checkFollowThrough: true, spokenStyleSuffix: "## Voice" }),
-        "does my policy cover water damage",
-      );
-      expect(answered.requests[0]!.systemPrompt).toContain(END_CALL_TOOL_NAME);
-      expect(answered.requests[1]!.tools.map((tool) => tool.name)).toContain(END_CALL_TOOL_NAME);
-      expect(answered.requests[1]!.systemPrompt).toContain(END_CALL_TOOL_NAME);
-      expect(hangUp).not.toHaveBeenCalled();
-
-      const acting = createInsuranceDemoRuntime();
-      acting.setEndCallRequest(hangUp);
-      const acted = scriptedStream([
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow. Goodbye." },
-        { text: "" },
-      ]);
-      await streamTurn(
-        new AgentSession(acting, idleLlm, { streamLlm: acted.streamLlm, checkFollowThrough: true, spokenStyleSuffix: "## Voice" }),
-        "I'm Alex Doe, 555 0100, call me about my claim status, bye",
-      );
-      expect(acted.requests[2]!.tools.map((tool) => tool.name)).toEqual([END_CALL_TOOL_NAME]);
-      expect(acted.requests[2]!.systemPrompt).toContain(END_CALL_TOOL_NAME);
-    });
-
-    it("a check call carrying a number the conversation never had is not run: the check makes up no input", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const { streamLlm, requests } = scriptedStream([
-        { text: "The advisor notes your number and calls you back." },
-        { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe", phone: "+1 123 456 789", topic: "claim" } }] },
-        { text: "Your callback is noted." },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe. How do callbacks work?");
-
-      expect(requests).toHaveLength(2);
-      expect(turn.heard).toBe("The advisor notes your number and calls you back.");
-      expect(turn.events.filter((event) => event.type === "tool")).toEqual([]);
-      expect(notes(session)).toEqual([]);
-    });
-
-    it("the check's number guard reads the tool's fields: a heard phone number fits its phone field, not an id", async () => {
-      const said = "I'm Alex Doe, my number is +49 30 1234567, call me about my claim";
-      const run = async (input: Record<string, string>) => {
-        const { streamLlm } = scriptedStream([{ text: "I'm noting your callback." }, { toolCalls: [{ name: "request_callback", input }] }, { text: "" }]);
-        const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-        const turn = await streamTurn(session, said);
-        return turn.events.filter((event) => event.type === "tool").length;
-      };
-
-      expect(await run({ name: "Alex Doe", phone: "030 1234567", topic: "claim" })).toBe(1);
-      expect(await run({ name: "Alex Doe", phone: "+49 30 1234567", topic: "claim 0301234567" })).toBe(0);
-    });
-
-    it("a check call with a short made-up phone value is not run", async () => {
-      const { streamLlm, requests } = scriptedStream([
-        { text: "The advisor notes the caller's name and number and calls back." },
-        { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe", phone: "000", topic: "callbacks" } }] },
-        { text: "Your callback is noted." },
-      ]);
-      const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe. Who calls a caller back?");
-
-      expect(requests).toHaveLength(2);
-      expect(turn.events.filter((event) => event.type === "tool")).toEqual([]);
-    });
-
-    it("a check call's phone value is a phone number the caller gave: not a value around it, not an order number", async () => {
-      const run = async (said: string, phone: string) => {
-        const { streamLlm } = scriptedStream([
-          { text: "I'm noting your callback." },
-          { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe", phone, topic: "claim" } }] },
-          { text: "" },
-        ]);
-        const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-        const turn = await streamTurn(session, said);
-        return turn.events.filter((event) => event.type === "tool").length;
-      };
-
-      expect(await run("I'm Alex Doe, my number is 030 1234567", "unknown (030 1234567)")).toBe(0);
-      expect(await run("I'm Alex Doe, my number is 030 1234567", " ")).toBe(0);
-      expect(await run("I'm Alex Doe, my number is 030 1234567", "030 1234567")).toBe(1);
-      expect(await run("I'm Alex Doe, my order number is 12345678", "12345678")).toBe(0);
-      expect(await run("I'm Alex Doe, my phone number is 12345678", "12345678")).toBe(1);
-    });
-
-    it("a check that finds nothing to do ends the turn as it was and leaves no trace", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const { streamLlm, requests } = scriptedStream([{ text: "Your policy covers water damage." }, { text: "Nothing to do." }]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "does my policy cover water damage");
-
-      expect(requests).toHaveLength(2);
-      expect(turn.heard).toBe("Your policy covers water damage.");
-      expect(session.messages.map((message) => [message.role, message.content])).toEqual([
-        ["user", "does my policy cover water damage"],
-        ["assistant", "Your policy covers water damage."],
-      ]);
-    });
-
-    it("checks nothing after a question, or when the session does not ask for it", async () => {
-      for (const [text, checkFollowThrough] of [
-        ["Shall I have an advisor call you?", true],
-        ["I have noted your callback request.", false],
-      ] as const) {
-        const { streamLlm, requests } = scriptedStream([{ text }, { toolCalls: [{ name: "request_callback", input: callback }] }]);
-        const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough });
-
-        const turn = await streamTurn(session, "call me back");
-
-        expect(requests).toHaveLength(1);
-        expect(turn.heard).toBe(text);
-      }
-    });
-
-    it("sends no check after a statement when the turn's action already ran: nothing is left to offer", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const { streamLlm, requests } = scriptedStream([
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow." },
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe, 555 0100, call me about my claim status");
-
-      expect(requests).toHaveLength(2);
-      expect(turn.heard).toBe("An advisor calls you tomorrow.");
-      expect(turn.events.filter((event) => event.type === "tool")).toHaveLength(1);
-    });
-
-
-    it("a skip_turn beside the check's call is dropped: a failed call is still repaired before the turn ends", async () => {
-      const runtime = createInsuranceDemoRuntime();
-      const { streamLlm, requests } = scriptedStream([
-        { text: "I have noted your callback request." },
-        { toolCalls: [{ name: "request_callback", input: { name: "Alex Doe" } }, { name: SKIP_TURN_TOOL_NAME, input: {} }] },
-        { toolCalls: [{ name: "request_callback", input: callback }] },
-        { text: "An advisor calls you tomorrow." },
-      ]);
-      const session = new AgentSession(runtime, idleLlm, { streamLlm, checkFollowThrough: true });
-
-      const turn = await streamTurn(session, "I'm Alex Doe, 555 0100, call me about my claim status");
-
-      expect(requests).toHaveLength(4);
-      const ran = turn.events.flatMap((event) => (event.type === "tool" ? [[event.toolCall.name, event.ok]] : []));
-      expect(ran).toEqual([
-        ["request_callback", false],
-        ["request_callback", true],
-      ]);
-      expect(turn.heard).toBe("I have noted your callback request. An advisor calls you tomorrow.");
-      expect(turn.errors).toEqual([]);
-    });
-
-    it("a check that fails or times out keeps the turn answered: no apology, no error, the cause logged", async () => {
-      for (const failure of ["provider", "timeout"] as const) {
-        const requests: AgentRunRequest[] = [];
-        const streamLlm: AgentLlmStreamStep = async function* (request) {
-          requests.push(request);
-          if (requests.length === 1) {
-            yield { delta: "Your policy covers water damage.", text: "Your policy covers water damage." };
-            return { text: "Your policy covers water damage.", toolCalls: [] };
-          }
-          if (failure === "provider") throw new Error("upstream 503");
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          return { text: "", toolCalls: [] };
-        };
-        const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, {
-          streamLlm,
-          checkFollowThrough: true,
-          llmTimeoutMs: 20,
-        });
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-        const error = vi.spyOn(console, "error").mockImplementation(() => {});
-
-        const turn = await streamTurn(session, "does my policy cover water damage");
-
-        expect(requests).toHaveLength(2);
-        expect(turn.errors).toEqual([]);
-        expect(turn.heard).toBe("Your policy covers water damage.");
-        expect(turn.reply).toBe("Your policy covers water damage.");
-        expect(warn).toHaveBeenCalledTimes(1);
-        expect(error).not.toHaveBeenCalled();
-        expect(session.llmTrace.at(-1)?.error).toContain(failure === "provider" ? "upstream 503" : "20");
-        expect(session.messages.map((message) => [message.role, message.content])).toEqual([
-          ["user", "does my policy cover water damage"],
-          ["assistant", "Your policy covers water damage."],
-        ]);
-        warn.mockRestore();
-        error.mockRestore();
-      }
-    });
-
-    it("a caller who cancels during the check cancels the turn as before: nothing logged as a failed check", async () => {
-      const cancel = new AbortController();
-      let calls = 0;
-      const streamLlm: AgentLlmStreamStep = async function* () {
-        calls += 1;
-        if (calls === 1) {
-          yield { delta: "Your policy covers water damage.", text: "Your policy covers water damage." };
-          return { text: "Your policy covers water damage.", toolCalls: [] };
-        }
-        cancel.abort();
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        return { text: "", toolCalls: [] };
-      };
-      const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, { streamLlm, checkFollowThrough: true });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-      const events: AgentTurnStreamEvent[] = [];
-      for await (const event of session.runTurnStream("does my policy cover water damage", { spoken: true, signal: cancel.signal })) {
-        events.push(event);
-      }
-
-      expect(calls).toBe(2);
-      expect(events.filter((event) => event.type === "error")).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
-      warn.mockRestore();
-    });
 
     it("a typed reply that names a tool is answered in full: only speech is kept from saying tool names", async () => {
       const reply = "To get a callback, I use request_callback with your name and number.";

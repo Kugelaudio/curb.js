@@ -7,6 +7,7 @@ export function RouteProvider({ path, children }: { path: string; children: Reac
   return <RoutePathContext.Provider value={path}>{children}</RoutePathContext.Provider>;
 }
 
+/** The path of the skill this component belongs to, or `null` outside a skill. */
 export function useRoutePath() {
   return useContext(RoutePathContext);
 }
@@ -38,6 +39,7 @@ export function RouterProvider({
   return <RouterContext.Provider value={router}>{children}</RouterContext.Provider>;
 }
 
+/** The runtime's router, for loading a skill from code. Throws outside an agent runtime. */
 export function useRouter(): AgentRouterApi {
   const router = useContext(RouterContext);
   if (!router) {

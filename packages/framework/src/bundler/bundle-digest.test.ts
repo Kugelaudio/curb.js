@@ -1,7 +1,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { treeDigest, collectBundleFiles, MANIFEST_FILENAME, type BundleFile } from "./bundle-digest.js";
 
 /**
@@ -10,6 +11,8 @@ import { treeDigest, collectBundleFiles, MANIFEST_FILENAME, type BundleFile } fr
  * tests pin each rule the format states, because a rule nobody tests is a rule the two
  * implementations are free to disagree about.
  */
+
+vi.mock("node:fs/promises", { spy: true });
 
 let root: string;
 
@@ -112,10 +115,12 @@ describe("collecting a bundle's files", () => {
     write("native/other.node", "binary", 0o700);
 
     const files = await collectBundleFiles(root);
+    // Windows chmod exposes the read-only flag and cannot set the POSIX execute bit.
+    const executableMode = process.platform === "win32" ? "644" : "755";
     expect(files.map((f) => [f.path, f.mode])).toEqual([
       ["entry/worker.mjs", "644"],
-      ["native/binding.node", "755"],
-      ["native/other.node", "755"],
+      ["native/binding.node", executableMode],
+      ["native/other.node", executableMode],
     ]);
   });
 
@@ -138,8 +143,20 @@ describe("collecting a bundle's files", () => {
     write("entry/worker.mjs", "worker");
     write("secret.bin", "nope", 0o000);
 
-    // Root ignores permission bits, so this assertion is only meaningful unprivileged.
-    if (process.getuid?.() === 0) return;
-    await expect(collectBundleFiles(root)).rejects.toThrow(/cannot digest secret\.bin/);
+    // Keep the real permission check where chmod can deny reads.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      await expect(collectBundleFiles(root)).rejects.toThrow(/cannot digest secret\.bin/);
+    }
+    // Exercise the same error path on Windows and when running as root.
+    const { readFile } = await vi.importActual<typeof files>("node:fs/promises");
+    const mock = vi.mocked(files.readFile).mockImplementation((path, options) =>
+      path === join(root, "secret.bin")
+        ? Promise.reject(Object.assign(new Error("permission denied"), { code: "EACCES" }))
+        : readFile(path, options));
+    try {
+      await expect(collectBundleFiles(root)).rejects.toThrow(/cannot digest secret\.bin: permission denied/);
+    } finally {
+      mock.mockRestore();
+    }
   });
 });

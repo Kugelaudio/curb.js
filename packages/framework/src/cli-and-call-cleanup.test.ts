@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { Room } from "@livekit/rtc-node";
 import { initializeLogger, type voice } from "@livekit/agents";
 import { expect, it, vi } from "vitest";
 import { runHostedDirectJoin } from "./bundler/direct-join.js";
@@ -60,11 +61,14 @@ it("stops serving its events address when the call cannot join the room", async 
   vi.stubEnv("LIVEKIT_API_KEY", undefined);
   vi.stubEnv("LIVEKIT_API_SECRET", undefined);
   const startServer = vi.spyOn(management, "startManagementServer");
+  const room = new Room();
+  const connect = vi.spyOn(room, "connect").mockRejectedValueOnce(new Error("connection refused"));
   try {
     await expect(
-      runHostedDirectJoin({ url: "ws://127.0.0.1:1", token: "fake-token", sessionId: "test-call" }),
+      runHostedDirectJoin({ url: "ws://127.0.0.1:1", token: "fake-token", sessionId: "test-call" }, { createRoom: () => room }),
     ).rejects.toThrow(/could not join the realtime room/);
 
+    expect(connect).toHaveBeenCalledOnce();
     const server = await startServer.mock.results[0]?.value;
     expect(server).toBeTruthy();
     const status = await fetch(`http://${server!.address}/health`).then(

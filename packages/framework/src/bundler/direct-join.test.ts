@@ -197,6 +197,21 @@ describe("warmVoiceRunner", () => {
     errors.mockRestore();
   });
 
+  it("checks the agent's turnTaking.endOfTurn with its providers", async () => {
+    const checkStartup = vi.fn(async () => []);
+    const bundle = fakeBundle();
+    Object.assign(bundle.definition, { turnTaking: { endOfTurn: "pause", pauseMs: 450 } });
+    await warmVoiceRunner({
+      env: {},
+      createBundle: async () => bundle,
+      loadVad: async () => FAKE_VAD,
+      preloadPlugins: async () => {},
+      readyForCall: async (ready) => ready,
+      checkStartup,
+    });
+    expect(checkStartup).toHaveBeenCalledWith(expect.objectContaining({ stt: SETTINGS.stt, endOfTurn: "pause" }), {});
+  });
+
   it("warms without asking the providers when the startup check is off", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -342,6 +357,25 @@ describe("joinRoomAndServe on a warm runner", () => {
     expect(startVoiceAgent).toHaveBeenCalledWith(
       expect.objectContaining({ bundle, vad: FAKE_VAD, providers, pipeline: bundle.definition.pipeline }),
     );
+  });
+
+  it("hands the agent's turnTaking to the providers it builds early and to the call", async () => {
+    const turnTaking = { endOfTurn: "pause", pauseMs: 450 } as const;
+    const providers = { stt: { close: vi.fn() }, tts: { close: vi.fn(async () => {}) } };
+    const buildProviders = vi.fn(async () => providers as never);
+    const startVoiceAgent = vi.fn(async () => fakeHandle);
+    const bundle = fakeBundle();
+    Object.assign(bundle.definition, { turnTaking });
+    const warm: WarmVoiceRunner = { definition: bundle.definition, settings: VOICE_SETTINGS, vad: FAKE_VAD, takeBundle: async () => bundle };
+
+    await joinRoomAndServe(
+      { url: "ws://127.0.0.1:1", token: "jwt", sessionId: "sess-turn-taking", warm },
+      { createRoom: () => fakeRoom(async () => {}) as unknown as Room, buildProviders, startVoiceAgent, scratchRoot: SCRATCH_ROOT },
+    );
+
+    // The speech-to-text is built before the call starts: it must already know who ends the turn.
+    expect(buildProviders).toHaveBeenCalledWith({ settings: VOICE_SETTINGS, endOfTurn: "pause" });
+    expect(startVoiceAgent).toHaveBeenCalledWith(expect.objectContaining({ turnTaking }));
   });
 
   it("builds no speech provider for an <Agent s2s> and still hands over the warm VAD", async () => {

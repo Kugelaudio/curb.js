@@ -13,6 +13,8 @@ as in any React project.
 | [`useClient`](./hooks/use-client.md) | What the caller's page said |
 | [`useSession`](./hooks/use-session.md) | The active providers, and this call's identity |
 | [`useVariant`](./hooks/use-variant.md) | This call's variant of an experiment |
+| [`useShowUi`](./hooks/use-show-ui.md) | Replace or clear the embedded UI view |
+| [`useUiAction`](./hooks/use-ui-action.md) | Handle a validated action from an embedded UI |
 | [`useSend`](./hooks/use-send.md) | Send a message to the page or the host |
 | [`useMessage`](./hooks/use-message.md) | Handle a message from the page or the host |
 | [`useTransferCall`](./hooks/use-transfer-call.md) | Put the caller through to a number |

@@ -45,6 +45,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { initializeLogger, voice, type VAD } from "@livekit/agents";
+import { ParticipantKind } from "@livekit/rtc-node";
 import * as silero from "@livekit/agents-plugin-silero";
 import type { AgentSessionBundle } from "../../connection.js";
 import type { VoiceCallRoom } from "../call-room.js";
@@ -55,10 +56,12 @@ import {
   buildVoiceTts,
   type VoiceProviders,
 } from "../providers.js";
+import { resolveTurnTaking } from "../turn-taking.js";
 import { logError, logInfo } from "../../log.js";
 import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
+import { createEchoGuard } from "./echo-guard.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
@@ -66,7 +69,7 @@ import type {
 } from "../orchestration.js";
 import { createEndCallHangup, type SpokenReply } from "../end-call.js";
 import { ConversationClips } from "./clip-store.js";
-import { CurbLLMStub, CurbVoiceAgent } from "./curb-agent.js";
+import { CurbLLMStub, CurbVoiceAgent, noPreemptiveGeneration } from "./curb-agent.js";
 import { voiceAgentClass, voiceSessionOptions } from "./pipeline.js";
 import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
@@ -195,7 +198,15 @@ export function startLivekitVoiceAgent(options: LivekitVoiceStartOptions): Promi
 }
 
 /** {@link LivekitVoiceStartOptions} on any transport: a LiveKit room or the page's socket. */
-export type VoiceAgentStartOptions = Omit<LivekitVoiceStartOptions, "room"> & { room: VoiceCallRoom };
+export type VoiceAgentStartOptions = Omit<LivekitVoiceStartOptions, "room"> & {
+  room: VoiceCallRoom;
+  /** Internal timing overrides for speech-to-speech tests. */
+  s2sTimings?: {
+    answerWindowMs?: number;
+    goodbyeStoppedMs?: number;
+    connOptions?: { maxRetry: number; retryIntervalMs: number; timeoutMs: number };
+  };
+};
 
 /** Run the voice session on a call (see `../call-room.ts`) until it empties. Returns a
  * handle for explicit teardown. */
@@ -218,7 +229,7 @@ async function startVoiceCall(options: VoiceAgentStartOptions): Promise<VoiceSes
     (await buildVoiceProviders({
       settings: options.bundle.runtime.settings.current(),
       env: options.env,
-      reporter: options.reporter,
+      endOfTurn: options.turnTaking?.endOfTurn,
     }));
   try {
     return await startCascadedCall(options, initialProviders);
@@ -242,6 +253,7 @@ async function startCascadedCall(
   initialProviders: VoiceProviders,
 ): Promise<VoiceSessionHandle> {
   const env = options.env ?? process.env;
+  const turnTaking = resolveTurnTaking(options.turnTaking, env);
   // Mutable: the connection swaps in a rebuilt bundle on rewind; every
   // handler reads it at call time.
   let bundle = options.bundle;
@@ -398,6 +410,13 @@ async function startCascadedCall(
     }
   }
 
+  // A browser that changes its audio route lets pieces of the agent's own voice through for a
+  // moment; they are not the caller. See echo-guard.ts.
+  const echo = createEchoGuard({
+    onPhone: () =>
+      isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
+  });
+
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
   const createAgent = (swap: Pick<ConstructorParameters<typeof CurbVoiceAgent>[0], "id" | "stt" | "tts" | "chatCtx">) =>
@@ -408,32 +427,40 @@ async function startCascadedCall(
       runTurn: (userText, signal) => runCurbTurn(userText, signal),
       clips,
       reporter: options.reporter,
+      echo,
       callbacks: { onSkipTurn: silence.arm },
       ...swap,
     });
   const agent = createAgent({ id: "curb_agent_0" });
 
-  session = new voice.AgentSession(
-    voiceSessionOptions(
-      {
-        stt,
-        tts,
-        vad,
-        llm: new CurbLLMStub(),
-        turnHandling: {
-          turnDetection: "vad",
-          // Interruption strategy: plain
-          // VAD, not the adaptive ML detector.
-          interruption: { mode: "vad" },
-          endpointing: {
-            minDelay: Number(env.VOICE_ENDPOINTING_MIN_MS ?? 300),
-            maxDelay: Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000),
-          },
+  const sessionOptions = voiceSessionOptions(
+    {
+      stt,
+      tts,
+      vad,
+      llm: new CurbLLMStub(),
+      turnHandling: {
+        turnDetection: "vad",
+        // Interruption strategy: plain
+        // VAD, not the adaptive ML detector.
+        interruption: { mode: "vad" },
+        // The pause a turn ends after, counted from the caller's last sound. LiveKit also
+        // waits for the speech-to-text's final: with `endOfTurn: "pause"` every one of them
+        // sends it on a short pause or on the session's flush (`buildVoiceStt`).
+        endpointing: {
+          minDelay: turnTaking.pauseMs,
+          maxDelay: Number(env.VOICE_ENDPOINTING_MAX_MS ?? 3000),
         },
+        preemptiveGeneration: noPreemptiveGeneration(),
       },
-      options.pipeline,
-    ),
+    },
+    options.pipeline,
   );
+  session = new voice.AgentSession({
+    ...sessionOptions,
+    // Also a detector the project brought itself.
+    ...(sessionOptions.vad ? { vad: echo.vad(sessionOptions.vad) } : {}),
+  });
   options.pipeline?.onSession?.({
     session,
     roomName: options.roomName,
@@ -448,7 +475,8 @@ async function startCascadedCall(
     initialAgent: agent,
     createAgent,
     build: {
-      stt: (descriptor) => buildVoiceStt({ descriptor, env, reporter: options.reporter }),
+      stt: (descriptor) =>
+        buildVoiceStt({ descriptor, env, endOfTurn: turnTaking.endOfTurn }),
       tts: (descriptor) => buildVoiceTts({ descriptor, env }),
     },
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),
@@ -462,6 +490,7 @@ async function startCascadedCall(
   // Any user speech cancels a pending follow-up (they came back on their own);
   // a FINAL closes the current user debug clip (one clip per user message).
   session.on(voice.AgentSessionEventTypes.Close, silence.stop);
+  session.on(voice.AgentSessionEventTypes.Close, echo.close);
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
     silence.cancel();
     if (event.isFinal) {
@@ -595,6 +624,8 @@ async function startCascadedCall(
       activeSession.generateReply({ userInput: text });
     },
   });
+  // The room set its output above, and nothing has been said yet.
+  if (session.output.audio) session.output.audio = echo.output(session.output.audio);
   openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case

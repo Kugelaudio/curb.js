@@ -16,18 +16,25 @@
  * nothing else at runtime (`client.browser-safe.test.ts` holds it to that).
  */
 
-import { ParticipantKind, RoomEvent, type Room, type TextStreamReader } from "livekit-client";
+import { ConnectionState, ParticipantKind, RoomEvent, RpcError, type Room, type TextStreamReader } from "livekit-client";
 import type { EffectiveSettings, SessionUpdate } from "../settings-update.js";
 import {
   CLIENT_MESSAGE_RPC_ERRORS,
   CURB_MESSAGE_RPC_METHOD,
   CURB_MESSAGE_TOPIC,
   CURB_UPDATE_RPC_METHOD,
+  CURB_UI_RPC_METHOD,
+  CURB_UI_TOPIC,
+  isUiView,
+  type UiJson,
+  type UiRequest,
+  type UiSnapshot,
+  type UiView,
   MAX_CLIENT_MESSAGE_BYTES,
   type ClientRefusalCode,
 } from "../wire.js";
 
-export type { EffectiveSettings, SessionUpdate };
+export type { EffectiveSettings, SessionUpdate, UiJson, UiSnapshot, UiView };
 export type { AdjustablePath } from "../settings-update.js";
 export { MAX_CLIENT_MESSAGE_BYTES };
 
@@ -67,6 +74,9 @@ export class AgentUnavailableError extends Error {
   }
 }
 
+/** The app's side of a call, as {@link connectAgent} returns it. Each request waits for the agent
+ * to join and answer, and rejects with {@link AgentUnavailableError} or
+ * {@link AgentRefusedError}. */
 export interface AgentClient {
   /** Send an app message; resolves once the agent's handlers took it. */
   send(key: string, payload?: unknown): Promise<void>;
@@ -80,6 +90,7 @@ export interface AgentClient {
   close(): void;
 }
 
+/** What {@link connectAgent} takes besides the room. */
 export interface ConnectAgentOptions {
   /** The agent participant's identity. Default: the first remote participant of kind AGENT. */
   agentIdentity?: string;
@@ -266,4 +277,244 @@ function newId(): string {
   // An insecure context (plain http on a LAN address) has no randomUUID; an id only has to be
   // unique within this call.
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export interface AgentUiOptions extends ConnectAgentOptions {
+  /** Obtain an unexpired capability from your application server for this room participant. */
+  token: () => string | Promise<string>;
+  /** Called when automatic resync fails. Call sync() to try again while connected. */
+  onError?: (error: unknown) => void;
+}
+
+export interface AgentUiClient {
+  /** Receives the current snapshot immediately, and null when it is unavailable. */
+  subscribe(listener: (snapshot: UiSnapshot | null) => void): () => void;
+  /** Refresh the snapshot and renew its read subscription with the current token. */
+  sync(): Promise<void>;
+  /** Send an action once. A transport error can leave its delivery outcome unknown. */
+  send(name: string, payload?: UiJson): Promise<void>;
+  /** Stop listening. Keeps the LiveKit room and audio running. */
+  close(): void;
+}
+
+/** Attach one UI client to the browser's LiveKit room for this call. */
+export function connectAgentUi(room: Room, options: AgentUiOptions): AgentUiClient {
+  const listeners = new Set<(snapshot: UiSnapshot | null) => void>();
+  let snapshot: UiSnapshot | null = null;
+  let agent: string | undefined;
+  let generation = 0;
+  let syncAttempt = 0;
+  let lastAuthorization = 0;
+  let readAuthorized = false;
+  let closed = false;
+
+  const publish = (next: UiSnapshot | null) => {
+    snapshot = next;
+    for (const listener of listeners) listener(next);
+  };
+  const apply = (raw: string, current: number) => {
+    if (current !== generation) return;
+    const next = JSON.parse(raw) as Partial<UiSnapshot> | null;
+    if (next === null || typeof next.revision !== "number" || !Number.isSafeInteger(next.revision)
+      || next.revision < 0 || (next.view !== null && !isUiView(next.view))) {
+      throw new Error("Invalid interactive UI snapshot.");
+    }
+    if (snapshot === null || snapshot.revision < next.revision) publish({ revision: next.revision, view: next.view });
+  };
+  const reset = (nextAgent?: string) => {
+    generation++;
+    agent = nextAgent;
+    if (snapshot !== null) publish(null);
+  };
+  const rpc = async (request: Omit<Extract<UiRequest, { operation: "sync" }>, "token">
+    | Omit<Extract<UiRequest, { operation: "action" }>, "token">) => {
+    const destinationIdentity = agent;
+    const current = generation;
+    if (closed || destinationIdentity === undefined) throw new AgentUnavailableError("the interactive UI is disconnected");
+    const payload = JSON.stringify({ ...request, token: await options.token() });
+    if (generation !== current) throw new AgentUnavailableError("the interactive UI connection changed");
+    if (new TextEncoder().encode(payload).length > MAX_CLIENT_MESSAGE_BYTES) {
+      throw new AgentRefusedError("payload_too_large", "the interactive UI request exceeds 15 KiB");
+    }
+    try {
+      return await room.localParticipant.performRpc({ destinationIdentity, method: CURB_UI_RPC_METHOD, payload });
+    } catch (error) {
+      throw refusalFrom(error) ?? error;
+    }
+  };
+  const sync = async (ignoreSuperseded = false) => {
+    const current = generation;
+    const attempt = ++syncAttempt;
+    try {
+      const raw = await rpc({ operation: "sync" });
+      if (current !== generation) return;
+      if (attempt >= lastAuthorization) {
+        lastAuthorization = attempt;
+        readAuthorized = true;
+      }
+      if (readAuthorized) apply(raw, current);
+    } catch (error) {
+      if (ignoreSuperseded && attempt < lastAuthorization) return;
+      if (current === generation && attempt >= lastAuthorization
+        && error instanceof AgentRefusedError && error.code === "ui_forbidden") {
+        lastAuthorization = attempt;
+        readAuthorized = false;
+        publish(null);
+      }
+      throw error;
+    }
+  };
+
+  let syncingGeneration: number | undefined;
+  let changed = false;
+  const refresh = async (current: number) => {
+    changed = true;
+    if (syncingGeneration === current) return;
+    syncingGeneration = current;
+    try {
+      let retries = 0;
+      while (changed && current === generation) {
+        changed = false;
+        try {
+          await sync(true);
+          retries = 0;
+        } catch (error) {
+          const starting = (error instanceof RpcError && error.code === RpcError.ErrorCode.UNSUPPORTED_METHOD)
+            || (error instanceof AgentRefusedError && error.code === "no_handler");
+          if (current !== generation) return;
+          if (snapshot !== null || !starting || retries === 6) throw error;
+          const delay = 50 * 2 ** retries++;
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+          if (current === generation && snapshot === null) changed = true;
+        }
+      }
+    } catch (error) {
+      if (current === generation) {
+        options.onError?.(error);
+      }
+    } finally {
+      if (syncingGeneration === current) syncingGeneration = undefined;
+    }
+  };
+
+  const reconcile = () => {
+    if (closed || room.state !== ConnectionState.Connected) {
+      reset();
+      return;
+    }
+    const next = [...room.remoteParticipants.values()].find((participant) =>
+      options.agentIdentity === undefined
+        ? participant.kind === ParticipantKind.AGENT
+        : participant.identity === options.agentIdentity)?.identity;
+    if (next === agent) return;
+    reset(next);
+    if (next !== undefined) void refresh(generation);
+  };
+  const events = [
+    RoomEvent.ConnectionStateChanged, RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected,
+  ] as const;
+  room.registerTextStreamHandler(CURB_UI_TOPIC, (stream, sender) => {
+    if (sender.identity !== agent || closed) return;
+    const current = generation;
+    void stream.readAll().then((signal) => {
+      if (signal === "changed" && generation === current) return refresh(current);
+    }).catch((error: unknown) => {
+      if (generation === current) options.onError?.(error);
+    });
+  });
+  for (const event of events) room.on(event, reconcile);
+  reconcile();
+
+  return {
+    subscribe(listener) {
+      if (closed) throw new AgentUnavailableError("the interactive UI client was closed");
+      listeners.add(listener);
+      listener(snapshot);
+      return () => { listeners.delete(listener); };
+    },
+    sync: () => sync(),
+    async send(name, payload = null) {
+      await rpc({ operation: "action", name, payload });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      listeners.clear();
+      reset();
+      room.unregisterTextStreamHandler(CURB_UI_TOPIC);
+      for (const event of events) room.off(event, reconcile);
+    },
+  };
+}
+
+export interface AgentUiWidgetOptions {
+  /** Render only views and components your app recognizes. Called with null when disconnected. */
+  render: (container: HTMLElement, view: UiView | null) => void;
+  /** When set, include a labeled text field that sends `{ text }` to this action. */
+  textInput?: { action: string; label: string };
+}
+
+/** Mount an inline UI companion. Returns a function that removes it and unsubscribes. */
+export function mountAgentUi(
+  container: HTMLElement,
+  client: AgentUiClient,
+  options: AgentUiWidgetOptions,
+): () => void {
+  const document = container.ownerDocument;
+  const widget = document.createElement("section");
+  const content = document.createElement("div");
+  const status = document.createElement("p");
+  status.role = "status";
+  widget.append(content, status);
+
+  const textInput = options.textInput;
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  const submit = document.createElement("button");
+  let connected = false;
+  let pending = false;
+  let mounted = true;
+  function updateInput() {
+    input.disabled = !connected || pending;
+    submit.disabled = input.disabled;
+  }
+
+  if (textInput !== undefined) {
+    const label = document.createElement("label");
+    label.append(textInput.label, input);
+    input.type = "text";
+    input.required = true;
+    submit.textContent = "Send";
+    form.append(label, submit);
+    widget.append(form);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!connected || pending || !text) return;
+      pending = true;
+      updateInput();
+      void client.send(textInput.action, { text }).then(
+        () => { input.value = ""; },
+        () => { if (mounted) status.textContent = "Could not confirm delivery."; },
+      ).finally(() => {
+        pending = false;
+        updateInput();
+        if (mounted && !input.disabled) input.focus();
+      });
+    });
+  }
+
+  container.append(widget);
+  const unsubscribe = client.subscribe((next) => {
+    connected = next !== null;
+    const view = next?.view ?? null;
+    status.textContent = connected ? view?.status ?? "" : "Waiting for the agent interface";
+    updateInput();
+    options.render(content, view);
+  });
+  return () => {
+    mounted = false;
+    unsubscribe();
+    widget.remove();
+  };
 }

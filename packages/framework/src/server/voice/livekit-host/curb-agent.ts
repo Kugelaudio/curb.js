@@ -7,7 +7,7 @@
  * truncation) treats them like any model output.
  */
 
-import { llm, voice, type stt, type tts } from "@livekit/agents";
+import { llm, stt, voice, type tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { SKIP_TURN_TOOL_NAME } from "../../../types.js";
@@ -15,13 +15,14 @@ import { logError, logInfo } from "../../log.js";
 import { reportTurnEvent } from "../turn-report.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import type { ConversationClips } from "./clip-store.js";
+import type { EchoGuard } from "./echo-guard.js";
 
 /**
- * `stream` unchanged for its reader, with `done` run once when it ends, fails or is cancelled.
- * Its events and its error pass through as they are: LiveKit decides by the error's type
+ * `stream` with each event replaced by those `replace` returns, and `done` run once when it ends,
+ * fails or is cancelled. Its error passes through as it is: LiveKit decides by the error's type
  * whether to recreate the node.
  */
-function untilDone<T>(stream: ReadableStream<T>, done: () => void): ReadableStream<T> {
+function eachEvent<T>(stream: ReadableStream<T>, replace: (event: T) => T[], done: () => void): ReadableStream<T> {
   let finished = false;
   const finish = () => {
     if (finished) return;
@@ -32,12 +33,17 @@ function untilDone<T>(stream: ReadableStream<T>, done: () => void): ReadableStre
   return new ReadableStream<T>({
     async pull(controller) {
       try {
-        const { done: ended, value } = await reader.read();
-        if (ended) {
-          finish();
-          controller.close();
-        } else {
-          controller.enqueue(value);
+        // A pull that enqueues nothing is not repeated, so this reads on until something passes.
+        for (;;) {
+          const { done: ended, value } = await reader.read();
+          if (ended) {
+            finish();
+            controller.close();
+            return;
+          }
+          const events = replace(value);
+          for (const event of events) controller.enqueue(event);
+          if (events.length > 0) return;
         }
       } catch (error) {
         finish();
@@ -80,6 +86,14 @@ export class CurbLLMStub extends llm.LLM {
   }
 }
 
+/** Every Curb voice session turns off LiveKit's preemptive generation: one turn, one decision,
+ * nothing may run on a turn that is not over. LiveKit would otherwise start a reply on each
+ * STT final before the turn is committed, and `CurbVoiceAgent.llmNode` runs the whole Curb
+ * turn: its tools run and its user message enters the history even when LiveKit then
+ * discards that reply because the caller kept talking. A fresh object per session: a
+ * `pipeline.session` hook may edit the one it is given, and no other call sees that edit. */
+export const noPreemptiveGeneration = (): { enabled: boolean } => ({ enabled: false });
+
 export type CurbAgentCallbacks = {
   /** The model chose to say nothing this turn — the host arms the check-in.
    * (Everything else the UI needs — messages, tool activity — flows from the
@@ -93,6 +107,7 @@ export class CurbVoiceAgent extends voice.Agent {
   private readonly callbacks: CurbAgentCallbacks;
   private readonly clips: ConversationClips | undefined;
   private readonly reporter: CallReporter | undefined;
+  private readonly echo: EchoGuard | undefined;
 
   constructor(options: {
     instructions: string;
@@ -108,6 +123,8 @@ export class CurbVoiceAgent extends voice.Agent {
      * `curb dev` and the unit suite run.
      */
     reporter?: CallReporter;
+    /** Drops transcripts of the agent's own returning voice. One per call. */
+    echo?: EchoGuard;
     /** Unique per agent of one call, so a provider swap's handoff names exactly this one. */
     id?: string;
     /** Speech providers carried by THIS agent. Set on a mid-call provider swap
@@ -131,6 +148,20 @@ export class CurbVoiceAgent extends voice.Agent {
     this.callbacks = options.callbacks ?? {};
     this.clips = options.clips;
     this.reporter = options.reporter;
+    this.echo = options.echo;
+  }
+
+  /** What speech-to-text heard, without the agent's own returning voice. A final that stays is
+   * the caller's half of the call's record, whichever provider wrote it; interim revisions are
+   * a recognition detail. */
+  private heard(event: stt.SpeechEvent | string): (stt.SpeechEvent | string)[] {
+    if (typeof event === "string") return [event];
+    const events = this.echo?.transcript(event) ?? [event];
+    for (const { type, alternatives } of events) {
+      const text = type === stt.SpeechEventType.FINAL_TRANSCRIPT ? alternatives?.[0]?.text?.trim() : undefined;
+      if (text) this.reporter?.turn({ speaker: "caller", text, final: true });
+    }
+    return events;
   }
 
   /** Tee the mic audio into the user clip store — byte-for-byte what STT
@@ -141,7 +172,9 @@ export class CurbVoiceAgent extends voice.Agent {
     modelSettings: voice.ModelSettings,
   ): Promise<Awaited<ReturnType<voice.Agent["sttNode"]>>> {
     const clips = this.clips;
-    if (!clips) return super.sttNode(audio, modelSettings);
+    const listening = (node: Awaited<ReturnType<voice.Agent["sttNode"]>>, done: () => void) =>
+      node && (eachEvent(node as ReadableStream<stt.SpeechEvent | string>, (event) => this.heard(event), done) as typeof node);
+    if (!clips) return listening(await super.sttNode(audio, modelSettings), () => undefined);
     // The tap's pipe holds the call's audio stream until it is stopped. LiveKit recreates the
     // STT node on that same stream after a provider error (a refused connection, a dropped
     // socket), and its own cleanup releases only its reader of `tapped`; a pipe still running
@@ -170,7 +203,7 @@ export class CurbVoiceAgent extends voice.Agent {
       stop.abort();
       return node;
     }
-    return untilDone(node as ReadableStream<unknown>, () => stop.abort()) as typeof node;
+    return listening(node, () => stop.abort());
   }
 
   /** Tee the synthesized audio into the assistant clip store — the exact TTS

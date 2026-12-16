@@ -29,16 +29,21 @@ const RULES = [
   // scripts/pages-workflow.test.mjs and scripts/workflow-safety.test.mjs read it, so an edit can fail them.
   [/^\.github\/workflows\/pages\.yml$/, ["scripts", "website"]],
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],
-  [/^packages\/framework\/package\.json$/, ["framework", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
+  [/^packages\/framework\/package\.json$/, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
   [/^packages\/create-curb\.js\/package\.json$/, ["scaffolders", "scripts", "package", "website"]],
-  [/^packages\/framework\//, ["framework", "examples", "compat", "smoke", "browser", "package"]],
+  // Framework test files, test fixtures, and Vitest config are never shipped or read by examples,
+  // compat, smoke, browser, or tarball packaging (`tsconfig.dist.json` excludes them).
+  [/^packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$/, ["framework"]],
+  [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
+  // Neither shipped in the tarball nor read by another suite.
+  [/^packages\/create-curb\.js\/test\//, ["scaffolders"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],
   [/^examples\/insurance-agent\//, ["examples", "smoke"]],
   [/^examples\//, ["examples"]],
   [/^compat\//, ["compat"]],
   // scripts/pr-rules.test.mjs reads the template, so an edit to it can fail that test.
-  [/^\.github\/(workflows\/(publish|published|pr-rules)\.yml|pull_request_template\.md)$/, ["scripts"]],
+  [/^\.github\/(workflows\/(publish|published|pr-rules|compat-nightly)\.yml|pull_request_template\.md)$/, ["scripts"]],
   [/^scripts\/check-projects\./, ["scripts", "examples", "compat"]],
   [/^scripts\/self-host-smoke\./, ["smoke"]],
   [/^scripts\/browser-build-check\./, ["scripts", "browser"]],
