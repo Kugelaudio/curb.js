@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -459,15 +459,15 @@ function runUntilMarker(options: RunOptions): Promise<StartedArtifact> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      stopChild(child.pid);
-      if (error) rejectPromise(error);
-      else
-        resolvePromise({
+      void stopChild(child).then(() => {
+        if (error) rejectPromise(error);
+        else resolvePromise({
           entrypoint,
           isolatedDir,
           durationMs: Date.now() - startedAt,
           output: captured,
         });
+      }, rejectPromise);
     }
   });
 }
@@ -565,9 +565,10 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      stopChild(child.pid);
-      if (error) rejectPromise(error);
-      else resolvePromise({ output: captured });
+      void stopChild(child).then(() => {
+        if (error) rejectPromise(error);
+        else resolvePromise({ output: captured });
+      }, rejectPromise);
     };
 
     const timer = setTimeout(() => {
@@ -599,8 +600,27 @@ function runToCompletion(options: RunToCompletionOptions): Promise<{ output: str
 
 /** Stop the worker and the job processes it forked, then stop insisting. The child must have
  * been spawned `detached`, so it leads a process group of its own. */
-export function stopChild(pid: number | undefined): void {
+export async function stopChild(child: ChildProcess): Promise<void> {
+  const { pid } = child;
   if (pid === undefined) return;
+  if (process.platform === "win32") {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    // Windows has no POSIX process-group signals. Kill the tree and wait for the
+    // direct child to release its working directory before deleting it.
+    const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
+    const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+    await new Promise<void>((resolveKill, rejectKill) => {
+      execFile(taskkill, ["/pid", String(pid), "/t", "/f"], { windowsHide: true }, (error) => {
+        if (error && child.exitCode === null && child.signalCode === null && !child.kill()) {
+          rejectKill(error);
+          return;
+        }
+        resolveKill();
+      });
+    });
+    await exited;
+    return;
+  }
   const signal = (name: NodeJS.Signals): void => {
     try {
       // Negative pid: the whole process group created by `detached`.

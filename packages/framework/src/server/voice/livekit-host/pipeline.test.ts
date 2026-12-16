@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { AgentInfoStore } from "../../../info-store.js";
 import { kugelaudio } from "../../../providers.js";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
+import { LoudnessVAD } from "../../../test-fixtures/relay-voice.js";
 import { CurbVoiceAgent } from "./curb-agent.js";
 import { startVoiceAgent, type VoiceAgentStartOptions } from "./host.js";
 import { voiceAgentClass, voiceSessionOptions, type VoicePipeline, type VoiceSessionOptions } from "./pipeline.js";
@@ -120,7 +121,7 @@ describe("a project's voice pipeline", () => {
       },
       client: { bind() {} },
       providers: { stt: {}, tts: {} },
-      vad: {},
+      vad: new LoudnessVAD(),
       pipeline,
     } as unknown as VoiceAgentStartOptions);
 
@@ -149,7 +150,7 @@ describe("a project's voice pipeline", () => {
       },
       client: { bind() {} },
       providers: { stt: {}, tts: {} },
-      vad: {},
+      vad: new LoudnessVAD(),
       pipeline,
     } as unknown as VoiceAgentStartOptions);
 
@@ -171,7 +172,7 @@ describe("a project's voice pipeline", () => {
         },
         client: { bind() {} },
         providers: { stt: {}, tts: {} },
-        vad: {},
+        vad: new LoudnessVAD(),
         pipeline: {
           session: (current: VoiceSessionOptions) => {
             endpointing = current.turnHandling?.endpointing;
@@ -208,7 +209,7 @@ describe("a project's voice pipeline", () => {
         },
         client: { bind() {} },
         providers: { stt: {}, tts: {} },
-        vad: {},
+        vad: new LoudnessVAD(),
         env: {},
         pipeline: {
           session: (current: VoiceSessionOptions) => {

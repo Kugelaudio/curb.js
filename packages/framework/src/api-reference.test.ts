@@ -16,7 +16,7 @@ function pages(...names: string[]): string {
 /** The reference pages of a section, by file name. */
 function referencePages(section: string): Map<string, string> {
   const directory = fileURLToPath(new URL(`../docs/agent-guide/${section}/`, import.meta.url));
-  return new Map(readdirSync(directory).map((name) => [name, readFileSync(`${directory}${name}`, "utf8")]));
+  return new Map(readdirSync(directory).map((name) => [name, readFileSync(`${directory}${name}`, "utf8").replace(/\r\n/g, "\n")]));
 }
 
 const kebab = (name: string) => name.replace(/(?<!^)[A-Z]/g, (letter) => `-${letter.toLowerCase()}`).toLowerCase();
@@ -55,7 +55,7 @@ describe("the API reference", () => {
   );
 
   it("lists every command of the CLI usage", () => {
-    const usage = readFileSync(fileURLToPath(new URL("./cli/main.ts", import.meta.url)), "utf8");
+    const usage = readFileSync(fileURLToPath(new URL("./cli/main.ts", import.meta.url)), "utf8").replace(/\r\n/g, "\n");
     const block = usage.slice(usage.indexOf("Commands:"), usage.indexOf("`;\n", usage.indexOf("Commands:")));
     const commands = [...block.matchAll(/^ {2}([a-z]+)(?: |$)/gm)].map((match) => match[1]!);
 

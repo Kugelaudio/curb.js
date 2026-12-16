@@ -17,7 +17,7 @@
 
 ## Quickstart
 
-You need Node.js 22.12 or newer, on Linux or macOS, or on Windows through WSL.
+You need Node.js 22.12 or newer, on Linux, macOS, or Windows.
 
 ```bash
 npm create curb.js my-agent

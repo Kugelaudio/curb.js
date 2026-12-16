@@ -22,7 +22,7 @@ const bin = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
 
 /** The page's files: each fenced block whose first line is `// <path>`, by that path. */
 function examples(): Record<string, string> {
-  const blocks = [...readFileSync(page, "utf8").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
+  const blocks = [...readFileSync(page, "utf8").replace(/\r\n/g, "\n").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];
   return Object.fromEntries(blocks.map(([, path, body]) => [path!, `// ${path}\n${body}`]));
 }
 
@@ -138,7 +138,7 @@ describe("the examples of Build your own tests", () => {
 
   it("(a)-(e) runs all six doc examples end to end in one curb run process", async () => {
     const root = makeProject();
-    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8"))![1]!;
+    const labels = /## How far to trust the judge[\s\S]*?```json\n([\s\S]*?)```/.exec(readFileSync(page, "utf8").replace(/\r\n/g, "\n"))![1]!;
     writeFileSync(join(root, "labels.json"), labels);
 
     // Run all six verbatim doc examples in one `curb run` process so they share a single cold tsx
@@ -166,8 +166,8 @@ describe("the examples of Build your own tests", () => {
         "}",
       ].join("\n"),
     );
-    const reviewMod = fileURLToPath(new URL("./review.ts", import.meta.url));
-    const testMod = fileURLToPath(new URL("./test.ts", import.meta.url));
+    const reviewMod = new URL("./review.ts", import.meta.url).href;
+    const testMod = new URL("./test.ts", import.meta.url).href;
     writeFileSync(
       join(root, "scripts", "run-all-examples.ts"),
       [

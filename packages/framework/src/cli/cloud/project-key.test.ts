@@ -88,7 +88,7 @@ describe("finishLogin", () => {
 
     expect(lines).toEqual(["Signed in as dev@example.com for Acme / Voice. This project runs on your login; there is no key to copy."]);
     expect(readProjectKeys(keys)).toEqual({ prj_pub_voice: STORED });
-    expect(statSync(keys).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(keys).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(root, ".env"), "utf8")).toBe(TEMPLATE_ENV);
     expect(readLink(root)).toEqual({ webUrl: "https://www.kugelaudio.com", orgId: "org_pub_acme", projectId: "prj_pub_voice" });
   });
@@ -266,7 +266,7 @@ describe("npx curb login in a project, against a stub web", () => {
     expect(readFileSync(join(root, ".env"), "utf8")).toBe(TEMPLATE_ENV);
     expect(readLink(root)).toEqual({ webUrl: cloud.url, orgId: "org_pub_acme", projectId: "prj_pub_voice" });
     const stored = projectKeysPath(join(dir, "config", "curb", "credentials.json"));
-    expect(statSync(stored).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(stored).mode & 0o777).toBe(0o600);
     expect(printed.at(-1)).toBe("Signed in as dev@example.com for Acme / Voice. This project runs on your login; there is no key to copy.");
     expect(printed.join("\n")).not.toContain("the-secret-part");
     expect(existsSync(join(dir, "config", "curb", "credentials.json"))).toBe(true);

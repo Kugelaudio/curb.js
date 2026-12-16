@@ -79,4 +79,125 @@ describe("packageSideEffectsPlugin", () => {
       }),
     ).rejects.toThrow(/Could not resolve "missing-package"/);
   });
+
+  it("produces identical bytes when a sideEffects:false module is reached via both bare and relative imports", async () => {
+    const root = mkdtempSync(join(tmpdir(), "curb-side-effects-race-"));
+    const files: Record<string, string> = {
+      "node_modules/lib/package.json": JSON.stringify({
+        name: "lib",
+        type: "module",
+        sideEffects: false,
+        exports: { ".": "./index.js", "./sub": "./sub.js" },
+      }),
+      "node_modules/lib/sub.js": 'console.log("SIDE_EFFECT_MARKER");\nexport const x = 1;\n',
+      "node_modules/lib/index.js": 'import "./sub.js";\nexport const y = 2;\n',
+      "a.js": 'import { y } from "lib";\nexport const a = y;\n',
+      "b.js": 'import { x } from "lib/sub";\nexport const b = 3;\n',
+      "entry.mjs": 'import { a } from "./a.js";\nimport { b } from "./b.js";\nconsole.log(a, b);\n',
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+
+    const outputs = new Set<string>();
+    for (let i = 0; i < 25; i++) {
+      const result = await esbuild.build({
+        absWorkingDir: root,
+        entryPoints: ["entry.mjs"],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        write: false,
+        plugins: [packageSideEffectsPlugin()],
+        logLevel: "silent",
+      });
+      outputs.add(result.outputFiles[0]!.text);
+    }
+    expect(outputs.size).toBe(1);
+    expect([...outputs][0]).toContain("SIDE_EFFECT_MARKER");
+  });
+
+  it("handles nested package.json sideEffects:false consistently across bare and relative imports", async () => {
+    const root = mkdtempSync(join(tmpdir(), "curb-side-effects-nested-"));
+    const files: Record<string, string> = {
+      // Root package.json omits `sideEffects`, like `diff`; nested `esm/package.json` sets `sideEffects: false`.
+      "node_modules/nested-lib/package.json": JSON.stringify({
+        name: "nested-lib",
+        exports: { ".": "./esm/index.js", "./sub": "./esm/sub.js" },
+      }),
+      "node_modules/nested-lib/esm/package.json": JSON.stringify({
+        type: "module",
+        sideEffects: false,
+      }),
+      "node_modules/nested-lib/esm/sub.js": 'console.log("NESTED_MARKER");\nexport const x = 1;\n',
+      "node_modules/nested-lib/esm/index.js": 'import "./sub.js";\nexport const y = 2;\n',
+      "a.js": 'import { y } from "nested-lib";\nexport const a = y;\n',
+      "b.js": 'import { x } from "nested-lib/sub";\nexport const b = 3;\n',
+      "entry.mjs": 'import { a } from "./a.js";\nimport { b } from "./b.js";\nconsole.log(a, b);\n',
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+
+    const outputs = new Set<string>();
+    for (let i = 0; i < 25; i++) {
+      const result = await esbuild.build({
+        absWorkingDir: root,
+        entryPoints: ["entry.mjs"],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        write: false,
+        plugins: [packageSideEffectsPlugin()],
+        logLevel: "silent",
+      });
+      outputs.add(result.outputFiles[0]!.text);
+    }
+    expect(outputs.size).toBe(1);
+    expect([...outputs][0]).toContain("NESTED_MARKER");
+  });
+
+  it("preserves native Node ESM interop for type:module packages that do not restrict sideEffects", async () => {
+    const root = mkdtempSync(join(tmpdir(), "curb-side-effects-esm-interop-"));
+    const files: Record<string, string> = {
+      "node_modules/esm-pkg/package.json": JSON.stringify({
+        name: "esm-pkg",
+        type: "module",
+        exports: { ".": "./index.js" },
+      }),
+      "node_modules/esm-pkg/impl.cjs": "exports.answer = 42;\n",
+      "node_modules/esm-pkg/index.js": 'export * from "./impl.cjs";\n',
+      "entry.mjs": 'import * as pkg from "esm-pkg";\nconsole.log(pkg.answer);\n',
+    };
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+
+    const [nativeOut, pluginOut] = await Promise.all([
+      esbuild.build({
+        absWorkingDir: root,
+        entryPoints: ["entry.mjs"],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        write: false,
+        plugins: [],
+        logLevel: "silent",
+      }),
+      esbuild.build({
+        absWorkingDir: root,
+        entryPoints: ["entry.mjs"],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        write: false,
+        plugins: [packageSideEffectsPlugin()],
+        logLevel: "silent",
+      }),
+    ]);
+    expect(pluginOut.outputFiles[0]!.text).toBe(nativeOut.outputFiles[0]!.text);
+  });
 });

@@ -50,6 +50,8 @@ describe('the guide table', () => {
     const files = [...guideFiles().map((name) => `${guide}/${name}`), changelog]
     const splitting = files.filter((file) => readFileSync(file, 'utf8').includes('\n\n---\n\n'))
     expect(splitting).toEqual([])
+    const withoutHeading = files.filter((file) => !readFileSync(file, 'utf8').startsWith('# '))
+    expect(withoutHeading).toEqual([])
   })
 
   it('serves the overview as the docs home', () => {

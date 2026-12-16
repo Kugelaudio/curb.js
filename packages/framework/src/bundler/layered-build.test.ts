@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, collectBundleFiles, treeDigest } from "./bundle-digest.js";
+import { runCurbBuild } from "./index.js";
 import { generateAgentModulesCode } from "./agent-modules.js";
 import { writeBundleAssets } from "./assets.js";
 import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
@@ -191,7 +192,7 @@ async function runManagedVoiceRunner(): Promise<string> {
     await new Promise<void>((resolveReady, rejectReady) => {
       const timeout = setTimeout(
         () => rejectReady(new Error(`managed runner did not become ready:\n${output}`)),
-        15_000,
+        30_000,
       );
       const collect = (chunk: Buffer): void => {
         output += chunk.toString();
@@ -358,16 +359,9 @@ beforeAll(async () => {
   descriptorPath = join(outRoot, "descriptor.json");
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
-  // Warm the emitted artifact, run the materialized CLI build (with changed mcp.servers.json),
-  // and run the exit-75 CLI escape check in parallel; sync hardlink/copy phases finish before
-  // pruning projectRoot's node_modules.
+  // The materialized build and CLI escape check copy their fixtures synchronously
+  // before pruning projectRoot's node_modules.
   const keep = new Set(descriptor.buildInputs.inputs);
-  managedRunnerOutput = runManagedVoiceRunner().then((out) => {
-    // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
-    removeInBackground(join(emitted.outDir, "node_modules"));
-    return out;
-  });
-  managedRunnerOutput.catch(() => {});
   materializedPromise = runMaterializedBuild();
   materializedPromise.catch(() => {});
   // On Node < 22.15 (`!hasStandIns`), `runMaterializedBuild()` already exercises the full CLI
@@ -406,6 +400,14 @@ beforeAll(async () => {
   for (const file of listFiles(join(projectRoot, "node_modules"))) {
     if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
   }
+  // Start the deadline after the synchronous fixture copies and pruning so the
+  // parent's event loop is free to receive the child process's readiness output.
+  managedRunnerOutput = runManagedVoiceRunner().then((out) => {
+    // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
+    removeInBackground(join(emitted.outDir, "node_modules"));
+    return out;
+  });
+  managedRunnerOutput.catch(() => {});
 }, 600_000);
 
 afterAll(async () => {
@@ -487,9 +489,9 @@ describe("curb build --emit-layers", () => {
     expect(worker).not.toContain(resolve(projectRoot, "..", "..", ".."));
     for (const src of declaredContext) {
       const distinctive = readFileSync(join(projectRoot, "context", src), "utf8")
-        .split("\n")
+        .split(/\r?\n/)
         .filter((line) => line.trim().length > 20)[0]!;
-      expect(worker).toContain(distinctive);
+      expect(worker.includes(distinctive), `worker is missing context from ${src}: ${distinctive}`).toBe(true);
     }
     const expectedBanner = dispatcherSnapshotImport(
       readFileSync(join(frameworkRoot, "bin", "dispatcher-snapshot.js"), "utf8"),
@@ -552,7 +554,7 @@ describe("curb build --emit-layers", () => {
   it("warms the real managed voice runner before announcing ready", async () => {
     const output = await managedRunnerOutput;
     expect(output).toContain('curb-hosted {"event":"ready"');
-  }, 15_000);
+  }, 35_000);
 
   it("records esbuild's node_modules reads, their package.json files, the curb package and the bare edges", () => {
     const record = buildInputs();
@@ -639,4 +641,17 @@ describe("curb build --dependency-layer", () => {
   it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs and treats changed mcp.servers.json as app content", async () => {
     await materializedPromise;
   }, 300_000);
+
+  it.concurrent("produces the same bundle bytes and treeDigest across two builds with the same dependency layer", async () => {
+    const outA = join(outRoot, "repro-hit-a");
+    const outB = join(outRoot, "repro-hit-b");
+    const buildA = await runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath });
+    const buildB = await runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath });
+    expect(buildA.treeDigest).toBe(buildB.treeDigest);
+    expect(buildA.treeDigest).toBe(emitted.treeDigest);
+    expect(readFileSync(join(outA, MANIFEST_FILENAME), "utf8")).toBe(
+      readFileSync(join(outB, MANIFEST_FILENAME), "utf8"),
+    );
+    expect(readFileSync(buildA.entry).equals(readFileSync(buildB.entry))).toBe(true);
+  }, 120_000);
 });

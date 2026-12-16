@@ -318,9 +318,10 @@ export function runDeclarationsChild(
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      stopChild(child.pid);
-      if ("error" in outcome) rejectPromise(outcome.error);
-      else resolvePromise({ report: outcome.report, output });
+      void stopChild(child).then(() => {
+        if ("error" in outcome) rejectPromise(outcome.error);
+        else resolvePromise({ report: outcome.report, output });
+      }, rejectPromise);
     };
 
     signal?.addEventListener("abort", onAbort, { once: true });

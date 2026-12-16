@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { says, tasksBundle, steps } from "../test-fixtures/tasks.js";
 import { createTestProject } from "./test-project.js";
 import { parseTestArgs, testCommand, type TestHost, type TestReport } from "./test.js";
@@ -29,22 +29,31 @@ describe("curb test --changed", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
-  /** A project in git, with one commit: the agent, a skill "orders" with its scenario, and a
-   * scenario at the agent level. */
-  function repository() {
-    const root = createTestProject({
-      ".gitignore": "node_modules\n.curb\n",
-      "src/agent/agent.tsx": "export default function App() { return null; }\n",
-      "src/agent/orders/skill.tsx": `${META}export default function Orders() { return null; }\n`,
-      "src/agent/orders/orders.scenario.ts": SCRIPTED("orders"),
-      "src/agent/greets.scenario.ts": SCRIPTED("greets"),
-    });
-    roots.push(root);
-    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const files = {
+    ".gitignore": "node_modules\n.curb\n",
+    "src/agent/agent.tsx": "export default function App() { return null; }\n",
+    "src/agent/orders/skill.tsx": `${META}export default function Orders() { return null; }\n`,
+    "src/agent/orders/orders.scenario.ts": SCRIPTED("orders"),
+    "src/agent/greets.scenario.ts": SCRIPTED("greets"),
+  };
+  let baseline: string;
+  beforeAll(() => {
+    baseline = createTestProject(files);
+    roots.push(baseline);
+    const git = (...args: string[]) => execFileSync("git", ["-C", baseline, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     git("init", "-q", "-b", "main");
+    // repository() copies .git immediately after the commits. A detached Git
+    // maintenance process can remove its lock while cpSync is reading it.
+    git("config", "--local", "maintenance.auto", "false");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "empty");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "agent");
+  });
+
+  function repository() {
+    const root = createTestProject(files);
+    roots.push(root);
+    cpSync(join(baseline, ".git"), join(root, ".git"), { recursive: true });
     return { root, write: (path: string, text: string) => writeFileSync(join(root, path), text) };
   }
 
@@ -58,7 +67,7 @@ describe("curb test --changed", () => {
     skipped: report.changed?.skipped.map((entry) => `${entry.name}: ${entry.why}`),
   });
 
-  it.concurrent("runs nothing when nothing the agent runs on changed, and passes", async () => {
+  it("runs nothing when nothing the agent runs on changed, and passes", async () => {
     const { root, write } = repository();
     write("README.md", "# notes\n");
     const { code, printed } = await test(root, ["--changed", "HEAD", "--json"]);
@@ -69,7 +78,7 @@ describe("curb test --changed", () => {
     expect(picked(report).skipped).toEqual(["greets: nothing it runs on changed", "orders: nothing it runs on changed"]);
   });
 
-  it.concurrent("runs a changed skill's scenarios, and those no saved run played, then only those its saved runs opened", async () => {
+  it("runs a changed skill's scenarios, and those no saved run played, then only those its saved runs opened", async () => {
     const { root, write } = repository();
     // Changed since the commit before: everything, and no scenario has a saved run yet.
     const first = JSON.parse((await test(root, ["--changed", "HEAD~1", "--json"])).printed) as TestReport;
@@ -94,7 +103,7 @@ describe("curb test --changed", () => {
     expect(text).toContain("  skipped  greets (src/agent/greets.scenario.ts): its saved runs opened no skill");
   });
 
-  it.concurrent("runs every scenario when the agent level or a skill's meta changed, and only the skill's when its body did", async () => {
+  it("runs every scenario when the agent level or a skill's meta changed, and only the skill's when its body did", async () => {
     const { root, write } = repository();
     await test(root, []);
     write("src/agent/orders/skill.tsx", `${META}export default function Orders() { return "changed"; }\n`);
@@ -112,7 +121,7 @@ describe("curb test --changed", () => {
     expect((JSON.parse((await test(root, ["--changed", "HEAD", "--json"])).printed) as TestReport).scenarios.map((entry) => entry.name)).toEqual(["greets", "orders"]);
   });
 
-  it.concurrent("keeps the filter, and says how to fix a ref git cannot find", async () => {
+  it("keeps the filter, and says how to fix a ref git cannot find", async () => {
     const { root, write } = repository();
     write("src/agent/agent.tsx", "export default function App() { return 'changed'; }\n");
     const filtered = JSON.parse((await test(root, ["orders", "--changed", "HEAD", "--json"])).printed) as TestReport;

@@ -48,7 +48,8 @@ pipeline around Curb's loop ([Override the LiveKit pipeline](./livekit-pipeline.
    ([What the model receives](./what-the-model-receives.md)).
 4. Tool calls run your handlers in the runner. State changes re-render the tree.
 5. The reply streams to TTS sentence by sentence. Speaking over the agent interrupts it, and
-   the transcript keeps only the words the caller heard.
+   the transcript keeps only the words the caller heard. In a browser or app call, the agent's
+   own voice coming back through the microphone is not taken for the caller.
 6. The runner writes turns and events to its event stream, and the host reads them.
 7. The call ends. The runner stays warm for the next one, or exits after a drain.
 

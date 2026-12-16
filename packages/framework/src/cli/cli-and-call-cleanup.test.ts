@@ -91,7 +91,7 @@ export const agent = defineAgent({ app: App });
       }
       expect(caught).toBeDefined();
       const diagnostic = agentLoadFailure(caught, root);
-      expect(diagnostic.message).toContain(".curb/link.json is not valid JSON");
+      expect(diagnostic.message).toContain(`${join(".curb", "link.json")} is not valid JSON`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
