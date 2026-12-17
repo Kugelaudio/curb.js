@@ -31,13 +31,16 @@ const APPEND_CHARS = 1400;
 /** Every delegation gets an answer, even from an empty turn. */
 const NOTHING_TO_ADD = "Nothing to add. Carry on with the caller.";
 
-/** `text` in pieces that fit one append each, cut at sentence ends where it can. */
+/** `text` in pieces that fit one append each, cut at line or sentence ends where it can, else at a
+ * word: nothing of it is dropped. */
 export function appendPieces(text: string): string[] {
   const pieces: string[] = [];
   let rest = text.trim();
   while (rest.length > APPEND_CHARS) {
-    const end = rest.lastIndexOf(". ", APPEND_CHARS);
-    const cut = end > 0 ? end + 1 : APPEND_CHARS;
+    const window = rest.slice(0, APPEND_CHARS);
+    const end = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(". ") + 1);
+    const word = window.lastIndexOf(" ");
+    const cut = end > 0 ? end : word > 0 ? word : APPEND_CHARS;
     pieces.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
