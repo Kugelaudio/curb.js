@@ -97,14 +97,28 @@ describe("the state a speech-to-speech model is kept on", () => {
     expect(thoughts).toEqual(["The facts now:\n- Open Monday to Friday, 9 to 5."]);
   });
 
-  it("keeps every append under the model's cap, and the whole change bounded", async () => {
+  it("sends the whole change, however long, in appends under the model's cap", async () => {
     const { runtime, thoughts, state } = setUp();
     state.start();
-    await runtime.callTool("find_order", { status: "The parcel is on its way. ".repeat(400) });
+    const status = Array.from({ length: 300 }, (_, at) => `Parcel ${at} is on its way.`).join(" ");
+    expect(status.length).toBeGreaterThan(2800);
+    await runtime.callTool("find_order", { status });
+    state.sync();
+    expect(thoughts.length).toBeGreaterThan(2);
+    expect(thoughts.every((text) => text.length <= 1400)).toBe(true);
+    expect(thoughts.join(" ")).toBe(`No longer true:\n- No order is known.\nThe facts now:\n- ${status}`);
+  });
+
+  it("splits a long change between its lines, and drops none of them", async () => {
+    const { runtime, thoughts, state } = setUp();
+    state.start();
+    const lines = Array.from({ length: 60 }, (_, at) => `- Parcel ${at} is on its way to the customer in the north of the city`);
+    await runtime.callTool("find_order", { status: lines.join("\n") });
     state.sync();
     expect(thoughts.length).toBeGreaterThan(1);
     expect(thoughts.every((text) => text.length <= 1400)).toBe(true);
-    expect(thoughts.join(" ").length).toBeLessThanOrEqual(2810);
+    expect(thoughts.slice(1).every((text) => text.startsWith("- Parcel "))).toBe(true);
+    expect(thoughts.join("\n")).toBe(`No longer true:\n- No order is known.\nThe facts now:\n- ${lines.join("\n")}`);
   });
 
   it("does nothing on a model without silent context", async () => {

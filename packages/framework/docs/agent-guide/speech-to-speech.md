@@ -78,8 +78,8 @@ on `llm` is waited out, as on a cascaded call.
 | What the agent renders | The model | `llm` |
 | --- | --- | --- |
 | `<SystemPrompt>` | yes | yes |
-| [`<Instruction>`](./components/instruction.md) and [`<Text>`](./components/text.md) outside every skill | from the start, up to 6,000 characters | yes |
-| A skill's name, description and tools | from the start | yes |
+| [`<Instruction>`](./components/instruction.md) and [`<Text>`](./components/text.md) outside every skill | from the start, all of it | yes |
+| A skill's name, description and tools | from the start, each description to its whole sentences within 320 characters | yes |
 | A skill's text | once the skill is open, on `openai.live()` | once open |
 | A skill's `<Instruction>` | no | once open |
 
@@ -98,10 +98,10 @@ to hand that step over:
 
 A cascaded call reads both, as before.
 
-When a tool changes a text, or a skill opens, the model on `openai.live()` gets the change as silent
-context after that turn, at most 2,800 characters of it, so it answers the next question about it by
-itself. `openai.realtime()` has no silent context: there the model knows what the agent rendered when
-the call started, and what `llm` told it since.
+When a tool changes a text, or a skill opens, the model on `openai.live()` gets the whole change as
+silent context after that turn, split into appends at line and sentence ends, so it answers the next
+question about it by itself. `openai.realtime()` has no silent context: there the model knows what the
+agent rendered when the call started, and what `llm` told it since.
 
 `<Agent s2s>` is set once for the whole agent. A `<Skill>` cannot change it, and neither can
 `adjustable`.

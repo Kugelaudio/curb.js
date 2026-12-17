@@ -27,8 +27,13 @@ type Wording = {
   /** Right under the list: what to do with what is not on it. A model that reads this before the
    * list still offers to look such a question up. */
   rest: string;
-  /** The line right above what the agent renders at its root. */
+  /** The line right above what the agent renders at its root. It names no tool and no back office:
+   * a line that does and ends in a colon is read by the speech-to-speech endpoint as the title of
+   * the back office's list, and a root that starts with bullets would then replace that list. */
   context: string;
+  /** A rule, there when the agent renders a root: a step of it that names a tool or a skill is
+   * the back office's. */
+  steps: string;
   /** The lines above what a back-office turn changed (`stateUpdate`). */
   now: string;
   outdated: string;
@@ -50,7 +55,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "The caller's answer to a question the back office asked, even a short yes or no, a name, a number or a date: hand it over, the back office is waiting for it.",
     endCall: "Ending the call, when the caller is finished or says goodbye.",
     rest: "Anything on this list you always hand over, a question about one of its topics too. A question that neither this list nor anything above covers you do not hand over: say right away that you have no information on it. Never say that you will check when nothing on the list does it, and never make anything up.",
-    context: "What applies on this call. Where a step names a tool or a skill, hand that step over:",
+    context: "What applies on this call:",
+    steps: "When a step above names a tool or a skill, hand that step over.",
     now: "The facts now:",
     outdated: "No longer true:",
   },
@@ -68,7 +74,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "Die Antwort des Anrufers auf eine Frage des Backoffice, auch ein kurzes Ja oder Nein, ein Name, eine Zahl oder ein Datum: Gib sie ab, das Backoffice wartet darauf.",
     endCall: "Den Anruf beenden, wenn der Anrufer fertig ist oder sich verabschiedet.",
     rest: "Was auf dieser Liste steht, gibst du immer ab, auch eine Frage zu einem ihrer Themen. Eine Frage, zu der weder auf dieser Liste noch weiter oben etwas steht, gibst du nicht ab: Sag sofort, dass du dazu keine Information hast. Sag nie, dass du nachschaust, wenn nichts auf der Liste das erledigt, und erfinde nie etwas.",
-    context: "Was in diesem Gespräch gilt. Wo ein Schritt ein Werkzeug oder einen Skill nennt, gib diesen Schritt ab:",
+    context: "Was in diesem Gespräch gilt:",
+    steps: "Wo ein Schritt oben ein Werkzeug oder einen Skill nennt, gib diesen Schritt ab.",
     now: "Das gilt jetzt:",
     outdated: "Das gilt nicht mehr:",
   },
@@ -86,7 +93,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "La réponse de l'appelant à une question du back-office, même un simple oui ou non, un nom, un nombre ou une date : transmets-la, le back-office l'attend.",
     endCall: "Terminer l'appel, quand l'appelant a fini ou dit au revoir.",
     rest: "Ce qui est sur cette liste, transmets-le toujours, y compris une question sur l'un de ses sujets. Une question dont ni cette liste ni rien de ce qui précède ne parle, ne la transmets pas : dis tout de suite que tu n'as pas d'information à ce sujet. Ne dis jamais que tu vas vérifier si rien dans la liste ne le fait, et n'invente jamais rien.",
-    context: "Ce qui vaut pour cet appel. Quand une étape nomme un outil ou un skill, transmets cette étape :",
+    context: "Ce qui vaut pour cet appel :",
+    steps: "Quand une étape ci-dessus nomme un outil ou un skill, transmets cette étape.",
     now: "Les faits actuels :",
     outdated: "Ce qui n'est plus vrai :",
   },
@@ -104,7 +112,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "La risposta di chi chiama a una domanda del back office, anche un semplice sì o no, un nome, un numero o una data: passala, il back office la sta aspettando.",
     endCall: "Chiudere la chiamata, quando chi chiama ha finito o saluta.",
     rest: "Ciò che è in questo elenco lo passi sempre, anche una domanda su uno dei suoi argomenti. Una domanda di cui non parla né questo elenco né quanto scritto sopra non la passi: di' subito che non hai informazioni al riguardo. Non dire mai che controlli se nulla nell'elenco lo fa, e non inventare mai nulla.",
-    context: "Ciò che vale in questa chiamata. Dove un passaggio nomina uno strumento o uno skill, passa quel passaggio al back office:",
+    context: "Ciò che vale in questa chiamata:",
+    steps: "Dove un passaggio qui sopra nomina uno strumento o uno skill, passa quel passaggio al back office.",
     now: "I fatti attuali:",
     outdated: "Non più vero:",
   },
@@ -122,7 +131,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "La respuesta de quien llama a una pregunta del back office, incluso un simple sí o no, un nombre, un número o una fecha: pásasela, el back office la está esperando.",
     endCall: "Terminar la llamada, cuando quien llama haya terminado o se despida.",
     rest: "Lo que está en esta lista lo pasas siempre, también una pregunta sobre uno de sus temas. Una pregunta de la que no habla ni esta lista ni nada de lo anterior no la pases: di enseguida que no tienes información sobre eso. Nunca digas que vas a mirarlo si nada de la lista lo hace, y nunca inventes nada.",
-    context: "Lo que vale en esta llamada. Donde un paso nombre una herramienta o un skill, pasa ese paso al back office:",
+    context: "Lo que vale en esta llamada:",
+    steps: "Donde un paso de arriba nombre una herramienta o un skill, pasa ese paso al back office.",
     now: "Los datos actuales:",
     outdated: "Ya no es cierto:",
   },
@@ -140,7 +150,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "A resposta de quem liga a uma pergunta do back office, mesmo um simples sim ou não, um nome, um número ou uma data: passe-a, o back office está esperando por ela.",
     endCall: "Encerrar a chamada, quando quem liga terminar ou se despedir.",
     rest: "O que está nesta lista você sempre passa, também uma pergunta sobre um dos seus temas. Uma pergunta de que nem esta lista nem nada acima trata você não passa: diga na hora que não tem informação sobre isso. Nunca diga que vai verificar se nada da lista faz isso, e nunca invente nada.",
-    context: "O que vale nesta chamada. Onde um passo citar uma ferramenta ou um skill, passe esse passo ao back office:",
+    context: "O que vale nesta chamada:",
+    steps: "Onde um passo acima citar uma ferramenta ou um skill, passe esse passo ao back office.",
     now: "Os fatos atuais:",
     outdated: "Não é mais verdade:",
   },
@@ -158,7 +169,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "Het antwoord van de beller op een vraag van de backoffice, ook een kort ja of nee, een naam, een getal of een datum: geef het door, de backoffice wacht erop.",
     endCall: "Het gesprek beëindigen, als de beller klaar is of gedag zegt.",
     rest: "Wat op deze lijst staat, geef je altijd door, ook een vraag over een van de onderwerpen. Een vraag waarover niets op deze lijst of hierboven staat, geef je niet door: zeg meteen dat je daar geen informatie over hebt. Zeg nooit dat je het nakijkt als niets op de lijst dat doet, en verzin nooit iets.",
-    context: "Wat in dit gesprek geldt. Noemt een stap een tool of een skill, geef die stap dan door:",
+    context: "Wat in dit gesprek geldt:",
+    steps: "Noemt een stap hierboven een tool of een skill, geef die stap dan door.",
     now: "De feiten nu:",
     outdated: "Niet meer waar:",
   },
@@ -176,7 +188,8 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "Odpowiedź rozmówcy na pytanie back office, nawet krótkie tak lub nie, imię, liczba lub data: przekaż ją, back office na nią czeka.",
     endCall: "Zakończenie rozmowy, gdy rozmówca skończył lub się żegna.",
     rest: "To, co jest na tej liście, zawsze przekazuj, także pytanie o jeden z jej tematów. Pytania, o którym nie ma nic ani na tej liście, ani wyżej, nie przekazuj: od razu powiedz, że nie masz o tym informacji. Nigdy nie mów, że sprawdzisz, jeśli nic z listy tego nie robi, i nigdy niczego nie zmyślaj.",
-    context: "Co obowiązuje w tej rozmowie. Gdy krok wymienia narzędzie lub skill, przekaż ten krok:",
+    context: "Co obowiązuje w tej rozmowie:",
+    steps: "Gdy krok powyżej wymienia narzędzie lub skill, przekaż ten krok.",
     now: "Aktualne fakty:",
     outdated: "Już nieaktualne:",
   },
@@ -194,33 +207,29 @@ const WORDING: Record<AgentLanguage, Wording> = {
       "Răspunsul apelantului la o întrebare a back office-ului, chiar și un simplu da sau nu, un nume, un număr sau o dată: predă-l, back office-ul îl așteaptă.",
     endCall: "Încheierea apelului, când apelantul a terminat sau își ia la revedere.",
     rest: "Ce este pe această listă predai întotdeauna, inclusiv o întrebare despre unul dintre subiectele ei. O întrebare despre care nu scrie nimic nici pe această listă, nici mai sus, nu o preda: spune imediat că nu ai informații despre asta. Nu spune niciodată că verifici dacă nimic din listă nu face asta și nu inventa niciodată nimic.",
-    context: "Ce este valabil în acest apel. Unde un pas numește un instrument sau un skill, predă acel pas:",
+    context: "Ce este valabil în acest apel:",
+    steps: "Unde un pas de mai sus numește un instrument sau un skill, predă acel pas.",
     now: "Faptele actuale:",
     outdated: "Nu mai este valabil:",
   },
 };
 
-/** How much of a description one list item keeps: the list is read on every turn. */
-const ITEM_CHARACTERS = 160;
-
-/** How much of the agent's root context the model starts with. `llm` always has all of it. */
-const ROOT_CHARACTERS = 6000;
-
-/** How much one turn's change of state tells the model: it is context, not a document. */
-const UPDATE_CHARACTERS = 2800;
+/** How much of a description one list item keeps: the list is read on every turn, and a tool's
+ * description is written for `llm`, which reads all of it. Cut at a sentence end where it can. */
+const ITEM_CHARACTERS = 320;
 
 /**
  * The model starts with the agent's `<SystemPrompt>` and with what it renders at its root (every
- * `<Instruction>` and `<Text>` outside a skill), so it answers from the agent's rules and facts
- * by itself. A skill's content is the back office's until it opens (`state-sync.ts`).
+ * `<Instruction>` and `<Text>` outside a skill), whole, so it answers from the agent's rules and
+ * facts by itself. A skill's content is the back office's until it opens (`state-sync.ts`).
  */
 export function voiceInstructions(runtime: AgentSiteRuntime, root: readonly string[] = rootContext(runtime)): string {
   const wording = WORDING[runtime.settings.language()];
   const tag = runtime.settings.s2s()?.options.language;
-  const rules = [...(tag === undefined ? [] : [wording.speak(tag)]), ...wording.rules].join(" ");
+  const rules = [...(tag === undefined ? [] : [wording.speak(tag)]), ...wording.rules, ...(root.length > 0 ? [wording.steps] : [])].join(" ");
   return [
     runtime.snapshot().context.systemPrompt ?? "",
-    root.length > 0 ? `${wording.context}\n${cutAt(root.join("\n"), ROOT_CHARACTERS)}` : "",
+    root.length > 0 ? `${wording.context}\n${root.join("\n")}` : "",
     [rules, wording.list, ...backOfficeWork(runtime, wording)].join("\n"),
     wording.rest,
   ]
@@ -235,12 +244,12 @@ export function rootContext(runtime: AgentSiteRuntime): string[] {
   return [...instructions, ...content];
 }
 
-/** What changed since the model was last told, for its silent context. What no longer holds comes
- * first, so the last thing it reads is how things stand. */
+/** What changed since the model was last told, for its silent context, whole: `appendPieces` splits
+ * it into appends. What no longer holds comes first, so the last thing it reads is how things stand. */
 export function stateUpdate(runtime: AgentSiteRuntime, change: { added: readonly string[]; removed: readonly string[] }): string {
   const wording = WORDING[runtime.settings.language()];
   const part = (title: string, lines: readonly string[]) => (lines.length > 0 ? [title, ...lines.map((line) => `- ${line}`)] : []);
-  return cutAt([...part(wording.outdated, change.removed.map(short)), ...part(wording.now, change.added)].join("\n"), UPDATE_CHARACTERS);
+  return [...part(wording.outdated, change.removed.map(oneLine)), ...part(wording.now, change.added)].join("\n");
 }
 
 /** What the model hands over, one list item each: answers and the goodbye first, then the
@@ -280,15 +289,18 @@ function languageName(tag: string): string {
   }
 }
 
-/** `text` on one line, cut at a word to at most {@link ITEM_CHARACTERS} characters. */
-function short(text: string): string {
-  return cutAt(text.replace(/\s+/g, " ").trim(), ITEM_CHARACTERS);
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
-/** `text`, cut at a word to at most `limit` characters. */
-function cutAt(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const cut = text.slice(0, limit - 1);
-  const word = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"));
-  return `${(word > limit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+/** `text` on one line, at most {@link ITEM_CHARACTERS} characters: whole sentences where they
+ * fill at least half of that, else cut at a word with an ellipsis. */
+function short(text: string): string {
+  const line = oneLine(text);
+  if (line.length <= ITEM_CHARACTERS) return line;
+  const cut = line.slice(0, ITEM_CHARACTERS);
+  const sentence = Math.max(...[". ", "! ", "? "].map((end) => cut.lastIndexOf(end)));
+  if (sentence >= ITEM_CHARACTERS / 2) return cut.slice(0, sentence + 1);
+  const word = cut.lastIndexOf(" ", ITEM_CHARACTERS - 1);
+  return `${(word > ITEM_CHARACTERS / 2 ? cut.slice(0, word) : cut.slice(0, ITEM_CHARACTERS - 1)).trimEnd()}…`;
 }
