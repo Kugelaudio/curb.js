@@ -17,6 +17,14 @@ own key. `kugelaudio.llm({ model })` takes any model id of KugelAudio's AI gatew
 login, and `<WebSearch />` lets the model search the web on it. A turn answered 403
 `MODEL_NOT_ENABLED` means the gateway does not serve the user's organization yet: they ask
 hello@kugelaudio.com, or the agent uses another LLM meanwhile.
+A call can also run on KugelAudio Fluid, a speech-to-speech model that hears the caller and
+speaks itself, on the same login: `<Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s({ language: "de-DE" })} />`
+(`node_modules/curb/docs/agent-guide/speech-to-speech.md`).
+
+**Keep Curb current.** When you start work on this project, and whenever a feature the docs
+describe is missing or Curb itself misbehaves, run `npx curb upgrade --check` first and
+`npx curb upgrade` when it finds a newer release; then read the guide again, since it ships with
+Curb. `npx curb check` warns with `CURB_OUTDATED` when npm has a newer Curb than this project.
 
 **Without a shell** (claude.ai, the Claude desktop chat), or when the person asks for it, build
 in the agent's **browser project**: the platform keeps the project, the person's own browser

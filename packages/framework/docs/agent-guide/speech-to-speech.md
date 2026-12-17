@@ -5,42 +5,53 @@ and the agent keeps its skills, tools and held actions: nothing else in the proj
 
 ## Add a model
 
-1. Put the key in `.env`:
+KugelAudio Fluid (`kugelaudio.s2s()`) runs on the key the rest of a KugelAudio agent already uses.
+
+1. Sign in with `npx curb login`, or put the key in `.env`:
 
    ```text
-   OPENAI_API_KEY=...
+   KUGELAUDIO_API_KEY=...
    ```
 
 2. Set the model on `<Agent>`, and remove `stt` and `tts`:
 
    ```tsx
    import { Agent } from "curb";
-   import { anthropic, openai } from "curb/providers";
+   import { kugelaudio } from "curb/providers";
 
-   <Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.live()}>
+   <Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s({ language: "de-DE" })}>
    ```
 
 3. Run `npx curb check`, then call the agent with `npm run dev`.
 
 `curb check` warns with `AGENT_S2S_SPEECH_PROVIDER_IGNORED` when `stt` or `tts` is still set. It lists
-the model's key and the `llm` key, and no speech key: a call builds no speech provider.
+the model's key and the `llm` key, and no speech key: a call builds no speech provider. With
+`kugelaudio.llm()` and `kugelaudio.s2s()` that is one key, `KUGELAUDIO_API_KEY`.
+
+A voice moves over as it is: `kugelaudio.tts({ voice: 1930 })` becomes `kugelaudio.s2s({ voice: 1930 })`.
 
 ## Choose a model
 
-| Descriptor | Protocol | How the model hands work to the agent |
-|---|---|---|
-| `openai.live()` | OpenAI Live | It delegates a turn by itself |
-| `openai.realtime()` | OpenAI Realtime | It calls one tool Curb gives it, `ask_back_office` |
+| Descriptor | Model | Key | How the model hands work to the agent |
+|---|---|---|---|
+| [`kugelaudio.s2s()`](./providers/kugelaudio.md#kugelaudios2soptions) | KugelAudio Fluid (`fluid-1`), on the OpenAI Live protocol | `KUGELAUDIO_API_KEY` or `npx curb login` | It delegates a turn by itself |
+| [`openai.live()`](./providers/openai.md) | OpenAI Live (`gpt-live-1`) | `OPENAI_API_KEY` | It delegates a turn by itself |
+| [`openai.realtime()`](./providers/openai.md) | OpenAI Realtime | `OPENAI_API_KEY` | It calls one tool Curb gives it, `ask_back_office` |
 
-The agent is written the same way on both. Set `voice` and `model` on the descriptor, and `baseURL`
-for another endpoint on the same protocol ([`openai`](./providers/openai.md)):
+The agent is written the same way on each. Every descriptor takes `language`, `voice` and `model`,
+and `baseURL` for another endpoint on the same protocol. `kugelaudio.s2s()` and `openai.live()` take
+`verbatim` too:
 
 ```tsx
+<Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s({ language: "de-DE", voice: 1887, verbatim: true })}>
+<Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.live()}>
 <Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.realtime({ model: "my-model", voice: "marin" })}>
 ```
 
-An endpoint of another provider takes that provider's key. Name its variable with `apiKeyEnv`, and
-Curb reads it when a call starts and connects with it; nothing is copied into `OPENAI_API_KEY`:
+`kugelaudio.s2s()` connects to `KUGELAUDIO_API_BASE` (default `https://api.kugelaudio.com`) plus
+`/v1`. On `openai.live()` and `openai.realtime()`, an endpoint of another provider takes that
+provider's key. Name its variable with `apiKeyEnv`, and Curb reads it when a call starts and connects
+with it; nothing is copied into `OPENAI_API_KEY`:
 
 ```tsx
 <Agent s2s={openai.live({ model: "my-model", baseURL: "https://api.example.com/v1", apiKeyEnv: "EXAMPLE_API_KEY" })}>
@@ -70,7 +81,7 @@ of `llm` asks the caller something and the model hands their answer over to nobo
 which none of the agent's tools needs), Curb takes that answer itself after 1.5 seconds, so a
 confirmation always reaches the agent. An offer of more help ("Anything else I can do for you?")
 waits for no answer, so what the caller says next is the model's to answer or hand over. On
-`openai.live({ verbatim: true })` the endpoint hands the answer back on its own. A short rate limit
+`kugelaudio.s2s({ verbatim: true })` and `openai.live({ verbatim: true })` the endpoint hands the answer back on its own. A short rate limit
 on `llm` is waited out, as on a cascaded call.
 
 ## Split the prompt between the model and `llm`
@@ -80,7 +91,7 @@ on `llm` is waited out, as on a cascaded call.
 | `<SystemPrompt>` | yes | yes |
 | [`<Instruction>`](./components/instruction.md) and [`<Text>`](./components/text.md) outside every skill | from the start, all of it | yes |
 | A skill's name, description and tools | from the start, each description to its whole sentences within 320 characters | yes |
-| A skill's text | once the skill is open, on `openai.live()` | once open |
+| A skill's text | once the skill is open, on `kugelaudio.s2s()` and `openai.live()` | once open |
 | A skill's `<Instruction>` | no | once open |
 
 So put the facts callers often ask about in a `<Text>` outside the skills: the model answers those
@@ -90,7 +101,7 @@ the steps in an `<Instruction>`, and name the tool in each step that needs one, 
 to hand that step over:
 
 ```tsx
-<Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.live()}>
+<Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s()}>
   <SystemPrompt>You answer the phone for a bike shop. Be warm and brief.</SystemPrompt>
   <Instruction>To book a repair, ask for the bike model, then call book_repair with the first free slot.</Instruction>
 </Agent>
@@ -98,7 +109,7 @@ to hand that step over:
 
 A cascaded call reads both, as before.
 
-When a tool changes a text, or a skill opens, the model on `openai.live()` gets the whole change as
+When a tool changes a text, or a skill opens, the model on `kugelaudio.s2s()` or `openai.live()` gets the whole change as
 silent context after that turn, split into appends at line and sentence ends, so it answers the next
 question about it by itself. `openai.realtime()` has no silent context: there the model knows what the
 agent rendered when the call started, and what `llm` told it since.
@@ -137,4 +148,5 @@ hands a turn over or how it sounds. Listen to a call in `npm run dev` for that.
 
 | Version | Changes |
 |---|---|
-| Unreleased | `<Agent s2s>` added |
+| v1.39.0 | `kugelaudio.s2s()` added: KugelAudio Fluid on `KUGELAUDIO_API_KEY` or `npx curb login` |
+| v1.17.0 | `<Agent s2s>` added, on `openai.live()` and `openai.realtime()` |

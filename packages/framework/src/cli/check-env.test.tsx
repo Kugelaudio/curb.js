@@ -150,6 +150,16 @@ describe("what the agent's providers need", () => {
     ]);
   });
 
+  it("lists KugelAudio Fluid's key as the one key every KugelAudio provider and `curb login` share", () => {
+    const uses = [{ where: "", settings: { llm: kugelaudio.llm() }, s2s: kugelaudio.s2s({ voice: 1930 }) }];
+    expect(providerKeys(uses, {})).toEqual([
+      { name: "KUGELAUDIO_API_KEY", set: false, neededBy: "llm kugelaudio, s2s kugelaudio", optional: false },
+    ]);
+    // `curb login` puts its key into the environment before the check reads it.
+    expect(providerKeys(uses, { KUGELAUDIO_API_KEY: "from-login" })[0]?.set).toBe(true);
+    expect(providerKeys(uses, { OPENAI_API_KEY: "k" }).map((key) => key.name)).toEqual(["KUGELAUDIO_API_KEY"]);
+  });
+
   it("lists one key once for every provider that reads it, and openaiCompatible's as optional", () => {
     const onOpenai = [{ where: "", settings: { llm: openai("gpt-5"), stt: kugelaudio.stt(), tts: openai.tts() } }];
 

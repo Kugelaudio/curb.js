@@ -20,7 +20,10 @@ export function s2sCredentialDiagnostic(descriptor: S2sDescriptor, env: Env): Au
     severity: "error",
     message: `The agent's s2s is ${descriptor.provider}, which needs ${key.name}, and this process does not have it. No session can start without it.`,
     location: { source: "src/agent/agent.tsx", component: "Agent" },
-    fix: `Set ${key.name} in the project's .env (see .env.example). ${keyPageSentence(key)}An empty value counts as unset.`,
+    fix:
+      key.name === "KUGELAUDIO_API_KEY"
+        ? "Run `npx curb login` in the project, or set KUGELAUDIO_API_KEY in the project's .env (an API key from the dashboard). An empty value counts as unset."
+        : `Set ${key.name} in the project's .env (see .env.example). ${keyPageSentence(key)}An empty value counts as unset.`,
   };
 }
 

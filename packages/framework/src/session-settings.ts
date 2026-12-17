@@ -247,7 +247,7 @@ function assertDescriptor(slot: ProviderSlot | "s2s", value: unknown, component:
         : slot === "stt"
           ? "kugelaudio.stt()"
           : slot === "s2s"
-            ? "openai.live()"
+            ? "kugelaudio.s2s()"
             : "kugelaudio.llm()") +
       ".",
   });

@@ -253,8 +253,41 @@ export type OpenaiS2sOptions = {
   apiKeyEnv?: string;
 };
 
-/** Which wire a model speaks decides how it hands work to Curb; the agent never sees the difference. */
-export type S2sDescriptor = { provider: "openai"; kind: "s2s"; protocol: "live" | "realtime"; options: OpenaiS2sOptions };
+/** The model of a `kugelaudio.s2s()` without `model`: KugelAudio Fluid. */
+export const DEFAULT_KUGELAUDIO_S2S_MODEL = "fluid-1";
+
+/** KugelAudio Fluid, KugelAudio's speech-to-speech model, as `<Agent s2s>`. Key:
+ * `KUGELAUDIO_API_KEY`, which `npx curb login` supplies. */
+export type KugelaudioS2sOptions = {
+  /** Default {@link DEFAULT_KUGELAUDIO_S2S_MODEL}. */
+  model?: string;
+  /** The voice Fluid speaks with: a KugelAudio voice id, the same number `kugelaudio.tts({ voice })`
+   * takes (`npx curb voices` lists them), or a voice name. Unset: the service's default. */
+  voice?: number | string;
+  /**
+   * The language the call is in, as a language tag ("de", "de-DE"). The model's instructions
+   * tell it to speak this language and carry Curb's rules for the back office in it, and the
+   * lines Curb says itself (a failed turn) use it. Without it they are English.
+   */
+  language?: string;
+  /** The model says each reply of the back office word for word, and the caller's next finished
+   * turn goes back to `llm`, so the agent's procedure leads the call. */
+  verbatim?: boolean;
+  /** Another endpoint of the same API. Default: `KUGELAUDIO_API_BASE`, else
+   * https://api.kugelaudio.com, plus `/v1`, read when a call starts. */
+  baseURL?: string;
+};
+
+/** Which wire a model speaks decides how it hands work to Curb; the agent never sees the difference.
+ * KugelAudio Fluid speaks the Live protocol. */
+export type S2sDescriptor =
+  | { provider: "openai"; kind: "s2s"; protocol: "live" | "realtime"; options: OpenaiS2sOptions }
+  | {
+      provider: "kugelaudio";
+      kind: "s2s";
+      protocol: "live";
+      options: Omit<KugelaudioS2sOptions, "voice" | "model"> & { model: string; voice?: string };
+    };
 
 /** The providers a {@link TtsDescriptor} can name. */
 export type TtsProviderId = TtsDescriptor["provider"];
@@ -348,8 +381,47 @@ function s2sOptions(factory: string, options: OpenaiS2sOptions | undefined): Ope
 /** A language tag: "de", "de-DE", "pt-BR". */
 const LANGUAGE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
-/** KugelAudio's providers: a language model, web search, text-to-speech, speech-to-text and
- * turn taking. */
+/** `kugelaudio.s2s()` options as its descriptor holds them: a numeric voice becomes its id as a
+ * string, the way the Live protocol names a voice. */
+function kugelaudioS2sOptions(options: KugelaudioS2sOptions | undefined) {
+  const factory = "kugelaudio.s2s";
+  const { voice, model = DEFAULT_KUGELAUDIO_S2S_MODEL, baseURL, ...rest } = defined(options);
+  if (voice !== undefined) {
+    const valid = typeof voice === "number" ? Number.isSafeInteger(voice) && voice > 0 : typeof voice === "string" && voice.trim() !== "";
+    if (!valid) {
+      refuseOption(
+        `${factory}() got voice ${JSON.stringify(voice)}, which is not a KugelAudio voice id.`,
+        `Pass a voice id, for example ${factory}({ voice: 1887 }) (\`npx curb voices\` lists them), or leave it unset for the service's default.`,
+        factory,
+      );
+    }
+  }
+  if (typeof model !== "string" || model.trim() === "" || /\s/.test(model)) {
+    refuseOption(
+      `${factory}() got model ${JSON.stringify(model)}, which is not a model id.`,
+      `Leave model unset for ${JSON.stringify(DEFAULT_KUGELAUDIO_S2S_MODEL)} (KugelAudio Fluid), or pass another model id the service serves.`,
+      factory,
+    );
+  }
+  if (baseURL !== undefined && !/^(https?|wss?):\/\/[^\s/]+/.test(baseURL)) {
+    refuseOption(
+      `${factory}() got baseURL ${JSON.stringify(baseURL)}, which is not an http(s) URL.`,
+      `Leave baseURL unset for KugelAudio's API (KUGELAUDIO_API_BASE, else https://api.kugelaudio.com, plus /v1), or pass a URL like "https://api.kugelaudio.com/v1".`,
+      factory,
+    );
+  }
+  const { language } = s2sOptions(factory, rest);
+  return defined({
+    ...rest,
+    language,
+    model,
+    baseURL,
+    voice: voice === undefined ? undefined : String(voice).trim(),
+  });
+}
+
+/** KugelAudio's providers: a language model, web search, text-to-speech, speech-to-text,
+ * speech-to-speech (KugelAudio Fluid) and turn taking. */
 export const kugelaudio = {
   /** A model of KugelAudio's AI gateway. Key: `KUGELAUDIO_API_KEY`; endpoint:
    * `KUGELAUDIO_API_BASE`, else https://api.eu.kugelaudio.com, plus `/v1/ai`. */
@@ -413,6 +485,15 @@ export const kugelaudio = {
     provider: "kugelaudio",
     kind: "stt",
     options: defined(options),
+  }),
+  /** KugelAudio Fluid as the agent's voice (`<Agent s2s>`): it hears the caller, decides when to
+   * speak and speaks, and `llm` runs skills and tools behind it. Key: `KUGELAUDIO_API_KEY` (or
+   * `npx curb login`); endpoint: `KUGELAUDIO_API_BASE`, else https://api.kugelaudio.com, plus `/v1`. */
+  s2s: (options?: KugelaudioS2sOptions): S2sDescriptor => ({
+    provider: "kugelaudio",
+    kind: "s2s",
+    protocol: "live",
+    options: kugelaudioS2sOptions(options),
   }),
   /** KugelTurn, the model that hears when a caller has finished, for
    * `defineAgent({ turnTaking: { endOfTurn: kugelaudio.turn() } })`. It runs inside

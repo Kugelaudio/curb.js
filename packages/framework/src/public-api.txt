@@ -257,6 +257,7 @@
 ./providers AzureSttOptions
 ./providers CartesiaTtsOptions
 ./providers DEFAULT_KUGELAUDIO_LLM_MODEL
+./providers DEFAULT_KUGELAUDIO_S2S_MODEL
 ./providers DEFAULT_VOICE_LANGUAGE
 ./providers DeepgramSttOptions
 ./providers ElevenlabsSttOptions
@@ -264,6 +265,7 @@
 ./providers KUGELAUDIO_LLM_MODELS
 ./providers KugelaudioLlmModel
 ./providers KugelaudioLlmOptions
+./providers KugelaudioS2sOptions
 ./providers KugelaudioSttOptions
 ./providers KugelaudioTtsOptions
 ./providers KugelaudioTurnOptions

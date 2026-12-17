@@ -10,7 +10,7 @@ naming it.
 
 | Provider | Variable |
 |---|---|
-| `kugelaudio.llm()`, `kugelaudio.stt()`, `kugelaudio.tts()` | `KUGELAUDIO_API_KEY`. With `npx curb login`, a project on this machine needs none |
+| `kugelaudio.llm()`, `kugelaudio.stt()`, `kugelaudio.tts()`, `kugelaudio.s2s()` | `KUGELAUDIO_API_KEY`. With `npx curb login`, a project on this machine needs none |
 | `anthropic()` | `ANTHROPIC_API_KEY` |
 | `openai()`, `openai.stt()`, `openai.tts()` | `OPENAI_API_KEY` |
 | `openaiCompatible()` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`; optional |
@@ -50,6 +50,7 @@ naming it.
 | `AGENT_LLM_TIMEOUT_MS` | `60000` | How long a model may take to answer. On a call, a request the provider rate limits is sent again after the pause it asks for, for up to 15 seconds, within this time; only then does the caller hear the fallback line |
 | `KUGEL_CONVERSATIONS_DB` | a local file | Where conversations are recorded. `off` turns it off ([The preview](./preview.md#recorded-conversations)) |
 | `CURB_NO_OPEN` | | `1` keeps `curb dev` from opening the browser |
+| `CURB_NO_UPDATE_CHECK` | | `1` keeps `curb check`, `curb deploy` and `curb info` from asking npm whether a newer Curb is out (`CURB_OUTDATED`). `CI` does the same |
 | `CURB_NPM_REGISTRY` | `https://registry.npmjs.org` | Where `curb upgrade` looks for new versions. Set it to a mirror |
 | `CURB_REPLY_STORE_DIR` | `$XDG_CACHE_HOME/curb/replies`, else `~/.cache/curb/replies` | Where `curb test` keeps the model replies it has had ([Reply store](./testing-api.md#reply-store)) |
 | `CURB_REPLY_STORE_URL`, `CURB_REPLY_STORE_TOKEN` | | A [remote reply store](./reply-store.md) `curb test` reads and writes beside the local one, and its bearer token |

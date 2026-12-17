@@ -124,7 +124,10 @@ async function dev(): Promise<void> {
 async function check(): Promise<void> {
   const { projectRoot, loginKey } = prepareProject();
   const { checkProject, printCheckReport } = await import("./check.js");
-  process.exitCode = printCheckReport(await checkProject(projectRoot, { loginKey }));
+  const { curbOutdatedDiagnostics } = await import("./update-check.js");
+  process.exitCode = printCheckReport(
+    await checkProject(projectRoot, { loginKey, outdated: () => curbOutdatedDiagnostics({ projectRoot }) }),
+  );
 }
 
 async function say(): Promise<void> {
@@ -362,7 +365,10 @@ async function upgrade(): Promise<void> {
 
 async function info(): Promise<void> {
   const { infoReport } = await import("./info.js");
-  console.log(await infoReport(resolveProjectRoot()));
+  const { printOutdatedNotice } = await import("./update-check.js");
+  const projectRoot = resolveProjectRoot();
+  console.log(await infoReport(projectRoot));
+  await printOutdatedNotice({ projectRoot });
 }
 
 async function cloudCommand(name: "login" | "logout" | "deploy" | "secrets"): Promise<void> {

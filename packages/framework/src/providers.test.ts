@@ -76,6 +76,30 @@ describe("curb/providers factories", () => {
     expect(() => openai.realtime({ language: "" })).toThrow(/openai\.realtime\(\) language/);
   });
 
+  it("build KugelAudio Fluid as <Agent s2s>, with a numeric voice id as the Live protocol's string", () => {
+    expect(kugelaudio.s2s()).toEqual({ provider: "kugelaudio", kind: "s2s", protocol: "live", options: { model: "fluid-1" } });
+    expect(
+      kugelaudio.s2s({ voice: 1930, language: "de-DE", verbatim: true, model: "fluid-2", baseURL: "https://api.example.test/v1" }),
+    ).toEqual({
+      provider: "kugelaudio",
+      kind: "s2s",
+      protocol: "live",
+      options: { voice: "1930", language: "de-DE", verbatim: true, model: "fluid-2", baseURL: "https://api.example.test/v1" },
+    });
+    expect(kugelaudio.s2s({ voice: "marin" }).options.voice).toBe("marin");
+    // Serializable: it crosses the browser, the dev server and a hosted runner.
+    expect(JSON.parse(JSON.stringify(kugelaudio.s2s({ voice: 1887 })))).toEqual(kugelaudio.s2s({ voice: "1887" }));
+  });
+
+  it("refuse a kugelaudio.s2s() option that names nothing", () => {
+    expect(() => kugelaudio.s2s({ voice: 0 })).toThrow(/kugelaudio\.s2s\(\) got voice 0/);
+    expect(() => kugelaudio.s2s({ voice: 1.5 })).toThrow(AgentAuthoringError);
+    expect(() => kugelaudio.s2s({ voice: " " })).toThrow(/not a KugelAudio voice id/);
+    expect(() => kugelaudio.s2s({ model: "" })).toThrow(/not a model id/);
+    expect(() => kugelaudio.s2s({ language: "German" })).toThrow(/kugelaudio\.s2s\(\) language must be a language tag/);
+    expect(() => kugelaudio.s2s({ baseURL: "api.kugelaudio.com" })).toThrow(/not an http\(s\) URL/);
+  });
+
   it("refuse an empty model id or base URL", () => {
     expect(() => anthropic("")).toThrow(/needs a model id/);
     expect(() => openaiCompatible({ baseURL: " ", model: "llama3.3" })).toThrow(/needs a baseURL/);

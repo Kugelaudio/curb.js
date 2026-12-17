@@ -14,7 +14,8 @@ import type { TypeCheckResult, typeCheckProject } from "./typecheck.js";
 /** `curb check` exactly as a project runs it: the bin shim, tsx, the project's own files.
  * `unset` names variables of this environment the check must not see. */
 function curbCheckAsync(cwd: string, unset: readonly string[] = [], extra: Record<string, string> = {}) {
-  const env = { ...process.env, ...extra };
+  // Hermetic: the real CLI would ask npm whether a newer Curb is out (`CURB_OUTDATED`).
+  const env: NodeJS.ProcessEnv = { ...process.env, CURB_NO_UPDATE_CHECK: "1", ...extra };
   for (const name of ["AGENT_PROJECT_DIR", "TSX_TSCONFIG_PATH", ...unset]) delete env[name];
   const bin = fileURLToPath(new URL("../../bin/curb.js", import.meta.url));
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
@@ -460,4 +461,31 @@ describe("curb check", () => {
     expect(result.stdout).toContain("Type-checked 2 file(s) under src/");
     expect(result.stdout).toContain("2 error(s), 2 warning(s).");
   }, 120_000);
+});
+
+describe("curb check and a newer Curb on npm", () => {
+  const root = createTestProject({});
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reports CURB_OUTDATED as a warning that does not fail the check", async () => {
+    const { outdatedDiagnostic } = await import("./update-check.js");
+    const report = await checkProject(root, {
+      env: { KUGELAUDIO_API_KEY: "k" },
+      typeCheck: NOOP_TYPECHECK,
+      outdated: async () => [outdatedDiagnostic({ current: "1.38.0", latest: "1.39.0" })],
+    });
+    const outdated = report.diagnostics.filter((diagnostic) => diagnostic.code === "CURB_OUTDATED");
+    expect(outdated).toEqual([expect.objectContaining({ severity: "warning" })]);
+    expect(outdated[0]!.fix).toContain("npx curb upgrade");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(printCheckReport({ ...report, diagnostics: outdated })).toBe(0);
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
 });

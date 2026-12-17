@@ -53,9 +53,13 @@ export async function checkProject(
     findVoice?: typeof findVoice;
     /** What each reachable MCP server of the agent lists now, by server id (tests stand in). */
     listMcpTools?: typeof listReachableMcpTools;
+    /** `CURB_OUTDATED` when a newer Curb is on npm (`update-check.ts`); the CLI passes it, asked
+     * while the rest of the check runs. */
+    outdated?: () => Promise<AuthoringDiagnostic[]>;
   } = {},
 ): Promise<CheckReport> {
   const root = realpathSync(projectRoot);
+  const outdated = options.outdated?.() ?? Promise.resolve([]);
   const started = Date.now();
   const typeCheck = await (options.typeCheck ?? typeCheckProject)(root, AGENT_ID);
   const typeCheckMs = Date.now() - started;
@@ -107,6 +111,7 @@ export async function checkProject(
     ...(options.findVoice ? { find: options.findVoice } : {}),
   });
   diagnostics.push(...voices.diagnostics);
+  diagnostics.push(...(await outdated));
   return {
     diagnostics: mergeAuthoringDiagnostics(diagnostics),
     typeCheck,
