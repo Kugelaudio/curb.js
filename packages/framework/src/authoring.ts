@@ -32,6 +32,7 @@ export const AUTHORING_DIAGNOSTIC_CODES = {
   scenarioInfoMissing: "SCENARIO_INFO_MISSING",
   instructionUnknownTool: "INSTRUCTION_UNKNOWN_TOOL",
   mcpToolsStale: "MCP_TOOLS_STALE",
+  curbOutdated: "CURB_OUTDATED",
 } as const;
 
 export type AuthoringDiagnosticCode =

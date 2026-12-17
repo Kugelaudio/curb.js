@@ -32,6 +32,14 @@ describe("<Agent s2s> diagnostics", () => {
     expect(s2sCredentialDiagnostic(openai.live(), { OPENAI_API_KEY: "k" })).toBeNull();
   });
 
+  it("reads KUGELAUDIO_API_KEY for KugelAudio Fluid, and points at `curb login`", () => {
+    const fluid = kugelaudio.s2s({ language: "de-DE" });
+    expect(s2sCredentialDiagnostic(fluid, { KUGELAUDIO_API_KEY: "k" })).toBeNull();
+    const missing = s2sCredentialDiagnostic(fluid, { OPENAI_API_KEY: "k" });
+    expect(missing?.message).toContain("KUGELAUDIO_API_KEY");
+    expect(missing?.fix).toContain("npx curb login");
+  });
+
   it("reads the key apiKeyEnv names, and only that one", () => {
     const live = openai.live({ baseURL: "https://example.test/v1", apiKeyEnv: "OTHER_API_KEY" });
     expect(s2sCredentialDiagnostic(live, { OPENAI_API_KEY: "k" })?.message).toContain("OTHER_API_KEY");

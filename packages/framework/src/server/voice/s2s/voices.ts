@@ -11,7 +11,7 @@ import type { AudioFrame } from "@livekit/rtc-node";
 import { GPTLiveModel, GPTLiveSession } from "@livekit/agents/llm/openai_realtime/gpt_live_model";
 import { RealtimeModel } from "@livekit/agents/llm/openai_realtime/realtime_model";
 import { z } from "zod";
-import { s2sKey, type Env } from "../../../provider-keys.js";
+import { hostKeyPendingFix, kugelaudioS2sBase, s2sKey, type Env } from "../../../provider-keys.js";
 import type { S2sDescriptor } from "../../../providers.js";
 import type { VoiceBackChannel } from "./back-office.js";
 
@@ -57,12 +57,19 @@ const MAX_RECONNECTS = 3;
 const RECONNECT_WINDOW_MS = 60_000;
 
 /** The model's connection. The key goes to the model's constructor as read from the call's
- * environment, under the name `apiKeyEnv` gives it. */
-function endpoint(descriptor: S2sDescriptor, env: Env): { apiKey: string; baseURL?: string } {
+ * environment, under the name `apiKeyEnv` gives it (KUGELAUDIO_API_KEY for KugelAudio Fluid, which
+ * connects to KugelAudio's API unless `baseURL` names another endpoint). */
+export function endpoint(descriptor: S2sDescriptor, env: Env): { apiKey: string; baseURL?: string } {
   const key = s2sKey(descriptor);
   const apiKey = key.read(env);
-  if (!apiKey) throw new Error(`curb: <Agent s2s> on ${descriptor.provider} has no ${key.name}: run curb check.`);
-  const { baseURL } = descriptor.options;
+  if (!apiKey) {
+    const fix =
+      descriptor.provider === "kugelaudio"
+        ? (hostKeyPendingFix(env) ?? "run `npx curb login`, or set KUGELAUDIO_API_KEY.")
+        : "run curb check.";
+    throw new Error(`curb: <Agent s2s> on ${descriptor.provider} has no ${key.name}: ${fix}`);
+  }
+  const baseURL = descriptor.options.baseURL ?? (descriptor.provider === "kugelaudio" ? kugelaudioS2sBase(env) : undefined);
   return { apiKey, ...(baseURL ? { baseURL } : {}) };
 }
 

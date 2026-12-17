@@ -304,9 +304,19 @@ function speechProbes(stt: SttDescriptor | undefined, tts: TtsDescriptor | undef
   return probes;
 }
 
-function s2sProbe(s2s: S2sDescriptor): Probe | null {
+function s2sProbe(s2s: S2sDescriptor, env: Env): Probe | null {
   // Another endpoint on the same protocol is asked by the call; its key is only required here.
   if (s2s.options.baseURL) return null;
+  if (s2s.provider === "kugelaudio") {
+    // Fluid is served beside KugelAudio's speech API under the same key: the voice list answers for both.
+    return {
+      key: KUGELAUDIO,
+      provider: "KugelAudio",
+      url: `${kugelaudioSpeechBase(env)}/v1/voices?limit=1`,
+      headers: bearer,
+      unreachableSetting: "KUGELAUDIO_API_BASE",
+    };
+  }
   return { key: s2sKey(s2s), provider: "OpenAI", url: "https://api.openai.com/v1/models", headers: bearer };
 }
 
@@ -432,10 +442,10 @@ export async function checkProviders(
     if (probe && !probes.some((known) => known.url === probe.url && known.key?.name === probe.key?.name)) probes.push(probe);
   };
   add(llmProbe(llm, env));
-  if (s2s) add(s2sProbe(s2s));
+  if (s2s) add(s2sProbe(s2s, env));
   else for (const probe of speechProbes(stt, tts, env)) add(probe);
   // A key an `<Agent s2s>` reads but no probe asks (another endpoint) is still required.
-  const required: ProviderVariable[] = s2s && !s2sProbe(s2s) ? [s2sKey(s2s)] : [];
+  const required: ProviderVariable[] = s2s && !s2sProbe(s2s, env) ? [s2sKey(s2s)] : [];
   for (const { key } of input.providers.search ?? []) required.push(searchKey(key));
 
   const problems: StartupProblem[] = [];

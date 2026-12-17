@@ -45,6 +45,20 @@ describe("checkProviders", () => {
     expect(fetch.seen.every((request) => request.headers.Authorization === `Bearer ${KEY}`)).toBe(true);
   });
 
+  it("checks KugelAudio Fluid's key on KugelAudio's speech API, and asks for no speech providers beside it", async () => {
+    const fetch = network();
+    const providers = { ...kugel, s2s: kugelaudio.s2s({ voice: 1930 }) };
+    expect(await checkProviders({ providers, env: { KUGELAUDIO_API_KEY: KEY }, fetch })).toEqual([]);
+    expect(fetch.seen.map((request) => request.url).sort()).toEqual([
+      "https://api.eu.kugelaudio.com/v1/ai/models/qwen3.8-27b",
+      "https://api.kugelaudio.com/v1/voices?limit=1",
+    ]);
+    const missing = await checkProviders({ providers, env: {}, fetch: network() });
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toMatchObject({ setting: "KUGELAUDIO_API_KEY", reason: "missing" });
+    expect(missing[0]!.message).toMatch(/curb login/);
+  });
+
   it("fails a missing key, naming the variable and how to set it, without asking the network", async () => {
     const fetch = network();
     const problems = await checkProviders({ providers: kugel, env: {}, fetch });

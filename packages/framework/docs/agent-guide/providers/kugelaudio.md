@@ -1,12 +1,13 @@
 # `kugelaudio`
 
-Runs on one key, `KUGELAUDIO_API_KEY`.
+Runs on one key, `KUGELAUDIO_API_KEY`, which `npx curb login` supplies (a key you set in `.env` wins).
 
 ```ts
 import { kugelaudio } from "curb/providers";
 
 kugelaudio.llm(options?: KugelaudioLlmOptions): LlmDescriptor;
 kugelaudio.search(): SearchProvider;
+kugelaudio.s2s(options?: KugelaudioS2sOptions): S2sDescriptor;
 kugelaudio.stt(options?: KugelaudioSttOptions): SttDescriptor;
 kugelaudio.tts(options?: KugelaudioTtsOptions): TtsDescriptor;
 kugelaudio.turn(options?: KugelaudioTurnOptions): TurnDescriptor;
@@ -98,6 +99,30 @@ its token counts:
 [curb] the model reached its output limit before it said anything (600 output tokens, 598 of them reasoning): raise maxOutputTokens, or lower reasoningEffort, in kugelaudio.llm().
 ```
 
+## `kugelaudio.s2s(options?)`
+
+KugelAudio Fluid (`fluid-1`), KugelAudio's speech-to-speech model, for
+[`<Agent s2s>`](../speech-to-speech.md). Fluid hears the caller, decides when to speak and speaks;
+`llm` runs the agent's skills and tools behind it. It runs on the same `KUGELAUDIO_API_KEY` (or
+your `npx curb login`) as every other KugelAudio provider, and connects to `KUGELAUDIO_API_BASE`
+(default `https://api.kugelaudio.com`) plus `/v1`, on the OpenAI Live protocol.
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `voice` | `number` or `string` | the service's default | A KugelAudio voice id, the same number `kugelaudio.tts({ voice })` takes ([`npx curb voices`](../cli/voices.md) lists them), or a voice name |
+| `language` | `string`, a language tag | English | The call's language (`"de"`, `"de-DE"`): the model is told to speak it, Curb's rules for the back office are written in it, and so are the lines Curb says itself |
+| `model` | `string` | `DEFAULT_KUGELAUDIO_S2S_MODEL` (`"fluid-1"`) | The model |
+| `verbatim` | `boolean` | `false` | The model says each reply of the back office word for word, and the caller's next finished turn goes back to `llm`, so the agent's procedure leads the call |
+| `baseURL` | `string` | `KUGELAUDIO_API_BASE` + `/v1` | Another endpoint of the same API |
+
+```tsx
+<Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s({ language: "de-DE", voice: 1887 })} />
+```
+
+An agent moving from `stt` and `tts` keeps its voice: `kugelaudio.tts({ voice: 1930 })` becomes
+`kugelaudio.s2s({ voice: 1930 })`, and `stt` and `tts` come off `<Agent>`. `curb check` lists
+`KUGELAUDIO_API_KEY` as the model's key, and `curb dev` checks it before the first call.
+
 ## `kugelaudio.stt(options?)`
 
 Kugel Ear 1.
@@ -152,13 +177,14 @@ export const agent = defineAgent({
 
 | Version | Changes |
 |---|---|
-| Unreleased | `kugelaudio.turn()` added: KugelTurn and its level, named in `defineAgent({ turnTaking })` |
-| Unreleased | With `defineAgent({ turnTaking: { endOfTurn: "pause" } })`, `kugelaudio.stt()` leaves the end of a turn to Curb's voice detector |
-| Unreleased | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
-| Unreleased | `kugelaudio.search()` added |
-| Unreleased | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
-| Unreleased | `kugelaudio.stt()` takes `revisionWaitMs` |
-| Unreleased | `kugelaudio.llm()` takes `temperature`, `topP` and `seed`, and `model: "auto"`, which sends no model name so KugelAudio runs the model it picks for the account; a new project starts on `model: "auto"`, and `kugelaudio.llm()` without `model` still runs `qwen3.8-27b` |
+| v1.39.0 | `kugelaudio.s2s()` added: KugelAudio Fluid as `<Agent s2s>`, on `KUGELAUDIO_API_KEY` or `npx curb login` |
+| v1.36.0 | `kugelaudio.turn()` added: KugelTurn and its level, named in `defineAgent({ turnTaking })` |
+| v1.36.0 | With `defineAgent({ turnTaking: { endOfTurn: "pause" } })`, `kugelaudio.stt()` leaves the end of a turn to Curb's voice detector |
+| v1.35.0 | `kugelaudio.llm()` takes `reasoningEffort` and `maxOutputTokens`; the developer log names a request that reasoned and said nothing, or reached its output limit |
+| v1.31.0 | `kugelaudio.search()` added |
+| v1.31.0 | `kugelaudio.llm()` runs on KugelAudio's AI gateway (`/v1/ai`) and takes any model id it serves, typed for the known ones; `model: "auto"` is sent as written and is KugelAudio's own LLM |
+| v1.26.1 | `kugelaudio.stt()` takes `revisionWaitMs` |
+| v1.26.0 | `kugelaudio.llm()` takes `temperature`, `topP` and `seed`, and `model: "auto"`, which sends no model name so KugelAudio runs the model it picks for the account; a new project starts on `model: "auto"`, and `kugelaudio.llm()` without `model` still runs `qwen3.8-27b` |
 | v1.11.9 | `kugelaudio.llm()` added |
 | v1.4.33 | `kugelaudio.stt()` added |
 | v1.2.6 | `kugelaudio.tts()` introduced |

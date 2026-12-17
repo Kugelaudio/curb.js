@@ -12,6 +12,7 @@ import { platformTokenTarget, readPlatformToken, refuseUnderPlatformToken } from
 import { type Prompter, reportHostedAgentsAccess, resolveTarget } from "./link.js";
 import { envHasProjectKey, findCurbProject, finishLogin } from "./project-key.js";
 import { pushSecrets } from "./secrets.js";
+import { outdatedCurb, outdatedNotice } from "../update-check.js";
 
 /** The `curb login | logout | deploy | secrets push` entry points `main.ts` dispatches to. */
 
@@ -83,6 +84,22 @@ export async function deployCommand(args: string[]): Promise<void> {
   const message = flagValue(args, "--message") ?? flagValue(args, "-m");
   const description = message === undefined ? undefined : deployDescription(message);
   const root = resolveProjectRoot();
+  // Asked beside the deploy and printed after it, so a project behind the latest release hears
+  // so even when the deploy fails, and the deploy never waits on npm.
+  const outdated = outdatedCurb({ projectRoot: root });
+  try {
+    await deployProject(args, { root, json, progress, activate, description });
+  } finally {
+    const behind = await outdated;
+    if (behind) progress(outdatedNotice(behind));
+  }
+}
+
+async function deployProject(
+  args: string[],
+  options: { root: string; json: boolean; progress: (line: string) => void; activate: boolean; description: string | undefined },
+): Promise<void> {
+  const { root, json, progress, activate, description } = options;
   const hosted = readPlatformToken(process.env);
   let result: DeployResult;
   if (hosted) {

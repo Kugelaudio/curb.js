@@ -38,9 +38,11 @@ export function keyPageSentence(key: ProviderVariable): string {
 }
 const KUGELAUDIO_API_KEY = variable("KUGELAUDIO_API_KEY");
 
-/** The key an `<Agent s2s>` model connects with: the variable its `apiKeyEnv` names, else
- * OPENAI_API_KEY. Read when a call starts, never when the agent module loads. */
+/** The key an `<Agent s2s>` model connects with: KUGELAUDIO_API_KEY for `kugelaudio.s2s()` (which
+ * `npx curb login` supplies), else the variable its `apiKeyEnv` names, else OPENAI_API_KEY. Read
+ * when a call starts, never when the agent module loads. */
 export function s2sKey(descriptor: S2sDescriptor): ProviderVariable {
+  if (descriptor.provider === "kugelaudio") return KUGELAUDIO_API_KEY;
   const name = descriptor.options.apiKeyEnv;
   return name ? variable(name) : OPENAI_API_KEY;
 }
@@ -81,6 +83,12 @@ function withoutTrailingSlashes(url: string): string {
   let end = url.length;
   while (end > 0 && url[end - 1] === "/") end -= 1;
   return url.slice(0, end);
+}
+
+/** The endpoint a `kugelaudio.s2s()` without `baseURL` connects to: KugelAudio's speech API plus
+ * `/v1`, under which the Live protocol is served at `/live/sessions`. */
+export function kugelaudioS2sBase(env: Env): string {
+  return `${kugelaudioSpeechBase(env)}/v1`;
 }
 
 /** Where KugelAudio's AI gateway is served when `KUGELAUDIO_API_BASE` is unset: the EU API. */

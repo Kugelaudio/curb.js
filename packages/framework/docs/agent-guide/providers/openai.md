@@ -41,7 +41,7 @@ in its own words. Three things follow:
 
 | Version | Changes |
 |---|---|
-| Unreleased | `language` on `openai.live()` and `openai.realtime()` added. The model's instructions list every skill with its tools by name, a skill linked only later included |
+| v1.28.0 | `language` on `openai.live()` and `openai.realtime()` added. The model's instructions list every skill with its tools by name, a skill linked only later included |
 | v1.18.0 | `verbatim` on `openai.live()`, and `apiKeyEnv` on `openai.live()` and `openai.realtime()`, added |
-| Unreleased | `openai.live()` and `openai.realtime()` added |
+| v1.17.0 | `openai.live()` and `openai.realtime()` added |
 | v1.2.6 | `openai` introduced |
