@@ -126,6 +126,21 @@ export function storeProjectKey(key: StoredProjectKey, path: string = projectKey
   chmodSync(path, 0o600);
 }
 
+/**
+ * `pending-login.json` in the directory of the credentials file at `credentials`: a device
+ * sign-in `curb login` started that the person has not approved yet (see device-login.ts).
+ */
+export function pendingLoginPath(credentials: string = credentialsPath()): string {
+  return join(dirname(credentials), "pending-login.json");
+}
+
+/** Removes the pending device sign-in, whichever it is. Returns false when there was none. */
+export function deletePendingLoginFile(path: string = pendingLoginPath()): boolean {
+  if (!existsSync(path)) return false;
+  rmSync(path);
+  return true;
+}
+
 /** Removes every stored project key. Returns false when there were none. */
 export function deleteProjectKeys(path: string = projectKeysPath()): boolean {
   if (!existsSync(path)) return false;
@@ -189,7 +204,7 @@ export async function ensureCredentials(
   now: () => number = () => Date.now() / 1000,
   log: (line: string) => void = (line) => console.error(line),
 ): Promise<Credentials> {
-  if (existsSync(join(dirname(path), "pending-login.json"))) {
+  if (existsSync(pendingLoginPath(path))) {
     // Loaded only then: device-login.ts builds on this module.
     const { completePendingLogin, waitingMessage } = await import("./device-login.js");
     const found = await completePendingLogin({ path, now });

@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pkceChallenge } from "./auth.js";
+import { logout, pkceChallenge } from "./auth.js";
 import { ensureCredentials, projectKeysPath, readCredentials, readProjectKeys, writeCredentials } from "./credentials.js";
 import {
   completePendingLogin,
@@ -55,6 +55,8 @@ function deviceWeb(options: { interval?: number; expiresIn?: number; key?: boole
     polls: 0,
     started: undefined as Record<string, unknown> | undefined,
     pendingFileAtFirstPoll: undefined as { mode: number; deviceCode: string } | undefined,
+    /** Runs as each poll arrives, before it is answered. */
+    onPoll: undefined as (() => void) | undefined,
   };
   const refuse = (code: string) => ({
     status: 400,
@@ -77,6 +79,7 @@ function deviceWeb(options: { interval?: number; expiresIn?: number; key?: boole
   });
   cloud.route("POST /api/cli/device/token", (request: RecordedRequest) => {
     web.polls += 1;
+    web.onPoll?.();
     if (web.polls === 1 && existsSync(pendingLoginPath(path))) {
       web.pendingFileAtFirstPoll = {
         mode: statSync(pendingLoginPath(path)).mode & 0o777,
@@ -437,5 +440,131 @@ describe("a device sign-in whose curb login was stopped", () => {
     });
 
     expect(outcome.lines).toEqual([`Signed in as dev@example.com (${cloud.url}); another curb command finished this sign-in.`]);
+  });
+});
+
+describe("a device code two curb commands poll at once", () => {
+  /**
+   * The other command (`curb login` in the background) redeems the code: the web hands it the
+   * session, it stores the login and then removes pending-login.json. `storeAfter` leaves the
+   * storing for later, as when its answer is still on the way.
+   */
+  function anotherCommandRedeems(web: ReturnType<typeof deviceWeb>, options: { storeAfter?: boolean } = {}) {
+    web.state = "redeemed";
+    const store = () => {
+      writeCredentials(fakeCredentials(cloud.url, { accessToken: "won-elsewhere" }), path);
+      rmSync(pendingLoginPath(path), { force: true });
+    };
+    if (!options.storeAfter) store();
+    return store;
+  }
+
+  const FINISHED = `Signed in as dev@example.com (${"%s"}); another curb command finished this sign-in.`;
+
+  it("reports the sign-in as finished when the other command won the exchange while this one polled", async () => {
+    const web = deviceWeb();
+    let sleeps = 0;
+
+    const outcome = await deviceLogin({
+      webUrl: cloud.url, path, log: () => {},
+      sleep: async () => {
+        if (++sleeps === 1) web.onPoll = () => { web.onPoll = undefined; anotherCommandRedeems(web); };
+      },
+    });
+
+    expect(outcome.lines).toEqual([FINISHED.replace("%s", cloud.url)]);
+    expect(outcome.credentials.accessToken).toBe("won-elsewhere");
+  });
+
+  it("waits for the other command to store its login when this poll was told the code expired first", async () => {
+    const web = deviceWeb();
+    await deviceLogin({ webUrl: cloud.url, path, log: () => {}, sleep: killed }).catch(() => {});
+    let store: () => void = () => {};
+    web.onPoll = () => { web.onPoll = undefined; store = anotherCommandRedeems(web, { storeAfter: true }); };
+    let waits = 0;
+
+    const found = await completePendingLogin({ path, sleep: async () => { if (++waits === 2) store(); } });
+
+    expect(found).toMatchObject({ state: "signed-in", outcome: { lines: [FINISHED.replace("%s", cloud.url)] } });
+    expect(readCredentials(path)?.accessToken).toBe("won-elsewhere");
+  });
+
+  it("does not start a new sign-in when curb login picks one up the other command just finished", async () => {
+    const web = deviceWeb();
+    await deviceLogin({ webUrl: cloud.url, path, log: () => {}, sleep: killed }).catch(() => {});
+    web.onPoll = () => { web.onPoll = undefined; anotherCommandRedeems(web); };
+    const lines: string[] = [];
+
+    const outcome = await deviceLogin({ webUrl: cloud.url, path, log: (line) => lines.push(line), sleep: killed });
+
+    expect(web.issued).toBe(1);
+    expect(outcome.lines).toEqual([FINISHED.replace("%s", cloud.url)]);
+    expect(lines).toEqual(["Picking up the sign-in started earlier (code ABCD-EFG1)."]);
+  });
+
+  it("still fails a code that really expired, with the pending sign-in still there", async () => {
+    const web = deviceWeb();
+    await deviceLogin({ webUrl: cloud.url, path, log: () => {}, sleep: killed }).catch(() => {});
+    web.state = "redeemed";
+    let waits = 0;
+
+    const found = await completePendingLogin({ path, sleep: async () => { waits += 1; } });
+
+    expect(found).toEqual({ state: "ended", message: expect.stringMatching(/expired before it was approved/) });
+    expect(waits).toBeGreaterThan(0);
+    expect(existsSync(pendingLoginPath(path))).toBe(false);
+    expect(readCredentials(path)).toBeNull();
+  });
+});
+
+describe("curb logout with a device sign-in pending", () => {
+  async function pendingSignIn() {
+    const web = deviceWeb();
+    await deviceLogin({ webUrl: cloud.url, path, log: () => {}, sleep: killed }).catch(() => {});
+    expect(existsSync(pendingLoginPath(path))).toBe(true);
+    cloud.route("POST /auth/v1/logout", { status: 204 });
+    return web;
+  }
+
+  /** Nothing left can finish a sign-in: approving the code now signs nobody in, and no command polls it. */
+  async function expectNothingLeft(web: ReturnType<typeof deviceWeb>) {
+    expect(existsSync(pendingLoginPath(path))).toBe(false);
+    expect(existsSync(path)).toBe(false);
+    web.state = "approved";
+    const polls = web.polls;
+    await expect(ensureCredentials(path, undefined, () => {})).rejects.toThrow(/not signed in/);
+    expect(web.polls).toBe(polls);
+  }
+
+  it("removes it along with the credentials when signed in", async () => {
+    writeCredentials(fakeCredentials(cloud.url), path);
+    const web = await pendingSignIn();
+    const lines: string[] = [];
+
+    await logout({ path, log: (line) => lines.push(line) });
+
+    expect(lines).toEqual([`Signed out. Removed ${path} and ${pendingLoginPath(path)}.`]);
+    await expectNothingLeft(web);
+  });
+
+  it("removes it and counts that as signing out when nobody is signed in", async () => {
+    const web = await pendingSignIn();
+    const lines: string[] = [];
+
+    await logout({ path, log: (line) => lines.push(line) });
+
+    expect(lines).toEqual([`Signed out. Removed ${pendingLoginPath(path)}.`]);
+    await expectNothingLeft(web);
+  });
+
+  it("removes it when the credentials file is unreadable", async () => {
+    const web = await pendingSignIn();
+    writeFileSync(path, "{");
+    const lines: string[] = [];
+
+    await logout({ path, log: (line) => lines.push(line) });
+
+    expect(lines.at(-1)).toBe(`Signed out. Removed ${path} and ${pendingLoginPath(path)}.`);
+    await expectNothingLeft(web);
   });
 });

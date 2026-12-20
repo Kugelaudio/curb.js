@@ -1,8 +1,10 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { createPkce, type LoginResult, normalizeWebUrl, storeTokenResponse, type TokenResponse } from "./auth.js";
-import { type Credentials, credentialsPath, projectKeysPath, readCredentials } from "./credentials.js";
+import { type Credentials, credentialsPath, pendingLoginPath, projectKeysPath, readCredentials } from "./credentials.js";
+
+export { pendingLoginPath };
 import { CloudError, readErrorBody, requestJson } from "./http.js";
 import { finishLogin } from "./project-key.js";
 
@@ -62,11 +64,6 @@ export interface PendingLogin {
 const PENDING_FIELDS = [
   "webUrl", "deviceCode", "codeVerifier", "userCode", "verificationUri", "verificationUriComplete", "expiresAt", "interval",
 ] as const;
-
-/** `pending-login.json` in the directory of the credentials file at `credentials`. */
-export function pendingLoginPath(credentials: string = credentialsPath()): string {
-  return join(dirname(credentials), "pending-login.json");
-}
 
 /** The pending device sign-in, or null when there is none or the file cannot be one (it is then removed). */
 export function readPendingLogin(path: string = pendingLoginPath()): PendingLogin | null {
@@ -269,6 +266,65 @@ function finishApproved(pending: PendingLogin, body: TokenResponse, path: string
   return { credentials: result.credentials, lines };
 }
 
+/** What credentials.json holds right now, to tell afterwards whether another process wrote it. */
+function credentialsSnapshot(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function signedInElsewhere(credentials: Credentials): DeviceLoginOutcome {
+  const who = credentials.user?.email ?? credentials.user?.id ?? "unknown user";
+  return { credentials, lines: [`Signed in as ${who} (${credentials.webUrl}); another curb command finished this sign-in.`] };
+}
+
+/**
+ * Whether another curb command finished this device code: it stores the login and only then
+ * removes pending-login.json, so the file no longer holds the code and credentials.json differs
+ * from what it held at `before`.
+ */
+function finishedElsewhere(pending: PendingLogin, path: string, before: string | null): DeviceLoginOutcome | null {
+  if (readPendingLogin(pendingLoginPath(path))?.deviceCode === pending.deviceCode) return null;
+  const after = credentialsSnapshot(path);
+  if (after === null || after === before) return null;
+  try {
+    const credentials = readCredentials(path);
+    return credentials ? signedInElsewhere(credentials) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How long a poll told the code expired waits for another command that may have redeemed it to store its login. */
+const REDEEMED_ELSEWHERE_WAITS = 8;
+const REDEEMED_ELSEWHERE_STEP_MS = 250;
+
+/**
+ * Acts on a poll that answered the sign-in ended. The web redeems a code once, so when two curb
+ * commands poll it (a `curb login` in the background, then `curb deploy`), the one that loses
+ * is told the code expired: if the other stored the login since `before`, that is the outcome.
+ * Otherwise the pending sign-in is removed and null returned, and the caller reports the end.
+ */
+async function settleEnded(
+  pending: PendingLogin,
+  reason: "denied" | "expired",
+  path: string,
+  before: string | null,
+  sleep: (ms: number) => Promise<void>,
+): Promise<DeviceLoginOutcome | null> {
+  for (let waits = 0; ; waits++) {
+    const elsewhere = finishedElsewhere(pending, path, before);
+    if (elsewhere) return elsewhere;
+    // A refusal is never a redeemed code; and the other command may still be writing its login.
+    if (reason === "denied" || waits === REDEEMED_ELSEWHERE_WAITS) break;
+    await sleep(REDEEMED_ELSEWHERE_STEP_MS);
+  }
+  deletePendingLogin(pendingLoginPath(path), pending.deviceCode);
+  return null;
+}
+
 /** Prints where to approve the sign-in: the pre-filled link, and the page and code to type in by hand. */
 function announce(pending: PendingLogin, log: (line: string) => void, now: () => number): void {
   const minutes = Math.max(1, Math.round((pending.expiresAt - now()) / 60));
@@ -295,16 +351,15 @@ async function pollUntilDone(pending: PendingLogin, path: string, options: Devic
     // Another curb command finished this sign-in while this one waited: what it stored is the login.
     if (readPendingLogin(pendingPath)?.deviceCode !== pending.deviceCode) {
       const credentials = readCredentials(path);
-      if (credentials) {
-        const who = credentials.user?.email ?? credentials.user?.id ?? "unknown user";
-        return { credentials, lines: [`Signed in as ${who} (${credentials.webUrl}); another curb command finished this sign-in.`] };
-      }
+      if (credentials) return signedInElsewhere(credentials);
       throw new Error("This sign-in was replaced by another `curb login`. Approve the code that one printed.");
     }
+    const before = credentialsSnapshot(path);
     const answer = await pollOnce(pending);
     if (answer.kind === "approved") return finishApproved(pending, answer.body, path);
     if (answer.kind === "ended") {
-      deletePendingLogin(pendingPath, pending.deviceCode);
+      const elsewhere = await settleEnded(pending, answer.reason, path, before, sleep);
+      if (elsewhere) return elsewhere;
       throw new Error(ENDED[answer.reason]);
     }
     if (answer.kind === "slow_down") interval += 5;
@@ -334,10 +389,12 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
     pending = earlier;
     log(`Picking up the sign-in started earlier (code ${pending.userCode}).`);
     // An approval may already be waiting: finish without printing the link again.
+    const before = credentialsSnapshot(path);
     const answer = await pollOnce(pending);
     if (answer.kind === "approved") return finishApproved(pending, answer.body, path);
     if (answer.kind === "ended") {
-      deletePendingLogin(pendingLoginPath(path), pending.deviceCode);
+      const elsewhere = await settleEnded(pending, answer.reason, path, before, options.sleep ?? wait);
+      if (elsewhere) return elsewhere;
       log(answer.reason === "denied" ? "That sign-in was cancelled in the browser; starting a new one." : "That sign-in code expired; starting a new one.");
       pending = await startDeviceAuthorization(options, webUrl, path);
     }
@@ -363,7 +420,7 @@ export type PendingLoginState =
  * and the file removed. Never throws; the caller decides what a sign-in still waiting means.
  */
 export async function completePendingLogin(
-  options: { path?: string; now?: () => number } = {},
+  options: { path?: string; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<PendingLoginState> {
   const path = options.path ?? credentialsPath();
   const pendingPath = pendingLoginPath(path);
@@ -374,10 +431,12 @@ export async function completePendingLogin(
     return { state: "ended", message: ENDED.expired };
   }
   try {
+    const before = credentialsSnapshot(path);
     const answer = await pollOnce(pending);
     if (answer.kind === "approved") return { state: "signed-in", outcome: finishApproved(pending, answer.body, path) };
     if (answer.kind === "ended") {
-      deletePendingLogin(pendingPath, pending.deviceCode);
+      const elsewhere = await settleEnded(pending, answer.reason, path, before, options.sleep ?? wait);
+      if (elsewhere) return { state: "signed-in", outcome: elsewhere };
       return { state: "ended", message: ENDED[answer.reason] };
     }
     return { state: "waiting", pending };

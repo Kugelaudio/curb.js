@@ -6,7 +6,9 @@ import {
   type Credentials,
   DEFAULT_WEB_URL,
   deleteCredentials,
+  deletePendingLoginFile,
   deleteProjectKeys,
+  pendingLoginPath,
   projectKeysPath,
   readCredentials,
   revokeSession,
@@ -376,13 +378,18 @@ export async function logout(options: { path?: string; log?: (line: string) => v
     }
   }
   const keysPath = projectKeysPath(path);
-  const removed = [deleteCredentials(path) ? path : null, deleteProjectKeys(keysPath) ? keysPath : null].filter(
-    (file): file is string => file !== null,
-  );
+  // A device sign-in still pending holds a code and its verifier: left behind, the next command
+  // would finish it and sign this machine in again.
+  const pendingPath = pendingLoginPath(path);
+  const removed = [
+    deleteCredentials(path) ? path : null,
+    deleteProjectKeys(keysPath) ? keysPath : null,
+    deletePendingLoginFile(pendingPath) ? pendingPath : null,
+  ].filter((file): file is string => file !== null);
   if (removed.length === 0) {
     log("Not signed in; nothing to remove.");
     return;
   }
-  log(`Signed out. Removed ${removed.join(" and ")}.`);
+  log(`Signed out. Removed ${removed.length > 1 ? `${removed.slice(0, -1).join(", ")} and ${removed.at(-1)}` : removed[0]}.`);
   if (removed.includes(keysPath)) log("The project keys your logins created stay revocable on the API keys page of the KugelAudio dashboard.");
 }
