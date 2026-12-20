@@ -16,6 +16,7 @@ const HEAVY_FILES = [
   "src/cli/test-host.test.ts",
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
+  "src/server/voice/livekit-host/echo-guard.test.ts",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
   "src/cli/test.test.ts",
@@ -92,6 +93,7 @@ export default defineConfig({
   },
   test: {
     exclude: ["dist/**", "node_modules/**"],
+    fsModuleCache: true,
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",

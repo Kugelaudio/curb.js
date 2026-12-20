@@ -149,16 +149,19 @@ let materializedPromise: Promise<void>;
 let cliEscapePromise: Promise<void>;
 const execFileAsync = promisify(execFile);
 
-/** Native `rm -rf` on POSIX avoids walking tens of thousands of hardlinked node_modules entries
+/** Native recursive delete avoids walking tens of thousands of hardlinked node_modules entries
  * through Node's 4-thread libuv pool (~0.2 s vs ~9 s); falls back to `fs/promises.rm` elsewhere. */
 async function fastRm(target: string): Promise<void> {
-  if (process.platform !== "win32") {
-    try {
+  if (!existsSync(target)) return;
+  try {
+    if (process.platform === "win32") {
+      await execFileAsync("cmd.exe", ["/d", "/s", "/c", "rmdir", "/s", "/q", target]);
+    } else {
       await execFileAsync("rm", ["-rf", target]);
-      return;
-    } catch {
-      // Fall back to Node's recursive rm below.
     }
+    return;
+  } catch {
+    // Fall back to Node's recursive rm below.
   }
   await rm(target, { recursive: true, force: true });
 }
@@ -645,8 +648,10 @@ describe("curb build --dependency-layer", () => {
   it.concurrent("produces the same bundle bytes and treeDigest across two builds with the same dependency layer", async () => {
     const outA = join(outRoot, "repro-hit-a");
     const outB = join(outRoot, "repro-hit-b");
-    const buildA = await runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath });
-    const buildB = await runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath });
+    const [buildA, buildB] = await Promise.all([
+      runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath }),
+      runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath }),
+    ]);
     expect(buildA.treeDigest).toBe(buildB.treeDigest);
     expect(buildA.treeDigest).toBe(emitted.treeDigest);
     expect(readFileSync(join(outA, MANIFEST_FILENAME), "utf8")).toBe(

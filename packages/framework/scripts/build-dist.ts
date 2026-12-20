@@ -143,9 +143,16 @@ const [node, client] = await Promise.all([
     legalComments: "none",
   }),
   // 3. The declarations, one per source module (the tests and fixtures excluded).
-  execFileAsync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.dist.json")], {
-    maxBuffer: 16 * 1024 * 1024,
-  }).then(({ stdout, stderr }) => {
+  // Uses tsgo (@typescript/native-preview, the same compiler `npm run build` uses) instead of JS tsc.
+  execFileAsync(
+    process.execPath,
+    [
+      join(dirname(createRequire(import.meta.url).resolve("@typescript/native-preview/package.json")), "bin", "tsgo"),
+      "-p",
+      join(root, "tsconfig.dist.json"),
+    ],
+    { maxBuffer: 16 * 1024 * 1024 },
+  ).then(({ stdout, stderr }) => {
     if (stdout) process.stdout.write(stdout);
     if (stderr) process.stderr.write(stderr);
   }),

@@ -202,10 +202,12 @@ test("the workflows publish both tarballs, in both dry runs and for real", () =>
 });
 
 test("npm reads every tarball path in a workflow as a file", async (t) => {
-  for (const arg of tarballArgs()) {
-    const result = await dryRun(t, arg);
-    assert.equal(result.status, 0, `npm publish --dry-run ${arg}\n${result.stderr}`);
-  }
+  await Promise.all(
+    tarballArgs().map(async (arg) => {
+      const result = await dryRun(t, arg);
+      assert.equal(result.status, 0, `npm publish --dry-run ${arg}\n${result.stderr}`);
+    }),
+  );
 });
 
 test("npm does not read a bare path as a file, which is why the ./ is there", async (t) => {
