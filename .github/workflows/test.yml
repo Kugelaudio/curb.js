@@ -233,8 +233,8 @@ jobs:
           - id: examples
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
             env:
-              # Keep CPU contention bounded when compat and package run alongside examples on a 4-core runner.
-              CURB_EXAMPLES_CONCURRENCY: '2'
+              # Keep CPU contention bounded when compat and package run alongside examples.
+              CURB_EXAMPLES_CONCURRENCY: '3'
             run: npm run check:examples
           - id: compat
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
