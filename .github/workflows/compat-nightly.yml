@@ -30,14 +30,27 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - run: npm test
-      - run: npm run check:examples
-      - run: npm run check:compat
-      - run: npm run check:independence
+      - id: modules
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      - parallel:
+          - run: npm test
+          - run: npm run check:independence
+          - run: npm run build
+      - parallel:
+          - run: npm run check:examples
+          - run: npm run check:compat
       - run: npm run smoke:self-host
-      - run: npm run build
 
   macos-node22:
     name: compat (macOS, Node 22.12)
@@ -55,7 +68,17 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - run: npm test --workspace packages/framework
-      - run: npm test --workspace packages/create-curb.js
+      - id: modules
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - parallel:
+          - run: npm test --workspace packages/framework
+          - run: npm test --workspace packages/create-curb.js

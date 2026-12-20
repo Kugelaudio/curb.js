@@ -92,6 +92,9 @@ export default defineConfig({
   },
   test: {
     exclude: ["dist/**", "node_modules/**"],
+    experimental: {
+      fsModuleCache: true,
+    },
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",

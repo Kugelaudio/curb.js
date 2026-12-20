@@ -39,12 +39,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - id: node
+        name: Check preinstalled Node 24
+        run: |
+          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: ${{ steps.node.outputs.ready != 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-          cache-dependency-path: website/package-lock.json
-      - run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+      - id: website-modules
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: website/node_modules
+          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - if: ${{ steps.website-modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
         working-directory: website
       - run: npm test
         working-directory: website

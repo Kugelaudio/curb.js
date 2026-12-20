@@ -13,7 +13,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -147,10 +147,22 @@ async function main([directory]) {
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(LIVEKIT_|CURB_)/.test(key)),
   );
+  const rawCache = process.env.CURB_RELEASE_NPM_CACHE;
+  const npmCache = rawCache
+    ? resolve(rawCache.startsWith("~/") ? join(homedir(), rawCache.slice(2)) : rawCache)
+    : join(work, "npm-cache");
+  // Drop cached `_npx` installs so `npm create` always resolves the local tarballs fresh,
+  // while keeping upstream registry tarballs warm across runs.
+  rmSync(join(npmCache, "_npx"), { recursive: true, force: true });
+  mkdirSync(npmCache, { recursive: true });
   const env = {
     ...environment,
     npm_config_registry: url,
-    npm_config_cache: join(work, "npm-cache"),
+    npm_config_cache: npmCache,
+    npm_config_prefer_offline: "true",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_update_notifier: "false",
     CURB_NPM_REGISTRY: url,
   };
   try {
@@ -190,14 +202,14 @@ async function main([directory]) {
         expect(printed.includes(version), `\`curb --version\` in ${srcDir} printed ${printed}`);
         await run(curb, ["info"], { cwd: srcDir, env });
       })(),
-      run("npx", ["curb", "check"], { cwd: project, env }),
-      run("npx", ["curb", "build", "--out", join(work, "dist")], { cwd: project, env }),
-      run("npx", ["curb", "upgrade", "--check"], { cwd: project, env }).then((check) => {
+      run(curb, ["check"], { cwd: project, env }),
+      run(curb, ["build", "--out", join(work, "dist")], { cwd: project, env }),
+      run(curb, ["upgrade", "--check"], { cwd: project, env }).then((check) => {
         expect(check.includes(upToDate), "`curb upgrade --check` did not read npm");
       }),
       ...(channel === "preview"
         ? [
-            run("npx", ["curb", "upgrade", "--check", "--preview"], { cwd: project, env }).then((preview) => {
+            run(curb, ["upgrade", "--check", "--preview"], { cwd: project, env }).then((preview) => {
               expect(preview.includes(upToDate), "`curb upgrade --check --preview` did not read npm");
             }),
           ]
