@@ -85,6 +85,8 @@ describe("curb login", () => {
     expect(readCredentials(path)?.user.email).toBe("dev@example.com");
     if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(lines.some((line) => line.includes(signIn?.href ?? "missing"))).toBe(true);
+    // The loopback link works only in a browser on this machine; the way for any other is named.
+    expect(lines).toContain("Browser on another machine? Stop this and run `npx curb login --device` to sign in with a code.");
   });
 
   /** A login whose browser side allows at once, as the consent page's Allow does. */

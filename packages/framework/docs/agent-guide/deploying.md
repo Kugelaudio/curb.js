@@ -28,13 +28,21 @@ npx curb deploy
 ## `curb login`
 
 Opens the KugelAudio sign-in page in your browser and waits up to five minutes for you to
-confirm. The terminal prints the URL too, so on a machine without a browser you can open it
-anywhere that can reach `127.0.0.1` on this machine.
+confirm; the browser hands the sign-in back to the CLI on `127.0.0.1`.
+
+Where the browser runs on another machine (an SSH session, a container, a cloud VM such as a
+coding agent's on the web), `curb login` signs in with a code instead: it prints a link and a code
+such as `ABCD-EFGH`; open the link in any browser, check the code and approve, and the CLI finishes
+on its own. Nothing is pasted back; never paste a `127.0.0.1` link from the browser. `--device` asks
+for this anywhere. A `curb login` stopped before you approve leaves the sign-in in
+`~/.config/curb/pending-login.json` (mode 0600), and the next `curb login`, `curb deploy` or
+`curb check` finishes it. Details, and what a blocked network says: [`curb login`](./cli/login.md).
 
 | Flag | Meaning |
 |---|---|
 | `--url <web>` | Sign in to another KugelAudio app URL (default `https://www.kugelaudio.com`). Remembered for later logins. |
 | `--no-open` | Print the sign-in URL without opening a browser (also `CURB_NO_OPEN=1`). |
+| `--device` | Sign in with a code, from a browser on any machine. |
 
 The session is stored in `~/.config/curb/credentials.json` (or `$XDG_CONFIG_HOME/curb/`),
 readable only by you (mode 0600), and refreshed automatically when it expires.
@@ -163,6 +171,8 @@ moves onto each renewed key, and `curb check` lists the key as coming from the w
 | Message starts with | What to do |
 |---|---|
 | `You are not signed in` / `Your KugelAudio session expired` | `npx curb login` |
+| `The sign-in started by npx curb login is waiting for approval` | Open the link it names, approve the code, run the command again |
+| `This machine cannot reach <web> (HTTP 403 from the network, ...)` | Allow the web's host in the environment's network settings, or use the KugelAudio MCP connector |
 | `Your plan does not include ...` | Upgrade the organisation's plan in the dashboard, then run the command again. |
 | `Uploading source is not enabled for this organisation` | Push the project to GitHub and connect the repository in the dashboard. |
 | `Build ... failed` | Open the agent in the dashboard and read the build log. |

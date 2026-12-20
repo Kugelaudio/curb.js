@@ -1,10 +1,11 @@
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { DECLARATIONS_COMMAND, runDeclarationsChild } from "../bundler/declarations-child.js";
 import { isLayerEscapeError, LAYER_ESCAPE_EXIT_CODE, layerEscapeLine } from "../bundler/layer-escape.js";
 import { resolveAgentDir, resolveProjectRoot } from "../project.node.js";
 import { curbVersion } from "../version.js";
 import { applyPortFlag, parseBuildArgs, wantsHelp } from "./args.js";
-import { prepareProject } from "./prepare-project.js";
+import { type PreparedProject, prepareProject } from "./prepare-project.js";
 import { runUpgrade } from "./upgrade.js";
 
 const USAGE = `Usage: curb <command>
@@ -60,8 +61,10 @@ Commands:
 
 KugelAudio hosting (see docs/agent-guide/deploying.md):
   login      Sign in with your KugelAudio account in the browser (--url <web> for another app URL,
-             --no-open to only print the sign-in URL). Stored in ~/.config/curb/; a Curb project
-             then runs on your login, with no key in .env (a KUGELAUDIO_API_KEY you set wins).
+             --no-open to only print the sign-in URL, --device to sign in with a code from a browser
+             on any machine; chosen on its own over SSH, in a container or a cloud VM). Stored in
+             ~/.config/curb/; a Curb project then runs on your login, with no key in .env (a
+             KUGELAUDIO_API_KEY you set wins).
   logout     Revoke this machine's session and delete the stored credentials and project keys.
   deploy     Upload this project and make it the agent's live production deployment.
              The first run picks or creates the agent and saves it in .curb/link.json.
@@ -98,11 +101,26 @@ if (process.argv[2] === "help" || wantsHelp(helpArgs)) {
   await new Promise(() => {});
 }
 
+/**
+ * prepareProject, after finishing a sign-in a stopped `curb login` left pending
+ * (`pending-login.json`, see cloud/device-login.ts) when the person has approved it since, so
+ * the project runs on the key it brings. A coding agent's `curb login` may be stopped when its
+ * turn ends; the next command it runs completes the login.
+ */
+async function prepareProjectAfterLogin(): Promise<PreparedProject> {
+  const { credentialsPath } = await import("./cloud/credentials.js");
+  if (existsSync(join(dirname(credentialsPath()), "pending-login.json"))) {
+    const { finishPendingLoginBeforeRun } = await import("./cloud/device-login.js");
+    await finishPendingLoginBeforeRun();
+  }
+  return prepareProject();
+}
+
 async function dev(): Promise<void> {
   // The environment before the project's .env: the agent server loads the .env itself each
   // time it starts, so a changed key applies on save (see dev.ts).
   const baseEnv = { ...process.env };
-  const { projectRoot } = prepareProject();
+  const { projectRoot } = await prepareProjectAfterLogin();
   applyPortFlag(process.argv.slice(3));
   // ONE port (default http://127.0.0.1:4000) for the preview, chat and voice; the agent
   // server runs behind it and reloads when the project's files change.
@@ -122,7 +140,7 @@ async function dev(): Promise<void> {
 }
 
 async function check(): Promise<void> {
-  const { projectRoot, loginKey } = prepareProject();
+  const { projectRoot, loginKey } = await prepareProjectAfterLogin();
   const { checkProject, printCheckReport } = await import("./check.js");
   const { curbOutdatedDiagnostics } = await import("./update-check.js");
   process.exitCode = printCheckReport(
@@ -131,7 +149,7 @@ async function check(): Promise<void> {
 }
 
 async function say(): Promise<void> {
-  const { projectRoot } = prepareProject();
+  const { projectRoot } = await prepareProjectAfterLogin();
   const { sayCommand } = await import("./say.js");
   const code = await sayCommand(process.argv.slice(3), projectRoot);
   // The agent's MCP clients and the LLM's sockets may hold the process open; the turn is
@@ -349,7 +367,7 @@ async function build(): Promise<void> {
 }
 
 async function voices(): Promise<void> {
-  prepareProject();
+  await prepareProjectAfterLogin();
   const { voicesCommand } = await import("./voices.js");
   process.exitCode = await voicesCommand(process.argv.slice(3));
 }

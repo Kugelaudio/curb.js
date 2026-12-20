@@ -7,6 +7,7 @@ import { openBrowser } from "../open-browser.js";
 import { login, loginWebUrl, logout } from "./auth.js";
 import { CloudClient } from "./client.js";
 import { ensureCredentials } from "./credentials.js";
+import { DeviceLoginUnavailable, deviceLogin, remoteLoginReason, resumableLogin } from "./device-login.js";
 import { type DeployResult, deploy, deployDescription } from "./deploy.js";
 import { platformTokenTarget, readPlatformToken, refuseUnderPlatformToken } from "./platform-token.js";
 import { type Prompter, reportHostedAgentsAccess, resolveTarget } from "./link.js";
@@ -20,7 +21,7 @@ const log = (line: string) => console.log(line);
 
 /** What each command takes. A dry run is the option a coding agent reaches for first. */
 export const CLOUD_COMMAND_OPTIONS = {
-  login: { flags: ["--no-open"], values: { "--url": "<web>" } },
+  login: { flags: ["--no-open", "--device"], values: { "--url": "<web>" } },
   logout: { flags: [], values: {} },
   deploy: {
     flags: ["--no-activate", "--json"],
@@ -50,19 +51,54 @@ function terminalPrompter(): Prompter | null {
   };
 }
 
-export async function loginCommand(args: string[]): Promise<void> {
+/** `remote` says why the browser may run on another machine (null: it runs here); tests pin it. */
+export async function loginCommand(args: string[], remote: () => string | null = remoteLoginReason): Promise<void> {
   rejectUnknownArguments(args, "login", CLOUD_COMMAND_OPTIONS.login);
   refuseUnderPlatformToken(process.env, "login", "No sign-in is needed: `npx curb deploy` already works.");
   const skipOpen = args.includes("--no-open") || Boolean(process.env.CURB_NO_OPEN);
   // In a Curb project whose .env has no key yet, the sign-in also creates one for it.
   const root = findCurbProject(resolveProjectRoot());
   const askForKey = root !== null && !envHasProjectKey(root);
+  const webUrl = loginWebUrl(flagValue(args, "--url"));
+  const deviceName = hostname().replace(/\.local$/i, "");
+  // Two ways to sign in. Loopback (the default): the browser on this machine hands the
+  // sign-in back to 127.0.0.1. With a code (RFC 8628): the browser may run anywhere, which is
+  // what an SSH session, a container or a cloud VM (a coding agent on the web) needs, because
+  // no browser elsewhere can reach this machine's 127.0.0.1. `--device` asks for it; a remote
+  // session or a sign-in an earlier, stopped `curb login` left pending chooses it on its own.
+  const explicit = args.includes("--device");
+  const remoteReason = remote();
+  const resuming = resumableLogin(webUrl) !== null;
+  if (explicit || remoteReason || resuming) {
+    if (!explicit && !resuming && remoteReason) {
+      log(`Signing in with a code, because ${remoteReason}: the browser may run on another machine.`);
+    }
+    try {
+      const { credentials, lines } = await deviceLogin({
+        webUrl,
+        log,
+        // A browser opened here helps only when it is the one the person uses.
+        ...(explicit && !remoteReason && !skipOpen ? { open: openBrowser } : {}),
+        requestProjectKey: askForKey,
+        projectRoot: root,
+        deviceName,
+      });
+      for (const line of lines) log(line);
+      await reportHostedAgentsAccess(new CloudClient(credentials), log);
+      return;
+    } catch (error) {
+      // An older web without sign-in with a code: a session only guessed to be remote signs in
+      // the way it always did.
+      if (!(error instanceof DeviceLoginUnavailable) || explicit) throw error;
+      log(`${webUrl} does not offer sign-in with a code yet; signing in through a browser on this machine instead.`);
+    }
+  }
   const result = await login({
-    webUrl: loginWebUrl(flagValue(args, "--url")),
+    webUrl,
     ...(skipOpen ? {} : { open: openBrowser }),
     log,
     requestProjectKey: askForKey,
-    deviceName: hostname().replace(/\.local$/i, ""),
+    deviceName,
   });
   for (const line of finishLogin(root, askForKey, result)) log(line);
   await reportHostedAgentsAccess(new CloudClient(result.credentials), log);
