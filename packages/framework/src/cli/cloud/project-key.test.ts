@@ -256,7 +256,8 @@ describe("npx curb login in a project, against a stub web", () => {
     });
     cloud.route("GET /api/cli/agents", { body: { orgs: [] } });
 
-    await loginCommand(["--url", cloud.url]);
+    // A local desktop: the browser runs here, so the sign-in comes back to 127.0.0.1.
+    await loginCommand(["--url", cloud.url], () => null);
 
     expect(browser.signIn()?.searchParams.get("project_key")).toBe("1");
     expect(browser.signIn()?.searchParams.get("device_name")).toBeTruthy();
@@ -283,11 +284,68 @@ describe("npx curb login in a project, against a stub web", () => {
     cloud.route("POST /api/cli/token", { body: session(cloud.url) });
     cloud.route("GET /api/cli/agents", { body: { orgs: [] } });
 
-    await loginCommand(["--url", cloud.url]);
+    await loginCommand(["--url", cloud.url], () => null);
 
     expect(browser.signIn()?.searchParams.has("project_key")).toBe(false);
     expect(readFileSync(join(root, ".env"), "utf8")).toBe("KUGELAUDIO_API_KEY=sk-mine\n");
     expect(existsSync(join(dir, "config", "curb", "project-keys.json"))).toBe(false);
     expect(printed.at(-1)).toMatch(/\.env sets KUGELAUDIO_API_KEY, so this project runs on that key, not on your login/);
+  });
+
+  it("signs in with a code on a remote machine, with no 127.0.0.1 link, and stores the key and the link", async () => {
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void printed.push(args.map(String).join(" ")));
+    let challenge = "";
+    cloud.route("POST /api/cli/device", (request) => {
+      const body = request.json() as { code_challenge: string; project_key: boolean };
+      challenge = body.code_challenge;
+      expect(body.project_key).toBe(true);
+      return {
+        body: {
+          device_code: "device-1", user_code: "WXYZ-2345", verification_uri: `${cloud.url}/cli/device`,
+          verification_uri_complete: `${cloud.url}/cli/device?code=WXYZ-2345`, expires_in: 600, interval: 0,
+        },
+      };
+    });
+    // Approved by the time of the first poll.
+    cloud.route("POST /api/cli/device/token", (request) => {
+      const { device_code, code_verifier } = request.json() as { device_code: string; code_verifier: string };
+      if (device_code !== "device-1" || pkceChallenge(code_verifier) !== challenge) {
+        return { status: 400, body: { error: "bad", error_code: "invalid_grant" } };
+      }
+      return {
+        body: { ...session(cloud.url), api_key: KEY, key_id: 100, org_id: "org_pub_acme", org_name: "Acme", project_id: "prj_pub_voice", project_name: "Voice" },
+      };
+    });
+    cloud.route("GET /api/cli/agents", { body: { orgs: [] } });
+
+    await loginCommand(["--url", cloud.url], () => "this is a remote VM");
+
+    expect(printed[0]).toBe("Signing in with a code, because this is a remote VM: the browser may run on another machine.");
+    expect(printed).toContain(`  ${cloud.url}/cli/device?code=WXYZ-2345`);
+    expect(printed.join("\n")).not.toMatch(/127\.0\.0\.1:\d+\/callback|\/cli\/login\?port=/);
+    expect(readLink(root)).toEqual({ webUrl: cloud.url, orgId: "org_pub_acme", projectId: "prj_pub_voice" });
+    expect(printed).toContain("Signed in as dev@example.com for Acme / Voice. This project runs on your login; there is no key to copy.");
+    expect(printed.join("\n")).not.toContain("the-secret-part");
+    expect(existsSync(join(dir, "config", "curb", "pending-login.json"))).toBe(false);
+  });
+
+  it("falls back to the browser on this machine when a session guessed remote meets a web without sign-in with a code", async () => {
+    writeFileSync(join(root, ".env"), "KUGELAUDIO_API_KEY=sk-mine\n");
+    const browser = browserAllowsWhenAsked();
+    cloud.route("POST /api/cli/token", { body: session(cloud.url) });
+    cloud.route("GET /api/cli/agents", { body: { orgs: [] } });
+
+    await loginCommand(["--url", cloud.url], () => "this machine has no display");
+
+    expect(printed).toContain(`${cloud.url} does not offer sign-in with a code yet; signing in through a browser on this machine instead.`);
+    expect(browser.signIn()?.pathname).toBe("/cli/login");
+    expect(existsSync(join(dir, "config", "curb", "credentials.json"))).toBe(true);
+  });
+
+  it("does not fall back when --device was asked for", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await expect(loginCommand(["--url", cloud.url, "--device"], () => null)).rejects.toThrow(/does not offer sign-in with a code yet \(HTTP 404\)/);
+    expect(cloud.requests.some((request) => request.path === "/api/cli/token")).toBe(false);
   });
 });

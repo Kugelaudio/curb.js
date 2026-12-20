@@ -34,6 +34,8 @@ import { requestJson } from "./http.js";
  */
 
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+/** The loopback link works only in a browser on this machine; this names the way for any other. */
+const DEVICE_HINT = "Browser on another machine? Stop this and run `npx curb login --device` to sign in with a code.";
 const EXCHANGE_TIMEOUT_MS = 60 * 1000;
 
 export interface Pkce {
@@ -82,7 +84,8 @@ export interface LoginResult {
   projectKey: ProjectKey | null;
 }
 
-interface TokenResponse {
+/** What `/api/cli/token` (and `/api/cli/device/token`) answers. */
+export interface TokenResponse {
   accessToken: string;
   refreshToken: string;
   expiresAt: number;
@@ -102,7 +105,7 @@ interface TokenResponse {
 const filled = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 /** The key in the answer; null when it has none. A key without where it lives is a contract mismatch. */
-function readProjectKey(body: TokenResponse, webUrl: string): ProjectKey | null {
+function readProjectKey(body: TokenResponse, webUrl: string, endpoint: string): ProjectKey | null {
   const { api_key, key_id, org_id, org_name, project_id, project_name } = body;
   if (api_key === undefined) return null;
   if (filled(api_key) && typeof key_id === "number" && filled(org_id) && filled(org_name) && filled(project_id) && filled(project_name)) {
@@ -111,7 +114,7 @@ function readProjectKey(body: TokenResponse, webUrl: string): ProjectKey | null 
   const missing = Object.entries({ api_key, key_id, org_id, org_name, project_id, project_name })
     .filter(([field, value]) => (field === "key_id" ? typeof value !== "number" : !filled(value)))
     .map(([field]) => field);
-  throw new Error(`${webUrl}/api/cli/token answered an API key without ${missing.join(", ")}; the server and this CLI disagree on the login contract.`);
+  throw new Error(`${webUrl}${endpoint} answered an API key without ${missing.join(", ")}; the server and this CLI disagree on the login contract.`);
 }
 
 export function normalizeWebUrl(raw: string): string {
@@ -125,6 +128,33 @@ export function normalizeWebUrl(raw: string): string {
     throw new Error(`--url must be https (got ${url.origin}); plain http is accepted only for localhost.`);
   }
   return url.origin;
+}
+
+/**
+ * Checks a token-exchange answer against the login contract and stores its session at `path`.
+ * Both sign-ins end here: the loopback exchange (`/api/cli/token`) and the device one
+ * (`/api/cli/device/token`), which answer the same shape.
+ */
+export function storeTokenResponse(body: TokenResponse, webUrl: string, path: string, endpoint: string): LoginResult {
+  const missing = (["accessToken", "refreshToken", "expiresAt", "supabaseUrl", "supabaseAnonKey", "platformApiUrl"] as const)
+    .filter((field) => body?.[field] === undefined || body[field] === "");
+  if (missing.length > 0) {
+    throw new Error(`${webUrl}${endpoint} answered without ${missing.join(", ")}; the server and this CLI disagree on the login contract.`);
+  }
+  const projectKey = readProjectKey(body, webUrl, endpoint);
+  const credentials: Credentials = {
+    // The server names its canonical URL; links printed later (the playground) use it.
+    webUrl: body.webUrl ? normalizeWebUrl(body.webUrl) : webUrl,
+    platformApiUrl: body.platformApiUrl.replace(/\/$/, ""),
+    supabaseUrl: body.supabaseUrl,
+    supabaseAnonKey: body.supabaseAnonKey,
+    accessToken: body.accessToken,
+    refreshToken: body.refreshToken,
+    expiresAt: body.expiresAt,
+    user: body.user,
+  };
+  writeCredentials(credentials, path);
+  return { credentials, projectKey };
 }
 
 /** Signs in through the browser and stores the credentials. The caller says what was signed in to. */
@@ -146,11 +176,13 @@ export async function login(options: LoginOptions): Promise<LoginResult> {
     if (options.open) {
       log(`Opening ${signIn.href}`);
       log("If no browser opens, paste that URL into one. Waiting up to 5 minutes...");
+      log(DEVICE_HINT);
       options.open(signIn.href);
     } else {
       // The callback listens on this machine, so the browser that signs in must run here too.
       log(`Open this link in a browser on this machine to sign in: ${signIn.href}`);
       log("Waiting up to 5 minutes...");
+      log(DEVICE_HINT);
     }
 
     const code = await callback.code;
@@ -161,27 +193,9 @@ export async function login(options: LoginOptions): Promise<LoginResult> {
       webUrl,
       signal: AbortSignal.timeout(options.exchangeTimeoutMs ?? EXCHANGE_TIMEOUT_MS),
     });
-    const missing = (["accessToken", "refreshToken", "expiresAt", "supabaseUrl", "supabaseAnonKey", "platformApiUrl"] as const)
-      .filter((field) => body[field] === undefined || body[field] === "");
-    if (missing.length > 0) {
-      throw new Error(`${webUrl}/api/cli/token answered without ${missing.join(", ")}; the server and this CLI disagree on the login contract.`);
-    }
-    const projectKey = readProjectKey(body, webUrl);
-    const credentials: Credentials = {
-      // The server names its canonical URL; links printed later (the playground) use it.
-      webUrl: body.webUrl ? normalizeWebUrl(body.webUrl) : webUrl,
-      platformApiUrl: body.platformApiUrl.replace(/\/$/, ""),
-      supabaseUrl: body.supabaseUrl,
-      supabaseAnonKey: body.supabaseAnonKey,
-      accessToken: body.accessToken,
-      refreshToken: body.refreshToken,
-      expiresAt: body.expiresAt,
-      user: body.user,
-    };
-    const path = options.path ?? credentialsPath();
-    writeCredentials(credentials, path);
+    const result = storeTokenResponse(body, webUrl, options.path ?? credentialsPath(), "/api/cli/token");
     outcome = "success";
-    return { credentials, projectKey };
+    return result;
   } finally {
     await callback.close(outcome);
   }

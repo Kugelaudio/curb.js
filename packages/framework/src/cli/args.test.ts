@@ -40,7 +40,7 @@ describe("an option a command does not take", () => {
     );
     expect((refusal(["--fiel=.env.prod"], "secrets push") as Error).message).toContain("Did you mean --file?");
     expect((refusal(["--no-browser"], "login") as Error).message).toBe(
-      '[CURB_UNKNOWN_ARGUMENT] curb login has no option "--no-browser".\nFix: curb login takes --url <web>, --no-open.',
+      '[CURB_UNKNOWN_ARGUMENT] curb login has no option "--no-browser".\nFix: curb login takes --url <web>, --no-open, --device.',
     );
     expect((refusal(["--force"], "logout") as Error).message).toBe(
       '[CURB_UNKNOWN_ARGUMENT] curb logout has no option "--force".\nFix: curb logout takes no options.',
@@ -55,6 +55,7 @@ describe("an option a command does not take", () => {
     expect(refusal(["--message=Greet callers"], "deploy")).toBeNull();
     expect(refusal(["--file", ".env.prod", "--agent", "a"], "secrets push")).toBeNull();
     expect(refusal(["--no-open", "--url=https://app.example"], "login")).toBeNull();
+    expect(refusal(["--device", "--url", "https://app.example"], "login")).toBeNull();
   });
 });
 

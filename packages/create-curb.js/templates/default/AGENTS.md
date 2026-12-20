@@ -8,9 +8,12 @@ her prompt, skills and tools with the user's agent and delete what it does not n
 
 The agent runs on KugelAudio: its EU-hosted LLM (`kugelaudio.llm()`), Kugel Ear and Kugel TTS.
 Sign in with `npx curb login` in this folder: it opens the browser once to sign in, and
-every curb command here then runs on that login (`--no-open` only prints the link, for a
-machine without a browser). Run it in the background and read its output unpiped: `| tail` or
-`| head` holds the link back until the command ends. There is no key to copy; never ask for a key in the chat. A `KUGELAUDIO_API_KEY` the user sets in `.env` or the environment (an
+every curb command here then runs on that login (`--no-open` only prints the link). Where the
+user's browser is on another machine (SSH, a container, a cloud VM such as yours on the web) it
+signs in with a code on its own (`--device` asks for that anywhere): it prints a link and a code
+like `ABCD-EFGH`; the user opens the link anywhere and approves, and the CLI finishes by itself.
+Never ask the user to paste a `127.0.0.1` link back. Run it in the background and read its output
+unpiped: `| tail` or `| head` holds the link back until the command ends. There is no key to copy; never ask for a key in the chat. A `KUGELAUDIO_API_KEY` the user sets in `.env` or the environment (an
 API key from the dashboard, for CI or a server) also works and wins over the login. Another
 LLM (`anthropic()`, `openai()`, `openaiCompatible()`) is one `llm` prop away and brings its
 own key. `kugelaudio.llm({ model })` takes any model id of KugelAudio's AI gateway on the same
@@ -199,7 +202,7 @@ with the `kugelaudio` tools: `agent_create` (once), `agent_create_upload`, `agen
 `agent_get_logs`; keys reach it only through `npx curb secrets push`. Without them:
 
 ```bash
-npx curb login --no-open  # once; prints a sign-in link and waits up to 5 minutes
+npx curb login --no-open  # once; prints a sign-in link (or link and code) and waits for approval
 npx curb secrets push     # the .env keys onto the hosted agent; prints names, never values
 npx curb deploy -m "Greet callers in German"  # build and go live; prints the playground URL
 ```
@@ -208,8 +211,11 @@ Always pass `-m` with a short imperative summary of the change, at most 160 char
 names the version in the dashboard, which otherwise shows `Version N`.
 
 Not signed in? Do not stop there: run `npx curb login --no-open` in the background, give
-the user the link it prints to open in their browser on this machine, and go on once it
-prints `Signed in as`. Hosted agents are switched on for an organization on
+the user the link it prints (and the code, when it prints one) to open and approve in their
+browser, and go on once it prints `Signed in as`. If your turn ends first, that is fine: once the
+user says they approved, `npx curb login`, `curb deploy` or `curb check` finishes the same
+sign-in. On `HTTP 403 from the network`, this environment blocks the web: the user allows its
+host in the environment's network settings, or you deploy with the KugelAudio MCP tools. Hosted agents are switched on for an organization on
 request: on `CURB_HOSTED_AGENTS_NOT_ENABLED` the user asks hello@kugelaudio.com, and `curb dev` and `curb say` keep working meanwhile. A dry run
 is `npx curb deploy --no-activate` (or `npx curb build`, which uploads nothing).
 

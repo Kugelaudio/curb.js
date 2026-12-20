@@ -178,11 +178,31 @@ export async function refreshCredentials(
 /**
  * The signed-in credentials with a usable access token: refreshed (and saved) when it is
  * about to expire. Throws a "run curb login" error when nobody is signed in.
+ *
+ * A device sign-in an earlier `curb login` left pending (`pending-login.json`, see
+ * device-login.ts) is finished first when the person has approved it since, so a coding agent
+ * whose `curb login` was stopped at the end of its turn goes on with `curb deploy`. `log`
+ * (stderr by default: `curb deploy --json` keeps stdout to its result) says so.
  */
 export async function ensureCredentials(
   path: string = credentialsPath(),
   now: () => number = () => Date.now() / 1000,
+  log: (line: string) => void = (line) => console.error(line),
 ): Promise<Credentials> {
+  if (existsSync(join(dirname(path), "pending-login.json"))) {
+    // Loaded only then: device-login.ts builds on this module.
+    const { completePendingLogin, waitingMessage } = await import("./device-login.js");
+    const found = await completePendingLogin({ path, now });
+    const signedIn = existsSync(path);
+    if (found.state === "signed-in") {
+      for (const line of found.outcome.lines) log(line);
+    } else if (found.state === "waiting") {
+      if (!signedIn) throw new Error(waitingMessage(found.pending));
+      log(`Note: ${waitingMessage(found.pending)} Until then this runs on the earlier login.`);
+    } else if (found.state !== "none" && !signedIn) {
+      throw new Error(found.message);
+    }
+  }
   const stored = readCredentials(path);
   if (!stored) {
     throw new Error("You are not signed in to KugelAudio. Run `npx curb login` first.");
