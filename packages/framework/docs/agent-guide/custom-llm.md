@@ -69,3 +69,4 @@ On a vLLM server, Qwen's chat template switches thinking off through
 ## Next steps
 
 - [Providers](./providers.md): every LLM provider and its options.
+- [Mastra as the agent's brain](./mastra.md): an agent framework behind the same endpoint.

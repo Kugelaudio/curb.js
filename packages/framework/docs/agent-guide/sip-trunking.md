@@ -1,0 +1,146 @@
+# Phone calls over SIP
+
+Take calls to your own phone numbers on a LiveKit server you run: your SIP provider sends each
+call to LiveKit's SIP service, a dispatch rule puts it in a room of its own, and your Curb worker
+answers it. Everything on this page runs in
+[`examples/self-host-sip`](https://github.com/Kugelaudio/curb.js/tree/main/examples/self-host-sip),
+which CI type-checks, sets up against a stand-in LiveKit API and calls with a scripted model on
+every change to it.
+
+```text
+SIP provider  ->  LiveKit SIP (5060)  ->  dispatch rule  ->  room "call-..."  <-  curb start (your worker)
+```
+
+## What you need
+
+- A Linux host with a public IP address, for LiveKit and its SIP service.
+- A SIP trunk from any provider, with at least one number routed to that address.
+- The keys of the agent's providers. The example runs its model on any OpenAI-compatible
+  endpoint (`LLM_BASE_URL`, `LLM_MODEL`) and its speech on `openai.stt()` and `openai.tts()`, so
+  `OPENAI_API_KEY` is the only key it needs. Swap them for any other [provider](./providers.md).
+
+## 1. Run LiveKit with SIP
+
+The example's `livekit/compose.yaml` starts Redis, the LiveKit server and the SIP service on one
+host, reading the key pair from the project's `.env`:
+
+```bash
+cd examples/self-host-sip
+cp .env.example .env    # then fill it in
+docker compose --env-file .env -f livekit/compose.yaml up -d
+```
+
+Open these on the host's firewall: `7880-7881/tcp` (LiveKit), `50000-60000/udp` (WebRTC media),
+`5060/udp` and `5060/tcp` (SIP signalling) and `10000-20000/udp` (call audio). Point your
+provider's trunk at `sip:<host address>:5060`.
+
+Already running LiveKit? Enable its SIP service and skip this step.
+
+## 2. Check the settings
+
+```bash
+npm run sip:check
+```
+
+It reads `.env` and the environment, checks every setting at once and exits with code 78 when
+one is missing or malformed, naming each:
+
+```text
+The phone line is not configured (4 problems):
+  - LIVEKIT_URL is not set. Set it to your LiveKit server, like ws://127.0.0.1:7880 or wss://livekit.example.com.
+  - LIVEKIT_API_KEY is not set. Use a key from the `keys` section of your LiveKit server's config.
+  - LIVEKIT_API_SECRET is not set. Use the secret paired with LIVEKIT_API_KEY in your LiveKit server's config.
+  - SIP_PHONE_NUMBERS is not set. Set it to the numbers your SIP provider routes to this trunk, comma separated, like +15550100.
+```
+
+| Variable | What it is | Checked for |
+|---|---|---|
+| `LIVEKIT_URL` | The LiveKit server, as the worker connects to it | set, `ws://` or `wss://` |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | A key pair from the server's config | set; the secret at least 32 characters, as LiveKit requires |
+| `SIP_PHONE_NUMBERS` | The numbers your provider routes to the trunk, comma separated | set, each in E.164 format (`+15550100`) |
+| `SIP_ALLOWED_ADDRESSES` | The addresses or CIDR ranges your provider calls from | each an address, a range or a host name |
+| `SIP_AUTH_USERNAME`, `SIP_AUTH_PASSWORD` | The digest credentials your provider sends | both or neither |
+| `CURB_AGENT_NAME` | The worker name calls are dispatched to. Default: the package name | |
+
+Set `SIP_ALLOWED_ADDRESSES`, the credentials, or both: with neither, anyone who finds the SIP port
+could call the agent, and the check refuses it. `npm start` runs the check first, so a worker
+with a broken phone line never starts. `curb start` itself refuses to start without the three
+`LIVEKIT_*` variables and names the missing ones.
+
+## 3. Create the trunk and the dispatch rule
+
+```bash
+npm run sip:setup -- --dry-run   # what it would create
+npm run sip:setup
+```
+
+It creates, through LiveKit's SIP API:
+
+- an inbound trunk `curb-inbound` for `SIP_PHONE_NUMBERS`, accepting calls only from
+  `SIP_ALLOWED_ADDRESSES` and with the credentials, when set;
+- a dispatch rule `curb-inbound-calls` that puts each caller in a room of their own (`call-...`)
+  and dispatches the worker named `CURB_AGENT_NAME`, or the package name.
+
+Running it again finds both by name and changes nothing. To change a trunk, delete it with the
+LiveKit CLI (`lk sip inbound delete`) and run the setup again.
+
+## 4. Start the worker
+
+```bash
+npm start
+```
+
+The worker registers under the same name the dispatch rule targets
+([Self-hosting](./hosting.md#livekit-worker-npm-start)). Call one of your numbers: LiveKit opens a
+room, dispatches the worker, and the agent answers with its first line.
+
+## What the agent knows about a SIP call
+
+On the worker, the SIP participant's attributes become the call's info: the caller's number
+(`sip.phoneNumber`) and the number they dialled (`sip.trunkPhoneNumber`). The example reads them
+with [`useCaller`](./hooks/use-caller.md) and [`useCall`](./hooks/use-call.md) to offer a callback
+on the number the caller rang from:
+
+```tsx
+function PhoneLine() {
+  const { onPhone, agentNumber } = useCall();
+  const { phoneNumber, phoneNumberWithheld } = useCaller();
+  if (!onPhone) return <Text>This is not a phone call: ask for a number to call back on.</Text>;
+  return (
+    <>
+      <Text>The caller is on the phone: keep every answer to one or two short sentences.</Text>
+      {agentNumber ? <Text>{`They dialled ${agentNumber}.`}</Text> : null}
+      {phoneNumber ? <Text>{`They are calling from ${phoneNumber}: offer that number for a callback.`}</Text> : null}
+      {phoneNumberWithheld ? <Text>They withheld their number: ask for one before you book a callback.</Text> : null}
+    </>
+  );
+}
+```
+
+A number is what the phone line says, not proof of who is calling
+([Knowing the caller](./knowing-the-caller.md)).
+
+## Test a phone call without a phone
+
+A scenario sets the same info the phone line does, so `curb test` plays a SIP call in text:
+
+```ts
+export default scenario({
+  name: "books a callback on the number the caller rang from",
+  start: { info: { "call.channel": "phone", "call.agentNumber": "+15550199", "caller.phoneNumber": "+15550123" } },
+  turns: ["Hi, I'd like an appointment next week. My name is Sam Example.", "Yes, call me back on this number please.", "That's all, thank you. Bye!"],
+  expect: ({ called, endedCall }) => [called("book_callback", { phone: "+15550123" }), endedCall()],
+});
+```
+
+## What a self-hosted line does not do
+
+A transfer needs a host that dials: with only the worker, a transfer ends as `failed`
+([transfer on your own host](./host-protocol.md#transfer-on-your-own-host)). Outbound calls go
+through an outbound trunk and LiveKit's `CreateSIPParticipant`, which this example does not set
+up ([Outbound calls](./outbound-calls.md)).
+
+## Next steps
+
+- [Self-hosting](./hosting.md): every way to run an agent on your own servers.
+- [Example projects](./examples.md): the other complete projects.

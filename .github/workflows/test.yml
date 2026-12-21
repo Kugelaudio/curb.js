@@ -288,7 +288,9 @@ jobs:
           overwrite: true
       - id: smoke
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
-        run: npm run smoke:self-host
+        run: |
+          npm run smoke:self-host
+          npm run smoke:examples
       - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
