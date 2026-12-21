@@ -87,6 +87,8 @@ describe("announced actions", () => {
       "Alles klar, einen kleinen Moment.",
       "Bitte einen Moment.",
       "Hold on, just a second please.",
+      "Give me just a moment.",
+      "Geben Sie mir einen Moment.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply }))).promise;
     expect(found).toHaveLength(replies.length);

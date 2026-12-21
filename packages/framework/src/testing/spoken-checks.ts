@@ -37,11 +37,12 @@ const PROMISES = [
   // "One moment." asks the caller to wait only as the sentence's opening (after at most a short
   // "Okay," or "Alles klar,") or with "please": "I sent it just a moment ago.", "Das dauert nur
   // einen Moment." and "Nehmen Sie sich einen Moment Zeit." announce nothing.
-  new RegExp(`^${OPENING}(?:one|just a|give me a) (?:moment|second|sec)\\b(?! ago)`, "iu"),
+  new RegExp(`^${OPENING}(?:one|just a|give me (?:just )?a) (?:moment|second|sec)\\b(?! ago)`, "iu"),
   /\b(?:one|just a|give me a) (?:moment|second|sec),? please\b/i,
   /\b(?:i(?:'ll| will| am going to|'m going to)) (?:now |just |quickly |right away |immediately )?(?:check|look (?:that |it |this )?up|look into|book|schedule|cancel|transfer|connect|put you through|send|update|change|enter|file|forward)\b.*\b(?:now|right away|right now|immediately|for you|real quick|quickly)\b/i,
   /\bi(?:'m| am) (?:now |just )?(?:checking(?! in\b)|looking (?:it |that |this )?(?:up|into)|looking for|booking|scheduling|cancell?ing|transferring|connecting|sending|updating|pulling)\b/i,
   new RegExp(`^${OPENING}(?:(?:nur |noch )?(?:einen|ein)(?: (?:kleinen|kurzen))?|(?:kleinen|kurzen)) (?:moment|augenblick|sekunde)\\b`, "iu"),
+  /\bgeben sie mir (?:bitte )?(?:noch )?(?:einen|eine) (?:kleinen |kurzen )?(?:moment|augenblick|sekunde)\b/iu,
   /\b(?:moment|augenblick|sekunde),? bitte\b|\bbitte (?:einen|ein|kleinen|kurzen) (?:moment|augenblick)\b/iu,
   /\blassen sie mich (?:\p{L}+ ){0,4}?(?:nachsehen|nachschauen|nachschlagen|prüfen|überprüfen|schauen|suchen|buchen|eintragen|stornieren|absagen|verbinden|weiterleiten|checken|ändern|senden|schicken)\b/iu,
   /\bich (?:schaue?|schau|sehe|seh) (?:\p{L}+ ){0,5}?nach\b/iu,
