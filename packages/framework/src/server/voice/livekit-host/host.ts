@@ -550,7 +550,6 @@ async function startCascadedCall(
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
-  options.reporter?.event("voice_barge_in_ready", {});
   session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
     options.reporter?.event("voice_false_interruption", { resumed });
   });
@@ -633,6 +632,13 @@ async function startCascadedCall(
   });
   // The room set its output above, and nothing has been said yet.
   if (session.output.audio) session.output.audio = echo.output(session.output.audio);
+  // From here on the caller's voice can stop a reply: the session hears them and its output is
+  // wired. The threshold is the session's own, after the project's pipeline had its say.
+  const interruption = sessionOptions.turnHandling?.interruption;
+  options.reporter?.event("voice_barge_in_ready", {
+    mode: interruption?.mode ?? null,
+    minSpeechMs: interruption?.minDuration ?? null,
+  });
   openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case

@@ -1,4 +1,4 @@
-import { initializeLogger, stt, tokenize, tts } from "@livekit/agents";
+import { initializeLogger, stt, tokenize, tts, voice as livekitVoice } from "@livekit/agents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../../../agent-session.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
@@ -38,8 +38,8 @@ describe("a reply that comes back through the caller's microphone", () => {
     for (const spy of spies) spy.mockRestore();
   });
 
-  /** A call from `participant` whose agent is in the middle of its first reply. */
-  async function setupReply(participant: typeof BROWSER | typeof PHONE, info: Record<string, unknown> = {}) {
+  /** A call whose voice session is starting, or has failed to when `failStart` is given. */
+  async function startCall(info: Record<string, unknown> = {}, failStart?: Error) {
     const relay = new FakeRelay();
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
@@ -69,7 +69,10 @@ describe("a reply that comes back through the caller's microphone", () => {
     voice.audio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
     const turn = vi.fn<CallReporter["turn"]>();
     const { room } = await openRelayCall(await relay.listen(), "secret-token");
-    const handle = await startVoiceAgent({
+    if (failStart) vi.spyOn(room, "startSession").mockRejectedValue(failStart);
+    const event = vi.fn<CallReporter["event"]>();
+    let voiceSession: livekitVoice.AgentSession | null = null;
+    const started = startVoiceAgent({
       room,
       roomName: "call-1",
       bundle: { runtime, session },
@@ -82,9 +85,20 @@ describe("a reply that comes back through the caller's microphone", () => {
       vad: new LoudnessVAD(),
       env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100" },
       // LiveKit hears no interruption in the first three seconds a call's agent speaks.
-      pipeline: { session: (current) => ({ ...current, aecWarmupDuration: null }) },
-      reporter: { event: vi.fn(), turn, finish: async () => {}, undelivered: 0 },
+      pipeline: {
+        session: (current) => ({ ...current, aecWarmupDuration: null }),
+        onSession: ({ session }) => void (voiceSession = session),
+      },
+      reporter: { event, turn, finish: async () => {}, undelivered: 0 },
     });
+    const events = (name: string) => event.mock.calls.filter(([kind]) => kind === name).map(([, payload]) => payload);
+    return { relay, requests, heard, turn, started, events, session: () => voiceSession! };
+  }
+
+  /** A call from `participant` whose agent is in the middle of its first reply. */
+  async function setupReply(participant: typeof BROWSER | typeof PHONE, info: Record<string, unknown> = {}) {
+    const call = await startCall(info);
+    const { relay, heard, turn } = call;
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
     // Keep the opening on the same clock as the reply. The accelerated
@@ -92,13 +106,14 @@ describe("a reply that comes back through the caller's microphone", () => {
     await relay.microphone(new Int16Array(0.16 * VOICE_RATE).fill(8000));
     await heard("How does it work?");
     await relay.microphone(new Int16Array(0.2 * VOICE_RATE));
+    const handle = await call.started;
     await waitFor(() => expect(relay.voiceFrames).toBeGreaterThan(0));
     const callerTurns = () => turn.mock.calls.filter(([{ speaker }]) => speaker === "caller").map(([{ text }]) => text);
     const cleanup = async () => {
       await handle.close();
       await relay.close();
     };
-    return { relay, requests, heard, callerTurns, cleanup };
+    return { relay, requests: call.requests, heard, callerTurns, events: call.events, session: call.session, cleanup };
   }
 
   it.concurrent("plays on, and the echo is not a turn", async () => {
@@ -146,5 +161,68 @@ describe("a reply that comes back through the caller's microphone", () => {
     } finally {
       await ctx.cleanup();
     }
+  });
+  describe("what stops a reply, and what the call's record says", () => {
+    /** Speech the loudness detector hears for `ms`, then 0.6 s of silence. */
+    const loud = (ms: number) => {
+      const samples = new Int16Array(((ms + 600) / 1000) * VOICE_RATE);
+      samples.fill(8000, 0, (ms / 1000) * VOICE_RATE);
+      return samples;
+    };
+
+    it.concurrent("plays on through a burst shorter than 288 ms, and stops for speech that lasts longer", async () => {
+      const ctx = await setupReply(PHONE);
+      try {
+        // A door, a cough, a word from across the room: six detector frames.
+        await ctx.relay.microphone(loud(192));
+        expect(ctx.relay.count("audio_clear")).toBe(0);
+        // The caller speaks over the reply: 400 ms is enough here, and LiveKit's own default
+        // would have let it play on until 500 ms.
+        await ctx.relay.microphone(loud(400));
+        expect(ctx.relay.count("audio_clear")).toBe(1);
+        ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
+        await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{}]));
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it.concurrent("says interruption is ready once the session runs, and nothing of an interrupted reply when it played to its end", async () => {
+      const ctx = await setupReply(PHONE);
+      try {
+        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 288 }]);
+        ctx.relay.say({ type: "playout_done", playedMs: 5000 });
+        await waitFor(() => expect(ctx.requests).toHaveLength(1));
+        await waitFor(() =>
+          expect(ctx.relay.received.filter((message) => message.type === "agent_state").at(-1)).toMatchObject({ state: "listening" }),
+        );
+        expect(ctx.events("voice_reply_interrupted")).toEqual([]);
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it.concurrent("records each false interruption and whether the reply played on", async () => {
+      const ctx = await setupReply(PHONE);
+      try {
+        const session = ctx.session();
+        session.emit(livekitVoice.AgentSessionEventTypes.AgentFalseInterruption, { type: "agent_false_interruption", resumed: true, createdAt: Date.now() });
+        session.emit(livekitVoice.AgentSessionEventTypes.AgentFalseInterruption, { type: "agent_false_interruption", resumed: false, createdAt: Date.now() });
+        expect(ctx.events("voice_false_interruption")).toEqual([{ resumed: true }, { resumed: false }]);
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it.concurrent("never says interruption is ready on a call whose session failed to start", async () => {
+      const failed = new Error("the room refused the session");
+      const call = await startCall({}, failed);
+      try {
+        await expect(call.started).rejects.toBe(failed);
+        expect(call.events("voice_barge_in_ready")).toEqual([]);
+      } finally {
+        await call.relay.close();
+      }
+    });
   });
 });
