@@ -154,11 +154,12 @@ export type LivekitVoiceStartOptions = VoiceSessionStartOptions & {
   onFirstAudio?: (monotonicMs: number) => void;
 };
 
-/** Loads the VAD model. The expensive step a warm runner moves before `ready`. */
+/** Loads the VAD model. The expensive step a warm runner moves before `ready`. Both durations are
+ * in milliseconds, unlike in LiveKit's Python plugin. */
 export function loadSileroVad(): Promise<VAD> {
   return silero.VAD.load({
-    minSpeechDuration: 0.15,
-    minSilenceDuration: 0.2,
+    minSpeechDuration: 50,
+    minSilenceDuration: 200,
     activationThreshold: 0.55,
   });
 }
