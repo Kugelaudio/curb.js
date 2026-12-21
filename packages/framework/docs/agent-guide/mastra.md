@@ -66,9 +66,13 @@ is the whole translation, about 130 lines you can copy:
 - `agent.stream()` runs with those client tools; its `text-delta` chunks stream back as content,
   and a `tool-call` of a Curb tool comes back as an OpenAI `tool_calls` delta with
   `finish_reason: "tool_calls"`;
-- usage is summed over Mastra's steps and reported when Curb asks for it.
+- usage is summed over Mastra's steps and reported when Curb asks for it;
+- an `AbortSignal` goes to `agent.stream()`, so when Curb drops the request (the caller
+  interrupted, or it timed out) no further model step or Mastra tool starts.
 
-`src/brain/server.ts` serves it on `POST /v1/chat/completions`, streaming or not. It listens on
+`src/brain/server.ts` serves it on `POST /v1/chat/completions`, streaming or not. A turn that
+fails reaches Curb as a failure: an error status when it fails before the first word, and an error
+event and a dropped connection when the reply had started, never a reply that just stops. It listens on
 `127.0.0.1` only: put it behind your own authentication before another host reaches it. Curb
 sends `AGENT_LLM_API_KEY` as the bearer token, so that is the key to check.
 

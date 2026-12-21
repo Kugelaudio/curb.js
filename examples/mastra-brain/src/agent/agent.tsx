@@ -7,7 +7,7 @@ import { openai, openaiCompatible } from "curb/providers";
  * and the transcript. Mastra owns the reasoning and its tools.
  */
 const brain = openaiCompatible({
-  baseURL: process.env.BRAIN_URL ?? "http://127.0.0.1:4111/v1",
+  baseURL: process.env.BRAIN_URL?.trim() || "http://127.0.0.1:4111/v1",
   model: "support-brain",
 });
 

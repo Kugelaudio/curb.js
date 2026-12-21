@@ -7,13 +7,15 @@
 //   ]);
 //   ... point the agent at llm.url (".../v1") ...
 //   llm.requests   // every request body it answered, in order
+//   llm.headers    // the headers of each of those requests, in the same order
 //   await llm.close();
 //
 // Each request is answered by the first rule whose `when` holds. A request no rule matches is
 // answered with a reply that starts with UNSCRIPTED and recorded in `llm.unmatched`, so a scenario
 // that checks what the agent said fails and the smoke test can name the request.
 // Streams Server-Sent Events when the request asks for `stream`, and answers with one JSON body
-// otherwise.
+// otherwise. Two more replies: `{ error: { status, message } }` answers with that HTTP error, and
+// `{ hang: true }` never answers; when the client gives up, the request lands in `llm.abandoned`.
 
 import { createServer } from "node:http";
 
@@ -71,7 +73,9 @@ function chunk(id, model, delta, finishReason = null) {
 
 export async function startMockLlm(rules) {
   const requests = [];
+  const headers = [];
   const unmatched = [];
+  const abandoned = [];
   let calls = 0;
   const server = createServer(async (req, res) => {
     let body = "";
@@ -90,12 +94,22 @@ export async function startMockLlm(rules) {
       return;
     }
     requests.push(request);
+    headers.push(req.headers);
     const rule = rules.find((candidate) => candidate.when(request));
     let reply = rule?.reply;
     if (typeof reply === "function") reply = reply(request);
     if (!reply) {
       unmatched.push(request);
       reply = { text: `UNSCRIPTED reply to: ${lastUser(request).slice(0, 80)}` };
+    }
+    if (reply.error) {
+      res.writeHead(reply.error.status ?? 500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: reply.error.message ?? "scripted failure", type: "invalid_request_error" } }));
+      return;
+    }
+    if (reply.hang) {
+      res.on("close", () => abandoned.push(request));
+      return;
     }
     const id = `mock-${++calls}`;
     const model = request.model ?? "mock";
@@ -149,7 +163,9 @@ export async function startMockLlm(rules) {
   return {
     url: `http://127.0.0.1:${port}/v1`,
     requests,
+    headers,
     unmatched,
+    abandoned,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections?.();

@@ -6,8 +6,8 @@ import { openai, openaiCompatible } from "curb/providers";
  * (vLLM, Ollama, LiteLLM). Its key, when it needs one, is AGENT_LLM_API_KEY, else OPENAI_API_KEY.
  */
 const llm = openaiCompatible({
-  baseURL: process.env.LLM_BASE_URL ?? "https://api.openai.com/v1",
-  model: process.env.LLM_MODEL ?? "gpt-4.1-mini",
+  baseURL: process.env.LLM_BASE_URL?.trim() || "https://api.openai.com/v1",
+  model: process.env.LLM_MODEL?.trim() || "gpt-4.1-mini",
 });
 
 /** Where callback requests go. Replace it with your ticket system or inbox. */

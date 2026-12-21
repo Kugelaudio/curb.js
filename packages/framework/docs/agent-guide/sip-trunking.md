@@ -70,19 +70,22 @@ with a broken phone line never starts. `curb start` itself refuses to start with
 ## 3. Create the trunk and the dispatch rule
 
 ```bash
-npm run sip:setup -- --dry-run   # what it would create
+npm run sip:setup -- --dry-run   # what it would create or update, changing nothing
 npm run sip:setup
 ```
 
-It creates, through LiveKit's SIP API:
+It makes these match the settings, through LiveKit's SIP API:
 
 - an inbound trunk `curb-inbound` for `SIP_PHONE_NUMBERS`, accepting calls only from
   `SIP_ALLOWED_ADDRESSES` and with the credentials, when set;
 - a dispatch rule `curb-inbound-calls` that puts each caller in a room of their own (`call-...`)
   and dispatches the worker named `CURB_AGENT_NAME`, or the package name.
 
-Running it again finds both by name and changes nothing. To change a trunk, delete it with the
-LiveKit CLI (`lk sip inbound delete`) and run the setup again.
+Run it again whenever a setting changes. It finds both by name, creates what is missing and
+updates what differs from the settings: other numbers, addresses, credentials or worker name, or a
+rule that still names a trunk you deleted. With nothing changed it changes nothing, and it reports
+success only once the trunk and the rule match. LiveKit may not return a trunk's password, so a new
+`SIP_AUTH_PASSWORD` on its own is written with `npm run sip:setup -- --update-password`.
 
 ## 4. Start the worker
 

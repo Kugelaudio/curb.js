@@ -113,11 +113,12 @@ function expectScripted(llm, what) {
 
 // --- a fake LiveKit SIP API -------------------------------------------------------------------
 
-/** The four Twirp methods `sip:setup` calls, kept in memory, refusing a request with no token. */
+/** The Twirp methods `sip:setup` calls, kept in memory, refusing a request with no token. */
 async function startFakeSipApi() {
   const trunks = [];
   const rules = [];
   const calls = [];
+  const created = { trunks: 0, rules: 0 };
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -135,16 +136,24 @@ async function startFakeSipApi() {
       case "ListSIPInboundTrunk":
         return reply(200, { items: trunks });
       case "CreateSIPInboundTrunk": {
-        const trunk = { ...request.trunk, sipTrunkId: `ST_${trunks.length + 1}` };
+        const trunk = { ...request.trunk, sipTrunkId: `ST_${++created.trunks}` };
         trunks.push(trunk);
         return reply(200, trunk);
       }
       case "ListSIPDispatchRule":
         return reply(200, { items: rules });
       case "CreateSIPDispatchRule": {
-        const rule = { ...(request.dispatchRule ?? request), sipDispatchRuleId: `SDR_${rules.length + 1}` };
+        const rule = { ...(request.dispatchRule ?? request), sipDispatchRuleId: `SDR_${++created.rules}` };
         rules.push(rule);
         return reply(200, rule);
+      }
+      case "UpdateSIPInboundTrunk":
+      case "UpdateSIPDispatchRule": {
+        const [list, key] = method === "UpdateSIPInboundTrunk" ? [trunks, "sipTrunkId"] : [rules, "sipDispatchRuleId"];
+        const index = list.findIndex((item) => item[key] === request[key]);
+        if (index < 0 || !request.replace) return reply(404, { code: "not_found", msg: `no ${request[key]}` });
+        list[index] = { ...request.replace, [key]: request[key] };
+        return reply(200, list[index]);
       }
       default:
         return reply(404, { code: "bad_route", msg: `no method ${method}` });
@@ -161,6 +170,17 @@ async function startFakeSipApi() {
 }
 
 // --- examples/self-host-sip -------------------------------------------------------------------
+
+/** A run of `sip:setup` on settings the server already matches: it reports so and changes nothing. */
+async function expectUnchangedRun(api, env, trunkId, what) {
+  const before = api.calls.length;
+  const result = await run(SIP_SETUP, { cwd: sipProject, env });
+  expectExit(result, 0, what);
+  expectOutput(result, [new RegExp(`Inbound trunk "curb-inbound" exists and matches the settings: ${trunkId}`), /Dispatch rule "curb-inbound-calls" exists and matches the settings/], what);
+  const writes = api.calls.slice(before).filter((method) => !method.startsWith("List"));
+  if (writes.length > 0) fail(`${what} changed the server: ${writes.join(", ")}`);
+  if (api.trunks.length !== 1 || api.rules.length !== 1) fail(`${what} left ${api.trunks.length} trunks and ${api.rules.length} rules`);
+}
 
 const SIP_CHECK = ["--import", "tsx", "src/sip/check.ts"];
 const SIP_SETUP = ["--import", "tsx", "src/sip/setup.ts"];
@@ -219,10 +239,64 @@ async function selfHostSip() {
       if (!rule.includes('"agentName":"self-host-sip"')) fail(`the dispatch rule does not send calls to the worker self-host-sip: ${rule}`);
       if (!rule.includes('"roomPrefix":"call-"') || !rule.includes('"ST_1"')) fail(`the dispatch rule is not one room per caller on the trunk: ${rule}`);
 
-      const second = await run(SIP_SETUP, { cwd: sipProject, env });
-      expectExit(second, 0, "sip:setup run again");
-      expectOutput(second, [/Inbound trunk "curb-inbound" exists: ST_1/, /Dispatch rule "curb-inbound-calls" exists: SDR_1/], "sip:setup run again");
-      if (api.trunks.length !== 1 || api.rules.length !== 1) fail(`a second sip:setup created more: ${api.trunks.length} trunks, ${api.rules.length} rules`);
+      await expectUnchangedRun(api, env, "ST_1", "sip:setup run again");
+    } finally {
+      await api.close();
+    }
+  });
+
+  await phase("sip:setup repairs the rule of a trunk that was deleted and created again", async () => {
+    const api = await startFakeSipApi();
+    try {
+      const env = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
+      expectExit(await run(SIP_SETUP, { cwd: sipProject, env }), 0, "sip:setup");
+      api.trunks.splice(0); // as `lk sip inbound delete` does
+      const result = await run(SIP_SETUP, { cwd: sipProject, env });
+      expectExit(result, 0, "sip:setup after the trunk was deleted");
+      expectOutput(
+        result,
+        [/Created inbound trunk "curb-inbound": ST_2/, /Dispatch rule "curb-inbound-calls" \(SDR_1\) differs from the settings: it applies to trunk ST_1 \(ST_1 no longer exists\), not ST_2/, /Updated dispatch rule "curb-inbound-calls": SDR_1/],
+        "sip:setup after the trunk was deleted",
+      );
+      if (api.rules.length !== 1 || JSON.stringify(api.rules[0].trunkIds) !== '["ST_2"]') fail(`the rule was not moved to the new trunk: ${JSON.stringify(api.rules)}`);
+      await expectUnchangedRun(api, env, "ST_2", "sip:setup run again after the repair");
+    } finally {
+      await api.close();
+    }
+  });
+
+  await phase("sip:setup applies changed settings to the trunk and the rule", async () => {
+    const api = await startFakeSipApi();
+    try {
+      const before = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
+      expectExit(await run(SIP_SETUP, { cwd: sipProject, env: before }), 0, "sip:setup");
+      const after = {
+        ...before,
+        SIP_PHONE_NUMBERS: "+15550100,+15550102",
+        SIP_ALLOWED_ADDRESSES: "198.51.100.7",
+        SIP_AUTH_USERNAME: "provider",
+        SIP_AUTH_PASSWORD: "provider-secret",
+        CURB_AGENT_NAME: "front-desk",
+      };
+      const result = await run(SIP_SETUP, { cwd: sipProject, env: after });
+      expectExit(result, 0, "sip:setup with changed settings");
+      expectOutput(
+        result,
+        [
+          /Inbound trunk "curb-inbound" \(ST_1\) differs from the settings: its numbers are \+15550100, SIP_PHONE_NUMBERS says \+15550100, \+15550102; its allowed addresses are 203\.0\.113\.0\/24, SIP_ALLOWED_ADDRESSES says 198\.51\.100\.7; its auth username is not set/,
+          /Updated inbound trunk "curb-inbound": ST_1/,
+          /Dispatch rule "curb-inbound-calls" \(SDR_1\) differs from the settings: it sends calls to the worker self-host-sip, not "front-desk"/,
+          /Updated dispatch rule "curb-inbound-calls": SDR_1/,
+          /now go to the worker "front-desk"/,
+        ],
+        "sip:setup with changed settings",
+      );
+      const [trunk] = api.trunks;
+      if (JSON.stringify(trunk.numbers) !== '["+15550100","+15550102"]' || JSON.stringify(trunk.allowedAddresses) !== '["198.51.100.7"]' || trunk.authUsername !== "provider" || trunk.authPassword !== "provider-secret") {
+        fail(`the trunk does not carry the new settings: ${JSON.stringify(trunk)}`);
+      }
+      if (!JSON.stringify(api.rules[0]).includes('"agentName":"front-desk"')) fail(`the rule does not send calls to front-desk: ${JSON.stringify(api.rules[0])}`);
+      await expectUnchangedRun(api, after, "ST_1", "sip:setup run again with the changed settings");
     } finally {
       await api.close();
     }
@@ -268,11 +342,11 @@ async function selfHostSip() {
 // --- examples/mastra-brain --------------------------------------------------------------------
 
 /** Starts `npm run brain` on a free port and resolves its URL from the line it prints. */
-function startBrain(modelUrl) {
+function startBrain(modelUrl, env = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["--import", "tsx", "src/brain/server.ts"], {
       cwd: mastraProject,
-      env: cleanEnv({ BRAIN_PORT: "0", MASTRA_MODEL_BASE_URL: modelUrl, MASTRA_MODEL: "scripted", MASTRA_MODEL_API_KEY: "not-a-key" }),
+      env: cleanEnv({ BRAIN_PORT: "0", MASTRA_MODEL_BASE_URL: modelUrl, MASTRA_MODEL: "scripted", MASTRA_MODEL_API_KEY: "not-a-key", ...env }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.add(child);
@@ -315,10 +389,13 @@ async function mastraBrain() {
         reply: { tool: { name: "end_call", args: { goodbye: "Thanks for calling Example Shop, goodbye!" } } },
       },
     ]);
-    const brain = await startBrain(llm.url);
+    // As a copied .env.example leaves it: MASTRA_MODEL_API_KEY empty, so OPENAI_API_KEY is the key.
+    const brain = await startBrain(llm.url, { MASTRA_MODEL_API_KEY: " ", OPENAI_API_KEY: "sk-fallback-key" });
     try {
       await curbTest(mastraProject, { BRAIN_URL: brain.url });
       expectScripted(llm, "mastra-brain");
+      const auth = llm.headers.map((headers) => headers.authorization);
+      if (!auth.every((value) => value === "Bearer sk-fallback-key")) fail(`with MASTRA_MODEL_API_KEY blank the model did not get OPENAI_API_KEY: ${JSON.stringify(auth)}`);
       const first = llm.requests[0];
       const tools = toolNames(first);
       if (!tools.includes("lookup_order") || !tools.includes("end_call")) fail(`the model was not offered both Mastra's and Curb's tools: ${tools.join(", ")}`);
@@ -334,9 +411,66 @@ async function mastraBrain() {
   });
 }
 
+/** Sends one chat request to the brain as Curb does. */
+function askBrain(brain, text, { stream, signal } = {}) {
+  return fetch(`${brain.url}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "support-brain", stream, messages: [{ role: "user", content: text }] }),
+    signal,
+  });
+}
+
+async function waitFor(condition, what, ms = 15_000) {
+  const until = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > until) fail(`timed out waiting until ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+async function mastraBrainFailures() {
+  const llm = await startMockLlm([
+    { when: (request) => /fail please/.test(lastUser(request)), reply: { error: { status: 401, message: "Incorrect API key provided" } } },
+    { when: (request) => /wait please/.test(lastUser(request)), reply: { hang: true } },
+  ]);
+  const brain = await startBrain(llm.url);
+  try {
+    await phase("a failed model call reaches a streaming client as an error", async () => {
+      const response = await askBrain(brain, "fail please", { stream: true });
+      const body = await response.text();
+      if (response.ok) fail(`a failed turn answered ${response.status}: ${body.slice(0, 300)}`);
+      const message = JSON.parse(body).error?.message;
+      if (!message) fail(`the error answer carries no message: ${body.slice(0, 300)}`);
+    });
+
+    for (const stream of [true, false]) {
+      await phase(`a dropped ${stream ? "streaming" : "non-streaming"} request aborts the Mastra run`, async () => {
+        const sent = llm.requests.length;
+        const abandoned = llm.abandoned.length;
+        const logged = brain.output().length;
+        const controller = new AbortController();
+        const response = askBrain(brain, "wait please", { stream, signal: controller.signal }).catch(() => undefined);
+        await waitFor(() => llm.requests.length > sent, "the brain called the model");
+        controller.abort();
+        await response;
+        await waitFor(() => llm.abandoned.length > abandoned, "the brain cancelled its model request");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (llm.requests.length !== sent + 1) fail(`the brain went on to call the model ${llm.requests.length - sent - 1} more time(s)`);
+        const log = brain.output().slice(logged);
+        if (/\[brain\]/.test(log)) fail(`the brain logged a dropped request as a failure: ${log}`);
+      });
+    }
+  } finally {
+    brain.stop();
+    await llm.close();
+  }
+}
+
 try {
   await selfHostSip();
   await mastraBrain();
+  await mastraBrainFailures();
   console.log(`Reference examples smoke passed in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
 } catch (error) {
   console.error(`Reference examples smoke FAILED: ${error instanceof Error ? error.message : String(error)}`);

@@ -94,17 +94,23 @@ interface Usage {
   outputTokens?: number;
 }
 
-/** Runs one Curb turn on a Mastra agent and yields its text and the Curb tool calls it ends on. */
-export async function* runTurn(agent: Agent, request: ChatRequest): AsyncGenerator<BridgeEvent> {
+/**
+ * Runs one Curb turn on a Mastra agent and yields its text and the Curb tool calls it ends on.
+ * Aborting `signal` stops the Mastra run: no further model step or Mastra tool starts, and the
+ * generator ends without a finish event.
+ */
+export async function* runTurn(agent: Agent, request: ChatRequest, signal?: AbortSignal): AsyncGenerator<BridgeEvent> {
   const clientTools = toClientTools(request.tools);
   // The cast keeps this file independent of the exact message types of the AI SDK version Mastra pins.
   const stream = await agent.stream(toModelMessages(request.messages) as Parameters<Agent["stream"]>[0], {
     clientTools,
     maxSteps: 8,
+    abortSignal: signal,
   });
   let calledCurb = false;
   let usage: Usage = {};
   for await (const chunk of stream.fullStream as AsyncIterable<StreamChunk>) {
+    if (signal?.aborted) return;
     const payload = chunk.payload ?? {};
     if (chunk.type === "text-delta" && payload.text) {
       yield { type: "text", text: payload.text };
@@ -117,6 +123,7 @@ export async function* runTurn(agent: Agent, request: ChatRequest): AsyncGenerat
       usage = payload.output?.usage ?? usage;
     }
   }
+  if (signal?.aborted) return;
   const prompt = usage.inputTokens ?? 0;
   const completion = usage.outputTokens ?? 0;
   yield {
