@@ -101,6 +101,26 @@ describe("which reply the agent's audio is", () => {
     expect(t.replies.interruptedReply("unknown")).toBeNull();
   });
 
+  it("keeps a frame between a clear and its flush in the cut segment", async () => {
+    const t = setup();
+    const a = t.speech("speech_a");
+    await t.output.captureFrame(frame());
+    t.output.clearBuffer();
+    // One more frame was already on its way when the reply was cut.
+    await t.output.captureFrame(frame());
+    t.output.flush();
+    t.sink.played(true);
+    const b = t.speech("speech_b");
+    await t.segment();
+    t.output.clearBuffer();
+    t.sink.played(true);
+    a.chatItems.push({ id: "item_a" });
+    b.chatItems.push({ id: "item_b" });
+    expect(t.started.map((s) => s.replyId)).toEqual(["speech_a", "speech_b"]);
+    expect(t.replies.interruptedReply("item_a")).toBe("speech_a");
+    expect(t.replies.interruptedReply("item_b")).toBe("speech_b");
+  });
+
   it("names none when the reply was cut before its next step spoke", async () => {
     const t = setup();
     const a = t.speech("speech_a");
