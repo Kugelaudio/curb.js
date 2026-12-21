@@ -2,6 +2,9 @@
   "name": "mastra-brain",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "brain": "node --env-file-if-exists=.env --import tsx src/brain/server.ts",
     "dev": "curb dev",
@@ -11,7 +14,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.103",
-    "@livekit/agents-plugin-openai": "^1.11.1",
+    "@livekit/agents-plugin-openai": "1.11.1",
     "@mastra/core": "1.91.0",
     "curb": "*",
     "react": "^19.3.1",

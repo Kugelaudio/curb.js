@@ -204,19 +204,32 @@ async function selfHostSip() {
     const result = await run(SIP_CHECK, {
       cwd: sipProject,
       env: {
-        LIVEKIT_URL: "http://livekit.example.com",
-        LIVEKIT_API_KEY: "key",
-        LIVEKIT_API_SECRET: "short",
-        SIP_PHONE_NUMBERS: "+1 555 0100",
-        SIP_AUTH_USERNAME: "provider",
+        LIVEKIT_URL: "http://livekit-q7.example.com",
+        LIVEKIT_API_KEY: "APIq7key",
+        LIVEKIT_API_SECRET: "q7-tiny-secret",
+        SIP_PHONE_NUMBERS: "+15550100, +1 555 0177",
+        SIP_ALLOWED_ADDRESSES: "203.0.113.0/24, 2001:db8::/32, sip.example.net, 999.1.1.1, 10.0.0.0/33, fe80::/129",
+        SIP_AUTH_USERNAME: "q7-user",
       },
     });
     expectExit(result, 78, "sip:check with malformed values");
     expectOutput(
       result,
-      [/LIVEKIT_URL is not a ws:\/\/ or wss:\/\/ URL/, /LIVEKIT_API_SECRET is shorter than 32/, /SIP_PHONE_NUMBERS entry \d+ is not in E\.164/, /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/],
+      [
+        /7 problems/,
+        /LIVEKIT_URL is not a ws:\/\/ or wss:\/\/ URL/,
+        /LIVEKIT_API_SECRET is shorter than 32/,
+        /SIP_PHONE_NUMBERS entry 2 is not in E\.164/,
+        /SIP_ALLOWED_ADDRESSES entry 4 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 5 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 6 is not/,
+        /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/,
+      ],
       "sip:check with malformed values",
     );
+    // The messages name variables and entries; no configured value, secret or not, is printed.
+    const leaked = ["livekit-q7", "APIq7key", "q7-tiny-secret", "0177", "999.1.1.1", "10.0.0.0", "fe80", "q7-user"].filter((value) => result.output.includes(value));
+    if (leaked.length > 0) fail(`sip:check printed configured values: ${leaked.join(", ")}. Output:\n${result.output}`);
   });
 
   await phase("sip:setup creates the trunk and the dispatch rule once", async () => {
@@ -436,6 +449,15 @@ async function mastraBrainFailures() {
   ]);
   const brain = await startBrain(llm.url);
   try {
+    await phase("a request that is not a chat completion gets 400", async () => {
+      for (const body of ["not json", JSON.stringify({ messages: [] })]) {
+        const response = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body });
+        const text = await response.text();
+        if (response.status !== 400) fail(`${JSON.stringify(body)} answered ${response.status}, expected 400: ${text.slice(0, 300)}`);
+        if (JSON.parse(text).error?.type !== "invalid_request_error") fail(`the 400 answer is not an invalid_request_error: ${text.slice(0, 300)}`);
+      }
+    });
+
     await phase("a failed model call reaches a streaming client as an error", async () => {
       const response = await askBrain(brain, "fail please", { stream: true });
       const body = await response.text();

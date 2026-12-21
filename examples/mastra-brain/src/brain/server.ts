@@ -20,10 +20,22 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+/** A request the bridge cannot read: answered with 400, since retrying it cannot help. */
+class BadRequest extends Error {}
+
 async function readJson(req: IncomingMessage): Promise<ChatRequest> {
   let body = "";
   for await (const chunk of req) body += chunk;
-  return JSON.parse(body) as ChatRequest;
+  let request: unknown;
+  try {
+    request = JSON.parse(body);
+  } catch {
+    throw new BadRequest("The request body is not JSON. Send an OpenAI chat completion request.");
+  }
+  if (typeof request !== "object" || request === null || typeof (request as ChatRequest).model !== "string") {
+    throw new BadRequest('The request has no "model". Send an OpenAI chat completion request.');
+  }
+  return request as ChatRequest;
 }
 
 function toolCall(event: Extract<BridgeEvent, { type: "tool_call" }>) {
@@ -89,8 +101,10 @@ const server = createServer((req, res) => {
     complete(req, res, controller.signal).catch((error: unknown) => {
       if (controller.signal.aborted) return; // nobody is listening, and nothing failed
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`[brain] ${message}`);
-      if (!res.headersSent) {
+      if (!(error instanceof BadRequest)) console.error(`[brain] ${message}`);
+      if (error instanceof BadRequest) {
+        send(res, 400, { error: { message, type: "invalid_request_error" } });
+      } else if (!res.headersSent) {
         send(res, 502, { error: { message, type: "bridge_error" } });
       } else {
         // The reply had started: say it failed, then drop the connection so it cannot pass for a whole reply.
