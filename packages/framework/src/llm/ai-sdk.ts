@@ -59,6 +59,19 @@ type ModelCall = Pick<
   "model" | "providerOptions" | "temperature" | "topP" | "seed" | "maxOutputTokens"
 >;
 
+/** Models that always think before answering: they refuse `disabled` and have no lower mode. */
+const ALWAYS_THINKS = /claude-(opus|sonnet)-5-6/;
+
+/** The least thinking an Anthropic model allows, because a caller hears it as silence. A model
+ * that cannot turn thinking off gets the lowest effort instead of its default, `medium`. */
+export function anthropicOptions(modelName: string) {
+  return {
+    thinking: { type: "disabled" },
+    sendReasoning: false,
+    ...(ALWAYS_THINKS.test(modelName) ? { effort: "low" as const } : {}),
+  } satisfies AnthropicProviderOptions;
+}
+
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
 async function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): Promise<ModelCall> {
@@ -92,12 +105,7 @@ async function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): Pro
       const { createAnthropic } = await (anthropicSdkPromise ??= import("@ai-sdk/anthropic"));
       return {
         model: createAnthropic({ apiKey: getAnthropicApiKey(), fetch: keepAliveFetch })(modelName),
-        providerOptions: {
-          anthropic: {
-            thinking: { type: "disabled" },
-            sendReasoning: false,
-          } satisfies AnthropicProviderOptions,
-        },
+        providerOptions: { anthropic: anthropicOptions(modelName) },
       };
     }
     case "openai": {

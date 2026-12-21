@@ -11,7 +11,7 @@ anthropic(model: string): LlmDescriptor;
 ## Example
 
 ```tsx
-<Agent llm={anthropic("claude-sonnet-5-5")} />
+<Agent llm={anthropic("claude-sonnet-5-6")} />
 ```
 
 ## Version history

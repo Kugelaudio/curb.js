@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { InvalidToolInputError, NoSuchToolError, type TextStreamPart, type ToolSet } from "ai";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { generateText, InvalidToolInputError, NoSuchToolError, type TextStreamPart, type ToolSet } from "ai";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentAuthoringError } from "../authoring.js";
@@ -13,6 +14,7 @@ import {
   runAiSdkAgent,
   streamAiSdkAgent,
   warnUnspokenStep,
+  anthropicOptions,
 } from "./ai-sdk.js";
 import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
 
@@ -216,6 +218,29 @@ async function drain(stream: AsyncGenerator<AgentStreamPart, AgentRunResponse>):
     if (next.done) return next.value;
   }
 }
+
+describe("anthropicOptions", () => {
+  it.each([
+    ["claude-haiku-5-5", { type: "disabled" }, undefined],
+    ["claude-sonnet-5-5", { type: "between_tools" }, undefined],
+    ["claude-sonnet-5-6", { type: "adaptive" }, "low"],
+    ["claude-opus-5-6", { type: "adaptive" }, "low"],
+  ])("asks %s for the least thinking it accepts", async (model, thinking, effort) => {
+    let body: { thinking?: unknown; output_config?: { effort?: string } } = {};
+    const provider = createAnthropic({
+      apiKey: "test",
+      fetch: async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        return new Response("{}", { status: 400 });
+      },
+    });
+    await expect(
+      generateText({ model: provider(model), prompt: "hi", maxRetries: 0, providerOptions: { anthropic: anthropicOptions(model) } }),
+    ).rejects.toThrow();
+    expect(body.thinking).toMatchObject(thinking);
+    expect(body.output_config?.effort).toBe(effort);
+  });
+});
 
 describe("openaiCompatible request body", () => {
   it("sends reasoning_effort, the sampling fields and the extra body fields beside Curb's own", async () => {

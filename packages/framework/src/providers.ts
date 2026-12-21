@@ -327,7 +327,7 @@ function modelId(factory: string, model: string): string {
       severity: "error",
       message: `${factory}() needs a model id, got ${JSON.stringify(model)}.`,
       location: { source: "src/agent/agent.tsx", component: factory },
-      fix: `Pass the model id, for example ${factory}("claude-haiku-4-5").`,
+      fix: `Pass the model id, for example ${factory}("claude-haiku-5-5").`,
     });
   }
   if (PLACEHOLDER.test(model)) {
@@ -337,7 +337,7 @@ function modelId(factory: string, model: string): string {
       message: `${factory}(${JSON.stringify(model)}) still holds a scaffold placeholder, so the model names nothing real.`,
       location: { source: "src/agent/agent.tsx", component: factory },
       fix:
-        `Replace ${JSON.stringify(model)} with a real model id like "claude-haiku-4-5". ` +
+        `Replace ${JSON.stringify(model)} with a real model id like "claude-haiku-5-5". ` +
         "Projects created with `npm create curb.js` get this substituted during scaffolding; " +
         "a project copied out of templates/default does not.",
     });

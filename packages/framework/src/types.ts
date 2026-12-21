@@ -120,7 +120,7 @@ export type SiteElementProps = {
 
 /** `<Agent>`: the tree root, plus the providers the agent talks through (`curb/providers`).
  * A changed prop swaps that provider mid-call. Defaults: `kugelaudio.tts()`, `kugelaudio.stt()`,
- * `anthropic("claude-haiku-4-5")`. */
+ * `anthropic("claude-haiku-5-5")`. */
 export type AgentProps = SiteElementProps &
   AgentProviderProps & {
     /**
