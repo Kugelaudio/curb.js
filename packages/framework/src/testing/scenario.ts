@@ -3,6 +3,7 @@ import type { z } from "zod";
 import { declaredNameProblem } from "../goals.js";
 import { skillPathsOfComponent } from "../skill-modules.js";
 import type { SkillMeta } from "../routing.js";
+import type { BUILT_IN_CHECKS } from "./checks.js";
 import type { ConversationRecord } from "./record.js";
 import type { Caller } from "./converse.js";
 import type { ConfirmationVerdict } from "../llm/confirmation.js";
@@ -355,6 +356,12 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
   /** Judge findings that fail a run when found: built-in ones and the scenario's own. Default:
    * none, they are only reported. */
   failOn?: readonly (JudgeFinding | (string & {}))[];
+  /** Built-in checks to leave out of this scenario, by the name the report gives them. A left-out
+   * check still runs and shows in the report, marked as left out, but fails nothing; every other
+   * built-in check stays as strict as before. For a typed chat nobody hears, where the same note
+   * beside a tool call and after its result is no fault: `leaveOut: ["no sentence repeated within a turn"]`.
+   * Default: none. */
+  leaveOut?: readonly LeftOutCheck[];
   /** The highest value this scenario accepts for the style numbers it names. Default: none. */
   style?: StyleLimits;
   /** Your own checks, run on the finished conversation. */
@@ -366,6 +373,18 @@ export type ScenarioDefinition<Skills extends readonly ScenarioSkill[] = readonl
     helpers: Pick<ScenarioExpectContext, "check" | "note" | "model">,
   ) => readonly ScenarioCheck[] | Promise<readonly ScenarioCheck[]>;
 };
+
+/** The built-in checks a scenario may leave out (`leaveOut`): all but the goal, which the judge answers. */
+export type LeftOutCheck = Exclude<(typeof BUILT_IN_CHECKS)[keyof typeof BUILT_IN_CHECKS], typeof BUILT_IN_CHECKS.goal>;
+/** Written out, in report order: this module cannot import `checks.ts`, which loads it first. The scenario test holds the list to `BUILT_IN_CHECKS`. */
+const LEFT_OUT_CHECKS: readonly LeftOutCheck[] = [
+  "no turn errors",
+  "no empty agent reply",
+  "no fallback line instead of a reply",
+  "no sentence repeated within a turn",
+  "the conversation ends cleanly",
+  "the agent does not hang up on a caller who still wants something",
+];
 
 /** A definition `scenario()` accepted. */
 export type Scenario = Readonly<ScenarioDefinition>;
@@ -413,6 +432,7 @@ const FIELDS = [
   "start",
   "spoken",
   "now",
+  "leaveOut",
 ];
 const START_FIELDS = ["skills", "info"];
 const CALLER_FIELDS = ["goal", "knows", "language", "persona", "behaviours"];
@@ -551,6 +571,7 @@ function scenarioProblems(definition: unknown): string[] {
   if (expectations !== undefined) problems.push(...expectationsProblems(expectations));
   if (findings !== undefined) problems.push(...findingsProblems(findings));
   if (failOn !== undefined) problems.push(...failOnProblems(failOn, isRecord(findings) ? Object.keys(findings) : []));
+  if (definition.leaveOut !== undefined) problems.push(...leaveOutProblems(definition.leaveOut));
   if (style !== undefined) problems.push(...styleLimitsProblems(style).map((problem) => `style: ${problem}`));
   if (client !== undefined) problems.push(...clientProblems(client));
   if (experiments !== undefined) problems.push(...experimentsProblems(experiments));
@@ -705,6 +726,15 @@ function failOnProblems(failOn: unknown, own: readonly string[]): string[] {
   return unknown.length === 0
     ? []
     : [`failOn names ${unknown.map(preview).join(", ")}, which is no judge finding; the findings are ${known.join(", ")}.`];
+}
+
+function leaveOutProblems(leaveOut: unknown): string[] {
+  const known: string[] = [...LEFT_OUT_CHECKS];
+  if (!Array.isArray(leaveOut)) return [`leaveOut must be a list of built-in checks, by the name the report gives them: ${known.join(", ")}.`];
+  const unknown = leaveOut.filter((check) => typeof check !== "string" || !known.includes(check));
+  return unknown.length === 0
+    ? []
+    : [`leaveOut names ${unknown.map(preview).join(", ")}, which is no built-in check to leave out; the checks are ${known.join(", ")}.`];
 }
 
 /** What is wrong with `limits` as style limits (`{ wordsP90: 40 }`), one entry per problem. */

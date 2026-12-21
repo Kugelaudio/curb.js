@@ -33,6 +33,8 @@ export type AssessmentSettings = {
   /** The scenario's own findings, asked beside the built-in ones. */
   findings?: Readonly<Record<string, string>>;
   failOn: readonly string[];
+  /** Built-in checks the scenario leaves out: they run and show, and fail nothing. */
+  leaveOut?: Scenario["leaveOut"];
   expect?: Scenario["expect"];
   /** The scenario checks its runs together too (`expectRuns`): it has checks of its own. */
   checksRuns?: true;
@@ -45,6 +47,7 @@ export function assessmentSettings(scenario: Scenario): AssessmentSettings {
     expectations: scenario.expectations ?? [],
     ...(scenario.findings ? { findings: scenario.findings } : {}),
     failOn: scenario.failOn ?? [],
+    ...(scenario.leaveOut?.length ? { leaveOut: scenario.leaveOut } : {}),
     ...(scenario.expect ? { expect: scenario.expect } : {}),
     ...(scenario.expectRuns ? { checksRuns: true as const } : {}),
     ...(typeof scenario.caller === "function" ? { judgeAlways: true as const } : {}),
@@ -66,7 +69,10 @@ export async function assessConversation(params: {
 }): Promise<Assessment> {
   const { record, settings } = params;
   const { turns, ending, caller } = record;
-  const checks = builtInChecks(record);
+  const leftOut: readonly string[] = settings.leaveOut ?? [];
+  const checks = builtInChecks(record).map((check) =>
+    leftOut.includes(check.name) ? { ...check, reportOnly: true as const, detail: ["left out by the scenario (leaveOut)", check.detail].filter(Boolean).join("; ") } : check,
+  );
 
   let error = brokenRun(record);
   let judged: JudgeResult | null = null;
