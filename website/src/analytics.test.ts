@@ -65,6 +65,23 @@ describe('forgetting the identity', () => {
     expect(cookies.jar.size).toBe(0)
   })
 
+  it('on www also expires the cookie set for the parent domain, which is a different cookie', () => {
+    // A jar that keys cookies by name and domain, as the browser does: expiring one leaves the other.
+    const jar = new Set([`${stored}|host`, `${stored}|.curbjs.com`])
+    const cookies = {
+      get cookie() {
+        return [...jar].map((entry) => `${entry.split('|')[0]}=1`).join('; ')
+      },
+      set cookie(value: string) {
+        if (!/Max-Age=0/.test(value)) return
+        const domain = /domain=([^;]+)/.exec(value)?.[1]?.trim()
+        jar.delete(`${value.split('=')[0]}|${domain ?? 'host'}`)
+      },
+    }
+    forgetIdentity({ cookies, hostname: 'www.curbjs.com' })
+    expect(jar.size).toBe(0)
+  })
+
   it('stays silent when storage or cookies are off', () => {
     const throwing = {
       get length(): number {

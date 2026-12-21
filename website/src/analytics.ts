@@ -56,11 +56,23 @@ export function forgetIdentity(stores: IdentityStores): void {
       .filter(isAnalyticsStorageName)
     for (const name of names) {
       stores.cookies.cookie = `${name}=; Max-Age=0; path=/; SameSite=Lax`
-      stores.cookies.cookie = `${name}=; Max-Age=0; path=/; domain=.${stores.hostname}; SameSite=Lax`
+      for (const domain of cookieDomains(stores.hostname)) stores.cookies.cookie = `${name}=; Max-Age=0; path=/; domain=.${domain}; SameSite=Lax`
     }
   } catch {
     // Cookies are off: there is none.
   }
+}
+
+/**
+ * Every domain a cookie for `hostname` can be set on: the host and each parent with at least two
+ * labels (`www.curbjs.com` and `curbjs.com`). A cookie set for `.curbjs.com` is a different cookie
+ * from one set on `www.curbjs.com`, so each has to be expired by its own domain.
+ */
+function cookieDomains(hostname: string): string[] {
+  const labels = hostname.split('.')
+  const domains: string[] = []
+  for (let start = 0; start <= labels.length - 2; start++) domains.push(labels.slice(start).join('.'))
+  return domains
 }
 
 /** `null` until the visitor chooses. A browser sending Global Privacy Control has chosen. */
