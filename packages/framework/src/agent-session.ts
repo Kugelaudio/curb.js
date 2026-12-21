@@ -17,17 +17,23 @@ import {
 } from "./llm/types.js";
 import {
   CALL_STAYS_OPEN,
+  alreadyDone,
+  callKey,
   checkAnswer,
   confirmationRequest,
   confirmedCall,
   cutReadBackNote,
   declinedNote,
+  failedAfterYesNote,
+  guardVerdict,
   heldCallOf,
   heldMark,
   holdCall,
   newestReplyAsks,
   oneQuestionAtATime,
   pendingLine,
+  quickVerdict,
+  unclearDrops,
   unclearNote,
   withConfirmNote,
   type HeldCall,
@@ -987,6 +993,8 @@ export class AgentSession {
       let outcome: ToolCallOutcome;
       let durationMs: number | undefined;
       let skill: SkillChange | undefined;
+      const done = !toolCall.invalid && confirms ? confirmedRunOf(next, toolCall) : null;
+      if (done) toolCall = { ...toolCall, invalid: alreadyDone(toolCall.name, done.message) };
       if (!toolCall.invalid && confirms) {
         // The model's call of a `confirm` tool never runs it; runLoop asks the caller.
         const hold = await holdCall(this.runtime, toolCall, this.pending);
@@ -1059,21 +1067,27 @@ export class AgentSession {
     signal: AbortSignal,
   ): AsyncGenerator<AgentTurnStreamEvent, AgentChatMessage[]> {
     const pending = this.pending!;
-    const request = confirmationRequest(pending.readBack, words);
-    const call = this.llmLog.sent(request);
-    const { verdict, failed } = await checkAnswer(this.llm, request, signal, this.llmTimeoutMs);
-    if (failed) {
-      // KEEP-JUSTIFIED: an unanswered check neither runs the action nor fails the turn: it
-      // counts as unclear (the model asks again); the cause goes to the log and the trace.
-      console.error("[curb] the confirmation check failed; the answer counts as unclear:", failed.error);
-      this.llmLog.failed(call, describeError(failed.error));
+    // A plain yes or no needs no model, and a yes that holds or changes a detail is never one.
+    let verdict = quickVerdict(words);
+    if (verdict === null) {
+      const request = confirmationRequest(pending.readBack, words);
+      const call = this.llmLog.sent(request);
+      const checked = await checkAnswer(this.llm, request, signal, this.llmTimeoutMs);
+      if (checked.failed) {
+        // KEEP-JUSTIFIED: an unanswered check neither runs the action nor fails the turn: it
+        // counts as unclear (the model asks again); the cause goes to the log and the trace.
+        console.error("[curb] the confirmation check failed; the answer counts as unclear:", checked.failed.error);
+        this.llmLog.failed(call, describeError(checked.failed.error));
+      }
+      verdict = guardVerdict(words, checked.verdict);
     }
+    signal.throwIfAborted();
     if (verdict !== "yes") {
-      if (verdict === "no") this.pending = null;
-      return this.append(
-        messages,
-        contextEvent(verdict === "no" ? declinedNote(pending, words) : unclearNote(pending, words)),
-      );
+      const note = verdict === "no" ? declinedNote(pending, words) : unclearNote(pending, words);
+      // A no drops the question, and so does the last unclear answer it takes.
+      if (verdict === "no" || unclearDrops(pending)) this.pending = null;
+      else this.pending = { ...pending, unclear: (pending.unclear ?? 0) + 1 };
+      return this.append(messages, contextEvent(note));
     }
     this.pending = null;
     const toolCall = confirmedCall(this.runtime, pending, words);
@@ -1081,6 +1095,8 @@ export class AgentSession {
     const { outcome, durationMs, skill } = await this.executeToolCall(toolCall);
     next = this.append(next, toolMessage(toolCall, outcome));
     if (!toolCall.invalid) this.reportToolRun(toolCall.name, outcome);
+    // The model never called this run itself: say plainly that it failed, so no reply claims it.
+    if (!toolCall.invalid && outcome.result.ok === false) next = this.append(next, contextEvent(failedAfterYesNote(pending)));
     yield { type: "tool", toolCall, ok: outcome.result.ok !== false, result: outcome.result, ...(durationMs === undefined ? {} : { durationMs }) };
     if (skill) yield { type: "skill", ...skill };
     // The confirmed action may be what a block acts on (the failure that hands the call off),
@@ -1260,6 +1276,23 @@ export class AgentSession {
       listener();
     }
   }
+}
+
+/** The result of the call the caller's yes made with exactly `toolCall`'s tool and input, when
+ * one ran and succeeded in `messages`; null otherwise. */
+function confirmedRunOf(messages: readonly AgentChatMessage[], toolCall: AgentToolCallRecord): { message?: string } | null {
+  const key = callKey(toolCall.name, toolCall.input);
+  const ran = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) {
+        if (call.confirmedBy !== undefined && !call.invalid && callKey(call.name, call.input) === key) ran.add(call.id);
+      }
+    } else if (message.role === "tool" && ran.has(message.toolCallId) && message.result.ok !== false) {
+      return message.result.message === undefined ? {} : { message: message.result.message };
+    }
+  }
+  return null;
 }
 
 function describeError(error: unknown): string {

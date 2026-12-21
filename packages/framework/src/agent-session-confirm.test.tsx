@@ -108,7 +108,7 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     const session = new AgentSession(runtime, llm);
 
     await session.runTurn("Tuesday at three, lisa@example.com.");
-    const reply = await session.runTurn("Ja, genau.");
+    const reply = await session.runTurn("Ja, Dienstag um drei klingt gut.");
     await session.runTurn("Thanks.");
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -118,17 +118,17 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     // One check, on the read-back and the caller's words alone.
     expect(checks).toHaveLength(1);
     expect(checks[0]).toMatchObject({
-      stateSnapshot: [`question: ${readBackOf(LISA)}`, "answer: Ja, genau."],
+      stateSnapshot: [`question: ${readBackOf(LISA)}`, "answer: Ja, Dienstag um drei klingt gut."],
       tools: [],
       messages: [],
     });
     // The confirmed call is in the transcript, marked with the words that confirmed it.
     const [answer, confirmed, result, spoken] = session.messages.slice(4);
-    expect(answer).toMatchObject({ role: "user", content: "Ja, genau." });
+    expect(answer).toMatchObject({ role: "user", content: "Ja, Dienstag um drei klingt gut." });
     expect(confirmed).toMatchObject({
       role: "assistant",
       content: "",
-      toolCalls: [{ name: "book_meeting", input: LISA, confirmedBy: "Ja, genau." }],
+      toolCalls: [{ name: "book_meeting", input: LISA, confirmedBy: "Ja, Dienstag um drei klingt gut." }],
     });
     expect(confirmed?.role === "assistant" && confirmed.toolCalls?.[0]?.invalid).toBeUndefined();
     expect(result).toMatchObject({ role: "tool", toolName: "book_meeting", result: booked(LISA) });
@@ -167,7 +167,9 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(session.pendingConfirmation).toBeNull();
-    const note = 'The caller did not confirm: "No, not Tuesday.". Nothing was done; book_meeting did not run.';
+    const note =
+      'The caller did not confirm: "No, not Tuesday.". Nothing was done; book_meeting did not run. ' +
+      "If they changed a detail, call book_meeting again with it, so the new details are read back.";
     expect(contextEvents(session.messages)).toEqual([note]);
     expect(requests[1]!.messages.at(-1)).toMatchObject({ role: "user", kind: "context_event", content: note });
     expect(waitingLines(requests[1]!)).toEqual([]);
@@ -186,11 +188,61 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(session.pendingConfirmation?.input).toEqual(LISA);
     expect(contextEvents(session.messages)).toEqual([
-      'The caller\'s answer was not a clear yes: "What did you say?". Nothing was done yet; book_meeting still waits for their yes. Ask once more, briefly.',
+      'The caller\'s answer was not a clear yes: "What did you say?". Nothing was done yet; book_meeting still waits for their yes. ' +
+        "If they changed a detail, call book_meeting again with it; otherwise ask once more, briefly.",
     ]);
 
     await session.runTurn("Yes, that's right.");
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second unclear answer drops the held action, so a later yes runs nothing", async () => {
+    const { runtime, onSubmit } = bookingRuntime();
+    const { llm } = scripted([callsBook(LISA), says("Is that right?"), says("Okay."), says("Okay.")], ["unclear", "unclear"]);
+    const session = new AgentSession(runtime, llm);
+
+    await session.runTurn("Tuesday at three, lisa@example.com.");
+    await session.runTurn("Hmm, what was the time again?");
+    expect(session.pendingConfirmation?.unclear).toBe(1);
+    await session.runTurn("Let me think about it, what else is free?");
+    expect(session.pendingConfirmation).toBeNull();
+    expect(contextEvents(session.messages).at(-1)).toBe(
+      'The caller\'s answer was again not a clear yes: "Let me think about it, what else is free?". Nothing was done, and book_meeting will not run on this question. ' +
+        "If the caller still wants it, call book_meeting again, with any detail they changed, so it is read back once more.",
+    );
+
+    await session.runTurn("Yes.");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("a yes that holds back is no yes, whatever the check answers", async () => {
+    const { runtime, onSubmit } = bookingRuntime();
+    const { llm, checks } = scripted([callsBook(LISA), says("Take your time.")], ["yes"]);
+    const session = new AgentSession(runtime, llm);
+
+    await session.runTurn("Tuesday at three, lisa@example.com.");
+    await session.runTurn("Ja, Moment.");
+
+    // The check is asked, and its yes is overruled: the caller asked for a moment.
+    expect(checks).toHaveLength(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(session.pendingConfirmation?.input).toEqual(LISA);
+  });
+
+  it("a confirmed action called again with the same input is refused, so it runs once", async () => {
+    const { runtime, onSubmit } = bookingRuntime();
+    const { llm, requests } = scripted([callsBook(LISA, "c1"), says("Booked."), callsBook(LISA, "c2"), says("It is already booked.")]);
+    const session = new AgentSession(runtime, llm);
+
+    await session.runTurn("Tuesday at three, lisa@example.com.");
+    await session.runTurn("Yes.");
+    await session.runTurn("Can you book it?");
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(session.pendingConfirmation).toBeNull();
+    const refusal = requests[3]!.messages.at(-1);
+    expect(refusal).toMatchObject({ role: "tool", toolCallId: "c2" });
+    expect(JSON.stringify(refusal)).toContain("already ran with exactly this input after the caller's yes");
   });
 
   it("a spoken statement after the confirmed action ends the turn: nothing runs the action again", async () => {
@@ -257,11 +309,11 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     const session = new AgentSession(runtime, llm);
 
     await session.runTurn("Tuesday at three, lisa@example.com.");
-    await session.runTurn("Yes.");
+    await session.runTurn("Yes, Tuesday works.");
 
     expect(onSubmit).not.toHaveBeenCalled();
     expect(session.pendingConfirmation?.input).toEqual(LISA);
-    expect(contextEvents(session.messages)[0]).toMatch(/^The caller's answer was not a clear yes: "Yes\."/);
+    expect(contextEvents(session.messages)[0]).toMatch(/^The caller's answer was not a clear yes: "Yes, Tuesday works\."/);
     expect(session.llmTrace.find((call) => call.error === "provider down")?.input.system).toContain(
       "Reply with exactly one word",
     );
@@ -315,9 +367,16 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
       await session.runTurn("Tuesday at three, lisa@example.com.");
       await session.runTurn("Yes.");
 
-      const result = requests[1]!.messages.at(-1);
+      const result = requests[1]!.messages.at(-2);
       expect(result).toMatchObject({ role: "tool", toolName: "book_meeting", result: { ok: false } });
       expect(result?.role === "tool" && result.result.message).toContain(expected);
+      // The model never called this run itself: it is told plainly that nothing was done.
+      expect(requests[1]!.messages.at(-1)).toMatchObject({
+        role: "user",
+        kind: "context_event",
+        content:
+          "book_meeting failed after the caller's yes, so it was not done. Tell the caller it did not go through, and never say or imply that it is done.",
+      });
       expect(session.pendingConfirmation).toBeNull();
     }
     expect(consoleError).toHaveBeenCalledWith('[curb] tool "book_meeting" threw:', expect.any(Error));

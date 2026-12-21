@@ -809,7 +809,7 @@ describe.concurrent("a call on openai.realtime()", { timeout: 12_000 }, () => {
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
       { calls: [{ name: "book_meeting", input: { slot: "Tuesday" } }] },
-      { text: "yes" },
+      // A plain "Yes." is read without the confirmation check.
       { text: "You are booked." },
     ]);
     model.state.script.push({ text: "Book Tuesday, is that right?" });
@@ -820,7 +820,7 @@ describe.concurrent("a call on openai.realtime()", { timeout: 12_000 }, () => {
     await model.callerSays("Yes.", { reply: askBackOffice("The caller confirmed") });
     await until(() => scope().ran.length === 2 && toolOutputs(model).length === 2, "the action ran and the call got its result");
     expect(scope().ran).toEqual(["verify_policy P-1", "book_meeting Tuesday"]);
-    expect(llm).toHaveBeenCalledTimes(5);
+    expect(llm).toHaveBeenCalledTimes(4);
     // The tool call lands during the turn or after it: the outcome reaches the model either way.
     const told = () => JSON.stringify([toolOutputs(model), model.responses()]);
     await until(() => told().includes("You are booked."), "the model was told");
@@ -831,7 +831,7 @@ describe.concurrent("a call on openai.realtime()", { timeout: 12_000 }, () => {
       { calls: [{ name: "read_skill", input: { skill: "/report-claim" } }] },
       { calls: [{ name: "verify_policy", input: { policy: "P-1" } }] },
       { calls: [{ name: "book_meeting", input: { slot: "Tuesday" } }] },
-      { text: "yes" },
+      // A plain "Yes." is read without the confirmation check.
       { text: "You are booked." },
     ]);
     model.state.script.push({ text: "Book Tuesday, is that right?" });

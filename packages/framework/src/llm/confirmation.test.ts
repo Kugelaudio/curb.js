@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  alreadyDone,
+  callKey,
   confirmedCall,
   checkAnswer,
+  guardVerdict,
+  quickVerdict,
   confirmationRequest,
   isConfirmationRequest,
   readVerdict,
@@ -130,5 +134,45 @@ describe("confirmedCall", () => {
     expect(confirmedCall(runtime, pending("c1"), "ja").id).toBe(confirmedCall(runtime, pending("c1"), "yes").id);
     expect(confirmedCall(runtime, pending("c1"), "ja").id).not.toBe(confirmedCall(runtime, pending("c2"), "ja").id);
     expect(confirmedCall(runtime, pending("c1"), "ja").id).not.toBe("c1");
+  });
+});
+
+describe("answers read without the check", () => {
+  it("takes a plain yes or no in the caller's words", () => {
+    for (const answer of ["Yes.", "Ja", "ja, genau", "Yes please!", "Sure, sounds good.", "Passt.", "Ja, kein Problem.", "Oui", "Sí, claro"]) {
+      expect(quickVerdict(answer), answer).toBe("yes");
+    }
+    for (const answer of ["No.", "Nein", "nein danke", "No, thanks."]) expect(quickVerdict(answer), answer).toBe("no");
+  });
+
+  it("never takes a yes that holds back or changes something", () => {
+    for (const answer of ["ja, Moment", "Yes, but make it Monday.", "Actually, make it Monday.", "Ja, aber lieber Montag", "Yes, wait.", "Hmm, ja.", "Eigentlich nicht"]) {
+      expect(quickVerdict(answer), answer).not.toBe("yes");
+    }
+  });
+
+  it("leaves anything else to the check, and counts silence as unclear", () => {
+    expect(quickVerdict("Dienstag um drei klingt gut")).toBeNull();
+    expect(quickVerdict("Make it Monday at ten instead.")).toBeNull();
+    expect(quickVerdict("  ")).toBe("unclear");
+  });
+
+  it("turns the check's yes on a held-back answer into unclear", () => {
+    expect(guardVerdict("Ja, Moment, ich schaue kurz.", "yes")).toBe("unclear");
+    expect(guardVerdict("Yes, but on Monday.", "yes")).toBe("unclear");
+    expect(guardVerdict("Dienstag um drei passt", "yes")).toBe("yes");
+    expect(guardVerdict("ja, Moment", "no")).toBe("no");
+  });
+});
+
+describe("a confirmed call made again", () => {
+  it("is the same call whatever the order of its fields", () => {
+    expect(callKey("book", { a: 1, b: { d: 2, c: 3 } })).toBe(callKey("book", { b: { c: 3, d: 2 }, a: 1 }));
+    expect(callKey("book", { a: 1 })).not.toBe(callKey("book", { a: 2 }));
+    expect(callKey("book", { a: 1 })).not.toBe(callKey("cancel", { a: 1 }));
+  });
+
+  it("is refused with what the first run answered", () => {
+    expect(alreadyDone("book", "Booked Monday.")).toContain('already ran with exactly this input after the caller\'s yes ("Booked Monday.")');
   });
 });

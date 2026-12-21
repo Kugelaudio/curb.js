@@ -23,14 +23,20 @@ waiting and unconfirmed.
    validated as for any call, the caller hears the `confirm` question word for
    word, and the turn ends there. The model's tool result says that nothing has
    happened yet.
-2. The caller's next words are checked against that question with one short
-   call on the agent's own LLM, which answers yes, no or unclear:
+2. The caller's next words answer that question. A plain yes or no on its own
+   ("Yes.", "Ja, genau.", "Nein.") is read as it is, with no model call. Anything
+   else is checked against the question with one short call on the agent's own
+   LLM, which answers yes, no or unclear. Words that hold back or change
+   something ("ja, Moment", "Yes, but make it Monday", "Actually, Monday") are
+   never a yes, whatever the check answers:
    - **Yes:** `onSubmit` runs and the model answers from its result. The
      transcript records the call with the words that confirmed it.
    - **No,** or a changed detail: nothing runs, and the model is told so. It
      handles the correction; calling the tool again reads the new details back.
    - **Unclear,** or the check failed: nothing runs, the question stays open,
-     and the model asks once more.
+     and the model asks once more. A second answer in a row that is not a clear
+     yes drops the question, so a yes much later runs nothing: the model calls
+     the tool again to read it back once more.
 3. While the question is open, the model's context shows
    `Waiting for the caller to confirm: "…"`. Calling the tool again replaces
    the open question; holding another `confirm` tool does too, and the model is
@@ -72,9 +78,28 @@ When you write one:
 - Do not also ask for the confirmation in your prompt. The model is told that
   calling the tool asks the caller.
 - If `onSubmit` fails after the yes (`{ ok: false }` or a thrown error), the
-  model learns it like any failed tool call.
+  model learns it like any failed tool call, and is told that nothing was done
+  and not to say or imply that it was.
+- A confirmed action runs once. When the model calls the tool again later in
+  the conversation with exactly the input that already ran, nothing runs and
+  nothing is asked: the model is told it is done, with the first result.
+  Different input asks the caller again.
 - `confirm` works on both `onSubmit` variants (`schema`, or `<Field>` children),
   inline or in `defineTool`.
+
+## Testing confirmations
+
+Every `curb test` scenario, and `builtInChecks` on any conversation, fails a reply
+that says an action went through when the transcript shows it did not: the caller's
+answer was not a yes, or the call was held, refused or failed. Keep each
+confirmation as a scenario with `called` and `notCalled`, and include a caller who
+corrects a detail during the read-back and one who answers "yes, but...".
+
+## Version history
+
+| Version | Changes |
+|---|---|
+| v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model nothing was done, and a confirmed call made again with the same input does not run |
 
 ## Next steps
 

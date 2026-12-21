@@ -31,6 +31,26 @@ fails never drops the call. See
 [The preview](./preview.md#recorded-conversations) for the contract and what
 happens when the store fails.
 
+## Running the tests
+
+A coding agent proves a change by running the tests, never by reading the code:
+
+1. `npx curb check` first; a scenario does not run on an agent with errors.
+2. `npx curb test --changed origin/main --json` runs the scenarios the change can affect and
+   prints one object to read: each scenario's checks with `pass` and `detail`. Report a failed
+   check with its `detail`, and do not call the work done while one fails.
+3. An agent with MCP servers: run `npx curb mcp snapshot` once with the servers reachable, commit
+   `mcp.tools.json`, and run `npx curb test --hermetic`. The tests then offer the snapshot's tools
+   and never reach a live server, and a tool without a fake stops the run instead of acting.
+4. A tool that asks the caller first (`confirm`): keep a scenario where the caller says no, one
+   where they correct a detail during the read-back, and one where they answer "yes, but...",
+   each with `called` or `notCalled`, and run them with `--runs 5`. The built-in checks already
+   fail a reply that says an action went through when it did not.
+
+For tests that must give the same result every time, without a model, drive the agent from
+your own test with `startCall` and a [host](./testing-api.md#projecthost) of your own whose model
+is scripted ([Build your own tests](./testing-foundation.md)).
+
 ## Rules that matter most
 
 - Every skill needs a routing `description`, on its `<Skill>` link or in its
