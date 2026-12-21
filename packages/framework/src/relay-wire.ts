@@ -19,6 +19,15 @@ export const MEDIA_RELAY_PROTOCOL = 1;
 
 export const RELAY_URL_SCHEMES = ["curb-relay+ws:", "curb-relay+wss:"] as const;
 
+/**
+ * What a relay may say it understands in `joined`'s `features`. The agent sends a message that
+ * needs one only to a relay that listed it, so a relay that predates it keeps working.
+ */
+export const RELAY_FEATURES = {
+  /** `reply_audio` before each segment of the agent's voice. */
+  replyAudio: "reply_audio",
+} as const;
+
 /** The first byte of a binary frame: which audio it is. */
 export const RELAY_STREAM = {
   /** Relay to agent: the linked caller at {@link RELAY_CALLER_SAMPLE_RATE}. Agent to relay: its voice at {@link RELAY_VOICE_SAMPLE_RATE}. */
@@ -44,6 +53,12 @@ export type RelayParticipant = {
 export type RelayAgentMessage =
   /** Flush and clear of the voice, agent text and states, as on a local call. */
   | LocalVoiceServerMessage
+  /**
+   * The main-stream frames from here to the next `audio_flush` or `audio_clear` are the reply
+   * `replyId`, the ID the call's record names in `curb.voice_reply_audio_started` and its
+   * interruption events. Sent only to a relay whose `joined` listed {@link RELAY_FEATURES}.replyAudio.
+   */
+  | { type: "reply_audio"; replyId: string }
   /** Hear this participant from now on; null hears nobody. */
   | { type: "listen"; identity: string | null }
   /** Publish the transfer track; answered by `transfer_ready`. */
@@ -66,8 +81,11 @@ export type RelayRpcError = { code: number; message: string; data?: string };
 
 /** Relay to agent. */
 export type RelayRoomMessage =
-  /** The relay is in the room: its name, and everyone already there besides the agent. */
-  | { type: "joined"; room: string; participants: RelayParticipant[] }
+  /**
+   * The relay is in the room: its name, and everyone already there besides the agent. `features`
+   * lists the {@link RELAY_FEATURES} it understands; an unknown one is ignored.
+   */
+  | { type: "joined"; room: string; participants: RelayParticipant[]; features?: string[] }
   | { type: "participant_connected"; participant: RelayParticipant }
   | { type: "participant_updated"; participant: RelayParticipant }
   | { type: "participant_disconnected"; identity: string }
@@ -105,7 +123,12 @@ export function parseRelayRoomMessage(raw: string): RelayRoomMessage {
   const valid = (() => {
     switch (message.type) {
       case "joined":
-        return isString(message.room) && Array.isArray(message.participants) && message.participants.every(isParticipant);
+        return (
+          isString(message.room) &&
+          Array.isArray(message.participants) &&
+          message.participants.every(isParticipant) &&
+          (message.features === undefined || (Array.isArray(message.features) && message.features.every(isString)))
+        );
       case "participant_connected":
       case "participant_updated":
         return isParticipant(message.participant);

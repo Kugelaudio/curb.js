@@ -14,6 +14,7 @@ import { WebSocket, type RawData } from "ws";
 import type { LocalVoiceServerMessage } from "../../../local-voice-wire.js";
 import {
   parseRelayRoomMessage,
+  RELAY_FEATURES,
   RELAY_STREAM,
   RELAY_TRANSFER_SAMPLE_RATE,
   relaySocketUrl,
@@ -232,6 +233,7 @@ export async function openRelayCall(
   };
 
   let name = "";
+  let features: ReadonlySet<string> = new Set();
   let joining: { resolve: () => void; reject: (error: Error) => void } | null = null;
   const joined = new Promise<void>((resolve, reject) => {
     joining = { resolve, reject };
@@ -252,6 +254,7 @@ export async function openRelayCall(
     if (message.type === "room_lost") return failJoin(new Error(`the media relay could not join the room: ${message.reason}`));
     if (message.type !== "joined") return failJoin(new Error(`the media relay sent ${message.type} before it joined the room`));
     name = message.room;
+    features = new Set(message.features ?? []);
     for (const participant of message.participants) participants.set(participant.identity, asParticipant(participant));
     const pending = joining;
     joining = null;
@@ -341,6 +344,11 @@ export async function openRelayCall(
       await session.start({ agent });
       linkCaller();
       logInfo("voice", `relay call ${name}: session started`);
+    },
+    // Sent right before the segment's first frame: every frame before it went out already, and
+    // the frames of this segment follow it on the same socket.
+    replyAudioStarting: (replyId) => {
+      if (features.has(RELAY_FEATURES.replyAudio)) sendMessage({ type: "reply_audio", replyId });
     },
     publishTransferTrack: () => openTransferSink(),
     disconnect: () => disconnect(),

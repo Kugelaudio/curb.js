@@ -41,6 +41,12 @@ export interface VoiceCallRoom {
   onDisconnected(listener: (reason: string) => void): void;
   /** Wire `session`'s audio and transcripts to this call and start it. */
   startSession(start: CallSessionStart): Promise<void>;
+  /**
+   * The next frame of the agent's voice begins the reply `replyId` (`livekit-host/reply-audio.ts`).
+   * A call that carries the agent's voice to someone who scores it per reply tells them here,
+   * before the frame; the others need not implement it.
+   */
+  replyAudioStarting?(replyId: string): void;
   /** The track a phone caller hears a transfer's announcement and ringback on. */
   publishTransferTrack(): Promise<TransferAudioSink>;
   disconnect(): Promise<void>;

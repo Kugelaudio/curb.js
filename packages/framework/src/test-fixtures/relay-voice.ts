@@ -19,6 +19,8 @@ export const FRAME_MS = 20;
 /** A relay on a real loopback socket. */
 export class FakeRelay {
   readonly received: Array<Record<string, unknown>> = [];
+  /** What the agent sent, in order: each message's type, and `voice` for a run of voice frames. */
+  readonly sequence: string[] = [];
   /** How many voice frames the agent has sent. */
   voiceFrames = 0;
   socket: WebSocket | null = null;
@@ -28,17 +30,24 @@ export class FakeRelay {
   private readonly server = createServer();
   private readonly wss = new WebSocketServer({ server: this.server });
 
-  constructor() {
+  /** `features`: what this relay says it understands when it joins. */
+  constructor(features?: string[]) {
     this.wss.on("connection", (socket) => {
       this.socket = socket;
       this.connected = true;
       socket.on("close", () => (this.connected = false));
       socket.on("message", (data: RawData, isBinary: boolean) => {
-        if (isBinary) this.voiceFrames += 1;
-        else this.received.push(JSON.parse(data.toString()) as Record<string, unknown>);
+        if (isBinary) {
+          this.voiceFrames += 1;
+          if (this.sequence.at(-1) !== "voice") this.sequence.push("voice");
+        } else {
+          const message = JSON.parse(data.toString()) as Record<string, unknown>;
+          this.received.push(message);
+          this.sequence.push(String(message.type));
+        }
         for (const wake of this.waiters.splice(0)) wake();
       });
-      this.say({ type: "joined", room: "consult-t-1", participants: [] });
+      this.say({ type: "joined", room: "consult-t-1", participants: [], ...(features ? { features } : {}) });
     });
   }
   async listen(): Promise<string> {
