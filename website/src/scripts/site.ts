@@ -7,12 +7,22 @@ function inView(element: Element, onChange: (visible: boolean) => void): void {
   new IntersectionObserver(([entry]) => onChange(entry!.isIntersecting)).observe(element)
 }
 
-function copyButton(button: HTMLButtonElement, text: () => string): void {
+/** What a copy button copied, announced as `curb:copied` on the document for `analytics.ts`. */
+interface Copied {
+  kind: 'code' | 'prompt' | 'email'
+  language?: string
+}
+
+function copyButton(button: HTMLButtonElement, text: () => string, copied: Copied): void {
   const label = button.textContent
   button.hidden = false
   button.addEventListener('click', () => {
-    navigator.clipboard.writeText(text()).then(
-      () => flash(button, 'Copied', label),
+    const value = text()
+    navigator.clipboard.writeText(value).then(
+      () => {
+        flash(button, 'Copied', label)
+        document.dispatchEvent(new CustomEvent('curb:copied', { detail: { ...copied, text: value } }))
+      },
       () => flash(button, 'Copy failed', label),
     )
   })
@@ -24,7 +34,7 @@ function flash(button: HTMLButtonElement, message: string, label: string): void 
 }
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
-  copyButton(button, () => button.dataset.copy ?? '')
+  copyButton(button, () => button.dataset.copy ?? '', { kind: button.dataset.copyKind === 'prompt' ? 'prompt' : 'email' })
 }
 
 for (const pre of document.querySelectorAll<HTMLElement>('.prose pre')) {
@@ -37,7 +47,7 @@ for (const pre of document.querySelectorAll<HTMLElement>('.prose pre')) {
   block.className = 'code-block'
   pre.replaceWith(block)
   block.append(pre, button)
-  copyButton(button, () => pre.querySelector('code')?.textContent ?? '')
+  copyButton(button, () => pre.querySelector('code')?.textContent ?? '', { kind: 'code', language: pre.dataset.language ?? '' })
 }
 
 if (moves) {
