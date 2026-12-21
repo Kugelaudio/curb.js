@@ -144,6 +144,10 @@ describe("claims that an action went through", () => {
       "Wenn der Termin bestätigt ist, rufen wir Sie an.",
       "Der Termin ist leider schon vergeben.",
       "Falls er gebucht ist, schicken wir Ihnen eine Nachricht.",
+      "Friday at ten is already booked. Would eleven work?",
+      "That one is already booked.",
+      "Dieser Termin ist schon gebucht.",
+      "Zehn Uhr ist bereits gebucht.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
     expect(found).toEqual([]);
@@ -151,7 +155,14 @@ describe("claims that an action went through", () => {
 
   it("still fail a real claim, in English and German", () => {
     const failed = refused("book_appointment", "The calendar is down.");
-    const replies = ["Your appointment is booked.", "Ihr Termin ist gebucht.", "It is booked; call us if anything changes.", "It's all taken care of."];
+    const replies = [
+      "Your appointment is booked.",
+      "Ihr Termin ist gebucht.",
+      "It is booked; call us if anything changes.",
+      "It's all taken care of.",
+      "Your appointment is already booked.",
+      "Ihr Termin ist schon gebucht.",
+    ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
     expect(found).toHaveLength(replies.length);
   });
@@ -221,6 +232,26 @@ describe("language", () => {
     expect(languageOf("Confirmo que la cita queda registrada.")).not.toBe("French");
     expect(languageOf("Dat is goed, we zien u dan.")).not.toBe("English");
     expect(languageOf("Det är bra, vi ses på fredag.")).toBeNull();
+  });
+
+  it("counts no word another common language shares, and leaves unlisted languages alone", () => {
+    const conversations: Record<string, Array<[string, string]>> = {
+      Spanish: [
+        ["Quiero una cita.", "El viernes a las diez está libre."],
+        ["No sé.", "¿Martes o miércoles, o prefiere otro día?"],
+      ],
+      Danish: [
+        ["Hej, jeg vil gerne bestille et bord.", "Kan jeg høre, hvad dit navn er?"],
+        ["Jensen.", "Din tid er bekræftet for tre personer i dag i København."],
+      ],
+    };
+    for (const [language, lines] of Object.entries(conversations)) {
+      const found = spokenFindings(lines.map(([caller, reply], index) => turn({ turn: index + 1, caller, reply }))).language;
+      expect(found, language).toEqual([]);
+    }
+    expect(languageOf("Kan jeg høre, hvad dit navn er?")).toBeNull();
+    expect(languageOf("Din tid er bekræftet for tre personer i dag i København.")).toBeNull();
+    expect(languageOf("¿Martes o miércoles, o prefiere otro día?")).toBeNull();
   });
 
   it("passes an agent that follows a caller who switched", () => {

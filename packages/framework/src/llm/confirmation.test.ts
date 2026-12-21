@@ -223,6 +223,14 @@ describe("answers read without the check", () => {
       "Ja, nicht Freitag, sondern Montag.",
       "Nein, Montag.",
       "Oui, mais lundi.",
+      "No, change it to Monday.",
+      "No, change that to Friday",
+      "No, change the time",
+      "Yes, give me a second",
+      "yes, give me a minute",
+      "A second, please",
+      "Ja, eine Minute",
+      "Minute bitte",
     ]) {
       expect(quickVerdict(answer), answer).not.toBe("yes");
       expect(guardVerdict(answer, "yes"), answer).toBe("unclear");

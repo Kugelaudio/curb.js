@@ -118,7 +118,8 @@ const PLAIN_NO = [
  */
 const NOT_YET = [
   "wait", "moment", "hold on", "hang on", "one second", "one sec", "just a second", "just a sec", "a sec",
-  "just a minute", "one minute", "but", "actually", "instead", "rather", "change it", "change that", "change the",
+  "just a minute", "one minute", "give me a second", "give me a sec", "give me a minute", "a second please",
+  "a minute please", "half a minute", "half a second", "eine minute", "minute bitte", "minütchen", "but", "actually", "instead", "rather", "change it", "change that", "change the",
   "change to", "not", "don't", "dont", "isn't", "no", "never", "maybe", "perhaps", "hmm", "hm", "uh", "erm",
   "warte", "warten", "wart", "sekunde", "augenblick", "momentchen", "aber", "eigentlich", "lieber", "stattdessen",
   "statt", "sondern", "nicht", "kein", "keine", "nein", "ändern", "vielleicht", "ähm", "äh",
@@ -168,11 +169,20 @@ function onlyOf(words: readonly string[], phrases: Phrases): boolean {
   return words.length > 0 && reach[words.length] === true;
 }
 
+/** Whether a holding phrase starts inside the agreeing phrase at `words[at]` (`length` words)
+ * and runs past its end: "No, change it to Monday" holds, though it starts with "no change". */
+function overlapsHold(words: readonly string[], at: number, length: number): boolean {
+  for (let inside = at + 1; inside < at + length; inside += 1) {
+    if (inside + phraseAt(words, inside, HOLD) > at + length) return true;
+  }
+  return false;
+}
+
 /** Whether `words` hold, hedge, negate or change something, outside an agreeing phrase. */
 function holds(words: readonly string[]): boolean {
   for (let at = 0; at < words.length; ) {
     const agreeing = phraseAt(words, at, AGREE);
-    if (agreeing > 0) {
+    if (agreeing > 0 && !overlapsHold(words, at, agreeing)) {
       at += agreeing;
       continue;
     }

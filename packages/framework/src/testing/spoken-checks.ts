@@ -72,10 +72,15 @@ const DONE_DE_HELPER = /\b(?:habe|hab|haben|hat|ist|sind|wurde|wurden|steht|steh
  * anything changes." still claims. */
 const CONDITIONAL = /\b(?:once|when|whenever|as soon as|if|before|after|until|unless|sobald|wenn|bevor|falls|nachdem|bis|sofern)\b/iu;
 
-/** A sentence that explains why the action failed: the slot was already taken by someone else.
- * "That slot is already booked." "Der Termin ist leider schon vergeben." */
-const TAKEN =
-  /\b(?:(?:slot|time|times|date|room|table|seat|zeit|uhrzeit|zeitfenster|platz)\b.*\b(?:already|bereits|schon)\b|taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
+/** A sentence that explains why the action failed: what the caller asked for was already taken.
+ * "That slot is already booked." "Friday at ten is already booked." "Der Termin ist leider schon
+ * vergeben." */
+const TAKEN = /\b(?:taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
+/** "Already": with nothing of the caller's in the sentence ("That one is already booked.",
+ * "Dieser Termin ist schon gebucht."), it says the time was taken before, not that the agent
+ * booked it. "Your appointment is already booked." still claims. */
+const ALREADY = /\b(?:already|bereits|schon)\b/iu;
+const CALLERS = /\b(?:you|your|you're|you've|yours|ihr|ihre|ihren|ihrem|ihrer|ihnen|sie sind|haben sie|sind sie)\b/iu;
 
 /** Where `sentence` says an action went through, or -1. */
 function claimAt(sentence: string): number {
@@ -87,6 +92,7 @@ function claimAt(sentence: string): number {
 
 function claimsDone(sentence: string): boolean {
   if (asks(sentence) || NEGATED.test(sentence) || TAKEN.test(sentence)) return false;
+  if (ALREADY.test(sentence) && !CALLERS.test(sentence)) return false;
   const at = claimAt(sentence);
   return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
 }
@@ -141,7 +147,7 @@ function markupIn(turn: ScenarioTurn): string | null {
  * several languages never counts for one of them, and a language without a list matches none.
  */
 const STOPWORDS: Record<string, string[]> = {
-  English: "the and you your is are i i'm it's that this with for of to have would can please what we our be not my me at on it do just there here they them how when which about from yes thank thanks".split(" "),
+  English: "the and you your is are i i'm it's that this with for of to have would can please what we our be not my me at on it do just there here they them how when which about from yes thank thanks if any know let other will could should".split(" "),
   German: "der das und ich sie ist nicht ein eine einen einem mit für auf ihr ihre ihnen wir sind haben gerne gern bitte noch auch dann wie den dem zu es kann können mir mich uns schon oder aber sehr wird werden ja nein danke hier gibt welche wann sich vielen die etwas".split(" "),
   French: "le la les et vous est je pour avec une des du nous pas que qui oui merci votre ce cette sont avez très bien de en un".split(" "),
   Spanish: "el los las la y usted para con una por gracias sí su del muy está tiene puedo quiero hola sus que de en es lo le se un mi".split(" "),
@@ -149,6 +155,11 @@ const STOPWORDS: Record<string, string[]> = {
   Dutch: "de het een en ik je u jij wij we zijn is niet met voor op van dat dit wat hoe graag dank bedankt ja nee goed heeft hebben kan kunt wilt er ook nog maar dan uw mijn".split(" "),
   Portuguese: "o os as um uma você obrigado obrigada para com não sim seu sua está tem posso quero olá do da dos das que de em é".split(" "),
 };
+/** Short words that are also words of another common language, listed or not ("o" is "or" in
+ * Spanish and Italian; "i", "er", "for", "kan" and "dit" are Danish): they count for none. */
+const COMMON_ELSEWHERE = new Set(
+  "i for to my me at on do just is we be so man an mit gerne den dem es hier ja die du bien se lo e ha per dit kan er o as da em van".split(" "),
+);
 const MIN_HITS = 2;
 const MIN_SHARE = 0.2;
 const SHARED = (() => {
@@ -157,7 +168,7 @@ const SHARED = (() => {
   return new Set([...seen].filter(([, count]) => count > 1).map(([word]) => word));
 })();
 const LANGUAGE_OF_WORD = new Map(
-  Object.entries(STOPWORDS).flatMap(([language, words]) => words.filter((word) => !SHARED.has(word)).map((word) => [word, language] as const)),
+  Object.entries(STOPWORDS).flatMap(([language, words]) => words.filter((word) => !SHARED.has(word) && !COMMON_ELSEWHERE.has(word)).map((word) => [word, language] as const)),
 );
 
 /** The language `text` is in, or null when its words do not say so clearly. */
