@@ -51,17 +51,28 @@ jobs:
           node-version: '24'
       - id: website-modules
         continue-on-error: true
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: website/node_modules
           key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
-      - if: ${{ steps.website-modules.outputs.cache-hit != 'true' }}
+      - id: website-install
+        if: ${{ steps.website-modules.outputs.cache-hit != 'true' }}
         run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
         working-directory: website
-      - run: npm test
+      - if: ${{ github.event_name != 'pull_request' && steps.website-install.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: website/node_modules
+          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - name: Test and build the site
         working-directory: website
-      - run: npm run build
-        working-directory: website
+        run: |
+          set -euo pipefail
+          npm test &
+          test_pid=$!
+          npm run build
+          wait "$test_pid"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name != 'pull_request'
         with:
