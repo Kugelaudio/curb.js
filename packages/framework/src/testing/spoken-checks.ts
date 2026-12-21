@@ -82,10 +82,12 @@ const CONDITIONAL = /\b(?:once|when|whenever|as soon as|if|before|after|until|un
  * "That slot is already booked." "Friday at ten is already booked." "Der Termin ist leider schon
  * vergeben." */
 const TAKEN = /\b(?:taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
-/** "Already": with nothing of the caller's in the sentence ("That one is already booked.",
- * "Dieser Termin ist schon gebucht."), it says the time was taken before, not that the agent
- * booked it. "Your appointment is already booked." still claims. */
+/** "Already": with nothing of the caller's and no one who acted in the sentence ("That one is
+ * already booked.", "Dieser Termin ist schon gebucht."), it says the time was taken before, not
+ * that the agent booked it. "Your appointment is already booked." and "I've already booked it."
+ * still claim. */
 const ALREADY = /\b(?:already|bereits|schon)\b/iu;
+const ACTORS = /\b(?:i|i've|i'm|we|we've|we're|ich|wir)\b/iu;
 const CALLERS = /\b(?:you|your|you're|you've|yours|ihr|ihre|ihren|ihrem|ihrer|ihnen|sie sind|haben sie|sind sie)\b/iu;
 
 /** Where `sentence` says an action went through, or -1. */
@@ -98,7 +100,7 @@ function claimAt(sentence: string): number {
 
 function claimsDone(sentence: string): boolean {
   if (asks(sentence) || NEGATED.test(sentence) || TAKEN.test(sentence)) return false;
-  if (ALREADY.test(sentence) && !CALLERS.test(sentence)) return false;
+  if (ALREADY.test(sentence) && !CALLERS.test(sentence) && !ACTORS.test(sentence)) return false;
   const at = claimAt(sentence);
   return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
 }
@@ -162,9 +164,10 @@ const STOPWORDS: Record<string, string[]> = {
   Portuguese: "o os as um uma você obrigado obrigada para com não sim seu sua está tem posso quero olá do da dos das que de em é".split(" "),
 };
 /** Short words that are also words of another common language, listed or not ("o" is "or" in
- * Spanish and Italian; "i", "er", "for", "kan" and "dit" are Danish): they count for none. */
+ * Spanish and Italian; "i", "er", "der", "et", "for", "kan", "op" and "dit" are Danish, "nog" is
+ * Swedish): they count for none. */
 const COMMON_ELSEWHERE = new Set(
-  "i for to my me at on do just is we be so man an mit gerne den dem es hier ja die du bien se lo e ha per dit kan er o as da em van".split(" "),
+  "i for to my me at on do just is we be so man an mit gerne den dem es hier ja die du bien se lo e ha per dit kan er o as da em van der et en de op nog".split(" "),
 );
 const MIN_HITS = 2;
 const MIN_SHARE = 0.2;

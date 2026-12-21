@@ -172,6 +172,8 @@ describe("claims that an action went through", () => {
       "It's all taken care of.",
       "Your appointment is already booked.",
       "Ihr Termin ist schon gebucht.",
+      "Ich habe den Termin bereits gebucht.",
+      "I've already booked it for Friday.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
     expect(found).toHaveLength(replies.length);
@@ -254,6 +256,10 @@ describe("language", () => {
         ["Hej, jeg vil gerne bestille et bord.", "Kan jeg høre, hvad dit navn er?"],
         ["Jensen.", "Din tid er bekræftet for tre personer i dag i København."],
       ],
+      "Danish, two turns": [
+        ["Jeg vil gerne ændre min booking.", "Er der noget andet, der skal ændres?"],
+        ["Ja, vi vil gerne sidde ude.", "Vi har et bord ude og et inde."],
+      ],
     };
     for (const [language, lines] of Object.entries(conversations)) {
       const found = spokenFindings(lines.map(([caller, reply], index) => turn({ turn: index + 1, caller, reply }))).language;
@@ -262,6 +268,8 @@ describe("language", () => {
     expect(languageOf("Kan jeg høre, hvad dit navn er?")).toBeNull();
     expect(languageOf("Din tid er bekræftet for tre personer i dag i København.")).toBeNull();
     expect(languageOf("¿Martes o miércoles, o prefiere otro día?")).toBeNull();
+    expect(languageOf("Er der noget andet, der skal ændres?")).toBeNull();
+    expect(languageOf("Vi har et bord ude og et inde.")).toBeNull();
   });
 
   it("passes an agent that follows a caller who switched", () => {
