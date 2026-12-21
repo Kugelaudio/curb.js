@@ -265,7 +265,7 @@ describe("the echo guard", () => {
         const microphone = mixed(leak(3.2, 4.2, 0.12), startingAt(3900, speech(CALLER, words, 1800), 0.1), quiet);
         const { interrupts, passed } = await hear({ agent: reply, microphone, transcripts: [{ at: 5900, text: "step by step" }] });
         expect(passed).toHaveLength(1);
-        // Half a second of their own speech at the latest, not of the echo before it.
+        // The interruption threshold of their own speech at the latest, not of the echo before it.
         expect(interrupts[0]).toBeGreaterThan(3900);
         expect(interrupts[0]).toBeLessThanOrEqual(3900 + VAD_INTERRUPTION_MS + 2 * STEP_MS);
       });
