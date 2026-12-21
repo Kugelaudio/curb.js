@@ -25,11 +25,13 @@ type Queued = [event: string, properties: Record<string, string>]
 
 const queue: Queued[] = []
 let client: PostHog | undefined
+/** Set when the client could not load: events are dropped instead of queued forever. */
+let unavailable = false
 const page = pageOf(window.location.pathname)
 const enabled = ANALYTICS_HOSTNAMES.includes(window.location.hostname)
 
 function capture(event: string, properties: Record<string, string> = {}): void {
-  if (!enabled) return
+  if (!enabled || unavailable) return
   if (client) client.capture(event, { ...page, ...properties })
   else queue.push([event, properties])
 }
@@ -177,6 +179,7 @@ if (enabled) {
   pageview()
   start().catch(() => {
     // Blocked or offline: the page works the same without it.
+    unavailable = true
     queue.length = 0
   })
 }
