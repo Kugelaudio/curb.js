@@ -471,11 +471,11 @@ export function unclearNote(pending: PendingConfirmation, words: string): string
   );
 }
 
-/** What the model learns when the action the caller said yes to failed: nothing was done. */
+/** What the model learns when the action the caller said yes to failed: it is not known to be done. */
 export function failedAfterYesNote(pending: Pick<PendingConfirmation, "toolName">): string {
   return (
-    `${pending.toolName} failed after the caller's yes, so it was not done. ` +
-    "Tell the caller it did not go through, and never say or imply that it is done."
+    `${pending.toolName} failed after the caller's yes, so it is not known to be done; an error or a timeout may come after the ` +
+    "action already happened. Tell the caller it could not be completed, never say or imply that it is done, and never run it again unasked."
   );
 }
 

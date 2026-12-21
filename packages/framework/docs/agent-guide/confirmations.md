@@ -82,8 +82,9 @@ When you write one:
 - Do not also ask for the confirmation in your prompt. The model is told that
   calling the tool asks the caller.
 - If `onSubmit` fails after the yes (`{ ok: false }` or a thrown error), the
-  model learns it like any failed tool call, and is told that nothing was done
-  and not to say or imply that it was.
+  model learns it like any failed tool call, and is told that it is not known
+  to be done (a timeout can come after the action happened), to tell the caller
+  it could not be completed, and not to say or imply that it was done.
 - A confirmed action does not run twice by mistake. When the model calls the
   tool again with exactly the input that already ran, nothing runs and nothing
   is asked: the model gets the first result, is told that something since may
@@ -106,7 +107,7 @@ corrects a detail during the read-back and one who answers "yes, but...".
 
 | Version | Changes |
 |---|---|
-| v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model nothing was done, and a confirmed call the model makes again with the same input runs only after the caller asks for it and says yes to the read-back |
+| v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model it is not known to be done, and a confirmed call the model makes again with the same input runs only after the caller asks for it and says yes to the read-back |
 
 ## Next steps
 

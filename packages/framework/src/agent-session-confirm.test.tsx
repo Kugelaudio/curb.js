@@ -450,7 +450,8 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
         role: "user",
         kind: "context_event",
         content:
-          "book_meeting failed after the caller's yes, so it was not done. Tell the caller it did not go through, and never say or imply that it is done.",
+          "book_meeting failed after the caller's yes, so it is not known to be done; an error or a timeout may come after the " +
+            "action already happened. Tell the caller it could not be completed, never say or imply that it is done, and never run it again unasked.",
       });
       expect(session.pendingConfirmation).toBeNull();
     }
