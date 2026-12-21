@@ -172,7 +172,10 @@ There is no DOM, CSS, or layout. "Rendering" produces context.
 5. The final text is shown in chat, and on voice, streamed sentence-by-
    sentence into TTS while the model is still writing, so speech starts
    before the reply is finished. Speaking over the agent interrupts it
-   (barge-in) and cancels the rest.
+   (barge-in) and cancels the rest. Only the caller does: once they have
+   spoken, speech over the agent that stays well below their level (a
+   colleague across the room, background noise) neither stops the reply nor
+   is answered.
 
 Every turn (tool inputs, results, and the context diff each one caused)
 is recorded, by default in `.data/conversations.jsonl` (see

@@ -19,6 +19,8 @@ export const FRAME_MS = 20;
 /** A relay on a real loopback socket. */
 export class FakeRelay {
   readonly received: Array<Record<string, unknown>> = [];
+  /** When each of `received` arrived, on `performance.now()`. */
+  readonly receivedAt: number[] = [];
   /** What the agent sent, in order: each message's type, and `voice` for a run of voice frames. */
   readonly sequence: string[] = [];
   /** How many voice frames the agent has sent. */
@@ -43,6 +45,7 @@ export class FakeRelay {
         } else {
           const message = JSON.parse(data.toString()) as Record<string, unknown>;
           this.received.push(message);
+          this.receivedAt.push(performance.now());
           this.sequence.push(String(message.type));
         }
         for (const wake of this.waiters.splice(0)) wake();

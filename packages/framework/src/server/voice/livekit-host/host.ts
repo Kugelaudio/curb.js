@@ -62,6 +62,7 @@ import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
+import { bothGuards, createNoiseGuard } from "./noise-guard.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
@@ -413,11 +414,15 @@ async function startCascadedCall(
   }
 
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
-  // moment; they are not the caller. See echo-guard.ts.
-  const echo = createEchoGuard({
-    onPhone: () =>
-      isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
-  });
+  // moment; they are not the caller (echo-guard.ts). Neither are people further away from the
+  // caller's microphone, on any call (noise-guard.ts).
+  const echo = bothGuards(
+    createEchoGuard({
+      onPhone: () =>
+        isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
+    }),
+    createNoiseGuard(),
+  );
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
