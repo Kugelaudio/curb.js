@@ -31,6 +31,15 @@ and speak. The starter agent is **Juno**, a personal assistant. Ask her "how doe
 then make `src/agent/agent.tsx` your own, or open the folder in Claude Code or Cursor and
 describe the agent you want.
 
+### Optional CLI exception reporting
+
+Set `CURB_POSTHOG_KEY` to a PostHog project ingestion key to report unexpected CLI
+failures. Use `CURB_POSTHOG_HOST` for a different HTTPS ingestion endpoint. The
+default is the PostHog EU endpoint. Reports contain the command name, a generic
+error type, and available framework stack locations. Raw error messages and
+local paths stay on the machine. Set `CURB_POSTHOG_CAPTURE_EXCEPTIONS=off` to disable
+reporting even when a key is configured.
+
 ## What an agent looks like
 
 A receptionist for a bike workshop, in `src/agent/agent.tsx`:
