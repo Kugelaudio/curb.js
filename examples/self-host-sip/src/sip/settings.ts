@@ -42,11 +42,10 @@ function packageName(): string {
 
 export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packageName()): SettingsResult {
   const problems: string[] = [];
-  const value = (name: string) => env[name]?.trim() || undefined;
-  // Secrets are read apart from the values the messages quote, and no message ever prints one.
-  const secret = (name: "LIVEKIT_API_SECRET" | "SIP_AUTH_PASSWORD") => env[name]?.trim() || undefined;
+  // Each variable is read by name, never through a computed key, so the values the messages
+  // quote stay apart from the secrets, and no message ever prints a secret. A blank value is unset.
 
-  const livekitUrl = value("LIVEKIT_URL");
+  const livekitUrl = env.LIVEKIT_URL?.trim() || undefined;
   let livekitApiUrl = "";
   if (!livekitUrl) {
     problems.push("LIVEKIT_URL is not set. Set it to your LiveKit server, like ws://127.0.0.1:7880 or wss://livekit.example.com.");
@@ -56,9 +55,9 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
     livekitApiUrl = livekitUrl.replace(/^ws/, "http");
   }
 
-  const livekitApiKey = value("LIVEKIT_API_KEY");
+  const livekitApiKey = env.LIVEKIT_API_KEY?.trim() || undefined;
   if (!livekitApiKey) problems.push("LIVEKIT_API_KEY is not set. Use a key from the `keys` section of your LiveKit server's config.");
-  const livekitApiSecret = secret("LIVEKIT_API_SECRET");
+  const livekitApiSecret = env.LIVEKIT_API_SECRET?.trim() || undefined;
   if (!livekitApiSecret) {
     problems.push("LIVEKIT_API_SECRET is not set. Use the secret paired with LIVEKIT_API_KEY in your LiveKit server's config.");
   } else if (livekitApiSecret.length < 32) {
@@ -78,8 +77,8 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
     if (!ADDRESS.test(address)) problems.push(`SIP_ALLOWED_ADDRESSES has "${address}", which is not an IP address, CIDR range or host name.`);
   }
 
-  const username = value("SIP_AUTH_USERNAME");
-  const password = secret("SIP_AUTH_PASSWORD");
+  const username = env.SIP_AUTH_USERNAME?.trim() || undefined;
+  const password = env.SIP_AUTH_PASSWORD?.trim() || undefined;
   if (Boolean(username) !== Boolean(password)) {
     problems.push(`${username ? "SIP_AUTH_PASSWORD" : "SIP_AUTH_USERNAME"} is not set, but ${username ? "SIP_AUTH_USERNAME" : "SIP_AUTH_PASSWORD"} is. Set both for a provider that authenticates, or neither.`);
   }
@@ -87,7 +86,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
     problems.push("Neither SIP_ALLOWED_ADDRESSES nor SIP_AUTH_USERNAME is set, so anyone who finds the SIP port could call the agent. Set your provider's addresses, its credentials, or both.");
   }
 
-  const agentName = value("CURB_AGENT_NAME") ?? defaultAgentName;
+  const agentName = (env.CURB_AGENT_NAME?.trim() || undefined) ?? defaultAgentName;
 
   if (problems.length > 0) return { ok: false, problems };
   return {
