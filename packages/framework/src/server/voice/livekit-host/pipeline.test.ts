@@ -229,6 +229,8 @@ describe("a project's voice pipeline", () => {
       const turnHandling = await turnHandlingOf(turnTaking ? { turnTaking } : {});
       expect(turnHandling).toMatchObject({
         turnDetection: "vad",
+        // A reply stops on 288 ms of the caller's speech (nine detector frames), not on a burst.
+        interruption: { mode: "vad", minDuration: 288 },
         endpointing: { minDelay: 300, maxDelay: 3000 },
         preemptiveGeneration: { enabled: false },
       });

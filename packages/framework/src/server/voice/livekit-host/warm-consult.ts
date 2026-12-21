@@ -207,7 +207,10 @@ export async function startConsultLeg(options: ConsultLegOptions): Promise<Consu
   const wordless = (now: number) => !speech.words && speech.endedAt !== null && now - speech.endedAt > forgetMs;
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
     if (closed) return;
-    const now = Date.now();
+    // When the speech began or ended, not when the detector confirmed it: the start is reported
+    // only after the detector's minimum speech duration, the end after its minimum silence.
+    // LiveKit backdates both into `speechTimestamp`; the event's own time is the fallback.
+    const now = event.speechTimestamp ?? Date.now();
     if (event.newState === "speaking") {
       if (speech.beganAt === null || wordless(now)) {
         speech.beganAt = now;

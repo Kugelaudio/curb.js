@@ -61,7 +61,7 @@ import { logError, logInfo } from "../../log.js";
 import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
-import { createEchoGuard } from "./echo-guard.js";
+import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
@@ -157,8 +157,9 @@ export type LivekitVoiceStartOptions = VoiceSessionStartOptions & {
 /** Loads the VAD model. The expensive step a warm runner moves before `ready`. */
 export function loadSileroVad(): Promise<VAD> {
   return silero.VAD.load({
-    minSpeechDuration: 0.15,
-    minSilenceDuration: 0.2,
+    // The Node plugin takes milliseconds. Require sustained speech before opening a turn.
+    minSpeechDuration: 150,
+    minSilenceDuration: 200,
     activationThreshold: 0.55,
   });
 }
@@ -443,7 +444,7 @@ async function startCascadedCall(
         turnDetection: "vad",
         // Interruption strategy: plain
         // VAD, not the adaptive ML detector.
-        interruption: { mode: "vad" },
+        interruption: { mode: "vad", minDuration: VAD_INTERRUPTION_MS },
         // The pause a turn ends after, counted from the caller's last sound. LiveKit also
         // waits for the speech-to-text's final: with `endOfTurn: "pause"` every one of them
         // sends it on a short pause or on the session's flush (`buildVoiceStt`).
@@ -549,6 +550,10 @@ async function startCascadedCall(
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
+  session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
+    options.reporter?.event("voice_false_interruption", { resumed });
+  });
+
   // A reply finished playing (fully or interrupted): close its debug clip,
   // map it onto the transcript message, and — for barge-ins — rewrite curb's
   // history entry to the playback-synchronized (word-timestamp-aligned)
@@ -586,6 +591,7 @@ async function startCascadedCall(
       bundle.session.replyPlayed();
       return;
     }
+    options.reporter?.event("voice_reply_interrupted", {});
     const spoken = ("textContent" in item ? item.textContent : undefined) ?? "";
     // The LENGTH is the diagnosis. If it matches the generated reply, LiveKit
     // did not cut anything — the aligned-transcript path was off, or the TTS
@@ -626,6 +632,13 @@ async function startCascadedCall(
   });
   // The room set its output above, and nothing has been said yet.
   if (session.output.audio) session.output.audio = echo.output(session.output.audio);
+  // From here on the caller's voice can stop a reply: the session hears them and its output is
+  // wired. The threshold is the session's own, after the project's pipeline had its say.
+  const interruption = sessionOptions.turnHandling?.interruption;
+  options.reporter?.event("voice_barge_in_ready", {
+    mode: interruption?.mode ?? null,
+    minSpeechMs: interruption?.minDuration ?? null,
+  });
   openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case
