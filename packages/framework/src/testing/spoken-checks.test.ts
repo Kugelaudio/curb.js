@@ -65,6 +65,10 @@ describe("announced actions", () => {
       "Ich schicke Ihnen nach dem Termin eine Rechnung.",
       "Melden Sie sich gerne jederzeit.",
       "Lassen Sie mich zusammenfassen: Freitag um zehn.",
+      "Nehmen Sie sich ruhig einen Moment Zeit.",
+      "Das dauert nur einen Moment.",
+      "I sent it just a moment ago.",
+      "Take a moment to think it over.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply }))).promise;
     expect(found).toEqual([]);
@@ -77,6 +81,12 @@ describe("announced actions", () => {
       "Lassen Sie mich das kurz prüfen.",
       "Ich schaue mal nach.",
       "Let me see if Friday is free.",
+      "One moment.",
+      "Einen Moment, ich schaue nach.",
+      "Okay, one moment.",
+      "Alles klar, einen kleinen Moment.",
+      "Bitte einen Moment.",
+      "Hold on, just a second please.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply }))).promise;
     expect(found).toHaveLength(replies.length);

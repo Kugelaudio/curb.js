@@ -23,6 +23,8 @@ const asks = (sentence: string) => /[?¿]\s*["'”’»)]*$/.test(sentence.trim(
 /** A sentence said in the negative: "is not booked yet", "wurde nicht gebucht". */
 const NEGATED = /\b(?:not|n't|never|no longer|nothing|unable|couldn't|could not|didn't|nicht|kein\w*|nichts|nie|noch nicht|leider)\b|n't\b/iu;
 
+/** A short opening before an announcement: "Okay, ", "Alles klar, ". */
+const OPENING = "\\s*(?:[\\p{L}']+(?: [\\p{L}']+)?,\\s*)?";
 /**
  * Announcements of work the agent is about to do in the call, right now: "Let me check that.",
  * "One moment.", "Einen Moment, ich schaue nach." Each names the work, so a closing ("I'm looking
@@ -32,11 +34,15 @@ const NEGATED = /\b(?:not|n't|never|no longer|nothing|unable|couldn't|could not|
  */
 const PROMISES = [
   /\blet me (?:just |quickly |briefly )?(?:check|look (?:that |it |this )?up|look into|look at|look for|see what|see if|find|search|pull up|verify that|book|schedule|cancel|transfer|connect|put you through|update|change|send|enter|create|set (?:that|it|this) up|file|forward)\b/i,
-  /\b(?:one|just a|give me a) (?:moment|second|sec)\b/i,
+  // "One moment." asks the caller to wait only as the sentence's opening (after at most a short
+  // "Okay," or "Alles klar,") or with "please": "I sent it just a moment ago.", "Das dauert nur
+  // einen Moment." and "Nehmen Sie sich einen Moment Zeit." announce nothing.
+  new RegExp(`^${OPENING}(?:one|just a|give me a) (?:moment|second|sec)\\b(?! ago)`, "iu"),
+  /\b(?:one|just a|give me a) (?:moment|second|sec),? please\b/i,
   /\b(?:i(?:'ll| will| am going to|'m going to)) (?:now |just |quickly |right away |immediately )?(?:check|look (?:that |it |this )?up|look into|book|schedule|cancel|transfer|connect|put you through|send|update|change|enter|file|forward)\b.*\b(?:now|right away|right now|immediately|for you|real quick|quickly)\b/i,
   /\bi(?:'m| am) (?:now |just )?(?:checking(?! in\b)|looking (?:it |that |this )?(?:up|into)|looking for|booking|scheduling|cancell?ing|transferring|connecting|sending|updating|pulling)\b/i,
-  /\b(?:einen|ein|kleinen|kurzen) (?:moment|augenblick|sekunde)\b/iu,
-  /\bmoment(?:,)? bitte\b/iu,
+  new RegExp(`^${OPENING}(?:(?:nur |noch )?(?:einen|ein)(?: (?:kleinen|kurzen))?|(?:kleinen|kurzen)) (?:moment|augenblick|sekunde)\\b`, "iu"),
+  /\b(?:moment|augenblick|sekunde),? bitte\b|\bbitte (?:einen|ein|kleinen|kurzen) (?:moment|augenblick)\b/iu,
   /\blassen sie mich (?:\p{L}+ ){0,4}?(?:nachsehen|nachschauen|nachschlagen|prüfen|überprüfen|schauen|suchen|buchen|eintragen|stornieren|absagen|verbinden|weiterleiten|checken|ändern|senden|schicken)\b/iu,
   /\bich (?:schaue?|schau|sehe|seh) (?:\p{L}+ ){0,5}?nach\b/iu,
   /\bich (?:schaue?|schau|sehe|seh|prüfe|prüf|checke|check|suche|buche|storniere|verbinde|leite|trage|sende|schicke) (?:\p{L}+ ){0,5}?(?:jetzt|gleich|sofort|mal|kurz|direkt)\b/iu,
