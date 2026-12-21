@@ -42,15 +42,15 @@ function packageName(): string {
 
 export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packageName()): SettingsResult {
   const problems: string[] = [];
-  // Each variable is read by name, never through a computed key, so the values the messages
-  // quote stay apart from the secrets, and no message ever prints a secret. A blank value is unset.
+  // The messages name a variable and the position of a bad entry, never a value read from the
+  // environment, so nothing configured, secret or not, reaches the log. A blank value is unset.
 
   const livekitUrl = env.LIVEKIT_URL?.trim() || undefined;
   let livekitApiUrl = "";
   if (!livekitUrl) {
     problems.push("LIVEKIT_URL is not set. Set it to your LiveKit server, like ws://127.0.0.1:7880 or wss://livekit.example.com.");
   } else if (!/^wss?:\/\/[^/\s]+/.test(livekitUrl)) {
-    problems.push(`LIVEKIT_URL is "${livekitUrl}", which is not a ws:// or wss:// URL. Use the address the LiveKit server listens on, like ws://127.0.0.1:7880.`);
+    problems.push("LIVEKIT_URL is not a ws:// or wss:// URL. Use the address the LiveKit server listens on, like ws://127.0.0.1:7880.");
   } else {
     livekitApiUrl = livekitUrl.replace(/^ws/, "http");
   }
@@ -68,13 +68,13 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
   if (phoneNumbers.length === 0) {
     problems.push("SIP_PHONE_NUMBERS is not set. Set it to the numbers your SIP provider routes to this trunk, comma separated, like +15550100.");
   }
-  for (const number of phoneNumbers) {
-    if (!E164.test(number)) problems.push(`SIP_PHONE_NUMBERS has "${number}", which is not in E.164 format. Write it with + and the country code, no spaces, like +15550100.`);
+  for (let index = 0; index < phoneNumbers.length; index++) {
+    if (!E164.test(phoneNumbers[index])) problems.push(`SIP_PHONE_NUMBERS entry ${index + 1} is not in E.164 format. Write it with + and the country code, no spaces, like +15550100.`);
   }
 
   const allowedAddresses = list(env.SIP_ALLOWED_ADDRESSES);
-  for (const address of allowedAddresses) {
-    if (!ADDRESS.test(address)) problems.push(`SIP_ALLOWED_ADDRESSES has "${address}", which is not an IP address, CIDR range or host name.`);
+  for (let index = 0; index < allowedAddresses.length; index++) {
+    if (!ADDRESS.test(allowedAddresses[index])) problems.push(`SIP_ALLOWED_ADDRESSES entry ${index + 1} is not an IP address, CIDR range or host name.`);
   }
 
   const username = env.SIP_AUTH_USERNAME?.trim() || undefined;

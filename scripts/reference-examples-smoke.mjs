@@ -214,7 +214,7 @@ async function selfHostSip() {
     expectExit(result, 78, "sip:check with malformed values");
     expectOutput(
       result,
-      [/LIVEKIT_URL is "http:\/\/livekit.example.com", which is not a ws:\/\/ or wss:\/\/ URL/, /LIVEKIT_API_SECRET is shorter than 32/, /"\+1 555 0100", which is not in E\.164/, /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/],
+      [/LIVEKIT_URL is not a ws:\/\/ or wss:\/\/ URL/, /LIVEKIT_API_SECRET is shorter than 32/, /SIP_PHONE_NUMBERS entry \d+ is not in E\.164/, /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/],
       "sip:check with malformed values",
     );
   });
