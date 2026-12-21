@@ -6,7 +6,7 @@ import { Agent, AgentSiteRuntime, SystemPrompt } from "../../../index.js";
 import { RELAY_VOICE_SAMPLE_RATE } from "../../../relay-wire.js";
 import { atLevel, babble, colleague, COLLEAGUES, office } from "../../../test-fixtures/noisy-microphone.js";
 import { BROWSER, FakeRelay, PHONE, SilentTTS } from "../../../test-fixtures/relay-voice.js";
-import { AGENT, CALLER, mixed, pcm16, resampled, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
+import { AGENT, CALLER, mixed, pcm16, resampled, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
 import type { VoiceProviders } from "../providers.js";
 import { openRelayCall } from "../relay-host/relay-call-room.js";
 import { loadSileroVad, startVoiceAgent } from "./host.js";
@@ -32,6 +32,9 @@ const reply = speech(AGENT, 11, 5000);
 const voice = (words: number, ms: number) => speech(CALLER, words, ms);
 const OPENING = voice(21, 1600);
 const silence = (ms: number) => new Float32Array((ms * VOICE_RATE) / 1000);
+/** The agent's reply coming back through the caller's speaker, four seconds of it, distorted, and
+ * later after an audio route change than before it. */
+const echoOf = (seed: number) => returned(reply, 0.5, (ms) => (ms < 1000 + seed * 500 ? 110 : 580)).subarray(0, 4 * VOICE_RATE);
 const scaled = (signal: Float32Array, gain: number) => signal.map((sample) => sample * gain);
 
 type Result = { path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null };
@@ -122,6 +125,7 @@ describe("a caller in an office while the agent speaks", () => {
       ["a colleague across the room, 18 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 4000, seed), OPENING, -18)],
       ["a room of four people talking, 15 dB below the caller", true, (seed) => atLevel(babble(4000, 4, seed), OPENING, -15)],
       ["an office with a colleague on the phone, 12 dB below", true, (seed) => mixed(office(4000, seed), atLevel(colleague(COLLEAGUES[(seed + 1) % 4]!, 4000, seed + 10), OPENING, -12))],
+      ["the agent's own voice coming back distorted, 12 dB below, under office noise", true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
     ];
 
     it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
