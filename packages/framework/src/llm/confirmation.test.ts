@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  alreadyDone,
   callKey,
   confirmedCall,
   checkAnswer,
   guardVerdict,
   quickVerdict,
+  repeatRefused,
   confirmationRequest,
   isConfirmationRequest,
   readVerdict,
@@ -163,6 +163,71 @@ describe("answers read without the check", () => {
     expect(guardVerdict("Dienstag um drei passt", "yes")).toBe("yes");
     expect(guardVerdict("ja, Moment", "no")).toBe("no");
   });
+
+  it("never takes a question as a yes: the caller asks back", () => {
+    for (const answer of ["Bitte?", "Okay?", "Ja?", "Yes?", "Right?", "Richtig?", "Ja, bitte?", "Correct？", "¿Sí?", "Yes please?"]) {
+      expect(quickVerdict(answer), answer).toBeNull();
+      expect(guardVerdict(answer, "yes"), answer).toBe("unclear");
+    }
+    // Speech to text drops the question mark of "Bitte?" often, so a bare "bitte" takes the check.
+    expect(quickVerdict("bitte")).toBeNull();
+    // A longer question may come with a yes: the check decides it.
+    expect(guardVerdict("Yes. Will I get an email about it?", "yes")).toBe("yes");
+  });
+
+  it("reads any answer in time linear in its length", () => {
+    for (const unit of ["yes please ", "ja bitte ", "no thanks ", "nein danke "]) {
+      const answer = `${unit.repeat(5000)}x`;
+      const started = performance.now();
+      expect(quickVerdict(answer)).toBeNull();
+      guardVerdict(answer, "yes");
+      expect(performance.now() - started, unit).toBeLessThan(1000);
+    }
+    expect(quickVerdict("yes please ".repeat(40).trim())).toBe("yes");
+  });
+
+  it("leaves words that name an action to the check, which sees the read-back", () => {
+    for (const answer of ["Cancel.", "Stop.", "Abbrechen.", "Stopp.", "Stop, cancel.", "Cancel it", "Bitte abbrechen."]) {
+      expect(quickVerdict(answer), answer).toBeNull();
+    }
+    // "Cancel your Friday appointment?" "Cancel." agrees, and the check's yes stands.
+    expect(guardVerdict("Cancel.", "yes")).toBe("yes");
+    expect(guardVerdict("Stopp, abbrechen.", "yes")).toBe("yes");
+  });
+
+  it("lets the check's yes stand on details and agreeing phrases", () => {
+    for (const answer of [
+      "Yes, May second.",
+      "Yes, the 30 minute slot",
+      "Yes, no changes",
+      "No, that's right",
+      "Oui, ma réservation",
+      "Yes, the second one",
+      "Ja, keine Änderungen.",
+      "Yes, the change of address is fine.",
+    ]) {
+      expect(guardVerdict(answer, "yes"), answer).toBe("yes");
+    }
+  });
+
+  it("still never takes a yes that holds, hedges or changes something", () => {
+    for (const answer of [
+      "ja, Moment",
+      "yes, one second",
+      "yes, just a second",
+      "yes, wait a minute",
+      "Yes, but on Monday.",
+      "Yes, hold on.",
+      "Ja, eine Sekunde.",
+      "Yes, change it to Monday.",
+      "Ja, nicht Freitag, sondern Montag.",
+      "Nein, Montag.",
+      "Oui, mais lundi.",
+    ]) {
+      expect(quickVerdict(answer), answer).not.toBe("yes");
+      expect(guardVerdict(answer, "yes"), answer).toBe("unclear");
+    }
+  });
 });
 
 describe("a confirmed call made again", () => {
@@ -172,7 +237,11 @@ describe("a confirmed call made again", () => {
     expect(callKey("book", { a: 1 })).not.toBe(callKey("cancel", { a: 1 }));
   });
 
-  it("is refused with what the first run answered", () => {
-    expect(alreadyDone("book", "Booked Monday.")).toContain('already ran with exactly this input after the caller\'s yes ("Booked Monday.")');
+  it("is refused with what the first run answered, never as done now, and says how the caller gets it again", () => {
+    const refusal = repeatRefused("book", "Booked Monday.");
+    expect(refusal).toContain('already ran earlier in this call with exactly this input after the caller\'s yes ("Booked Monday.")');
+    expect(refusal).toContain("never tell the caller it is still in place unless you know it is");
+    expect(refusal).toContain("once they say so, call book again, and it is read back for their yes");
+    expect(refusal).not.toMatch(/it is done/i);
   });
 });

@@ -351,6 +351,25 @@ describe("curb say", () => {
     }
   });
 
+  it("tells an open question from one the second unclear answer dropped", async () => {
+    const { llm } = scripted([callsBook(LISA), says("Shall I book it?"), says("Okay, it is not booked.")], ["unclear", "unclear"]);
+    const { host, onSubmit } = bookingHost(llm);
+    await sayCommand(["--new", BOOK_LINE], projectRoot, { host, out: write });
+
+    const answers: Array<[string, string, Record<string, unknown>]> = [
+      ["Hm, what time?", "book_meeting still waits for the caller's yes", {}],
+      ["Let me think.", "book_meeting did not run and was dropped: a later yes runs nothing", { dropped: true }],
+    ];
+    for (const [answer, line, extra] of answers) {
+      out = [];
+      expect(await sayCommand(["--json", answer], projectRoot, { host, out: write })).toBe(0);
+      const result = JSON.parse(out[0]);
+      expect(result.confirmation).toEqual({ tool: "book_meeting", readBack: readBackOf(LISA), answer, verdict: "unclear", ran: false, ...extra });
+      expect(formatSayResult(result).split("\n")[1]).toBe(`[confirmation unclear] ${JSON.stringify(answer)}: ${line}`);
+    }
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("opens a new conversation with the agent's fixed line, with no model call, and only once", async () => {
     const llm = scriptedLlm([
       { text: "Gern, worum geht es?", toolCalls: [] },

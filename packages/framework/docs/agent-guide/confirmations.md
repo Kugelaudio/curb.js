@@ -26,9 +26,13 @@ waiting and unconfirmed.
 2. The caller's next words answer that question. A plain yes or no on its own
    ("Yes.", "Ja, genau.", "Nein.") is read as it is, with no model call. Anything
    else is checked against the question with one short call on the agent's own
-   LLM, which answers yes, no or unclear. Words that hold back or change
-   something ("ja, Moment", "Yes, but make it Monday", "Actually, Monday") are
-   never a yes, whatever the check answers:
+   LLM, which answers yes, no or unclear. That includes any answer with a
+   question mark, and words whose meaning depends on the question, such as
+   "Cancel." or "Stop.". Words that hold back or change something
+   ("ja, Moment", "yes, one second", "Yes, but make it Monday", "Actually,
+   Monday") are never a yes, whatever the check answers, and neither is a
+   short question back ("Bitte?", "Okay?"). Details such as "May second" or
+   "the 30 minute slot" are left to the check:
    - **Yes:** `onSubmit` runs and the model answers from its result. The
      transcript records the call with the words that confirmed it.
    - **No,** or a changed detail: nothing runs, and the model is told so. It
@@ -80,10 +84,13 @@ When you write one:
 - If `onSubmit` fails after the yes (`{ ok: false }` or a thrown error), the
   model learns it like any failed tool call, and is told that nothing was done
   and not to say or imply that it was.
-- A confirmed action runs once. When the model calls the tool again later in
-  the conversation with exactly the input that already ran, nothing runs and
-  nothing is asked: the model is told it is done, with the first result.
-  Different input asks the caller again.
+- A confirmed action does not run twice by mistake. When the model calls the
+  tool again with exactly the input that already ran, nothing runs and nothing
+  is asked: the model gets the first result, is told that something since may
+  have changed it, and is told to ask the caller whether they want it once
+  more. Once the caller has answered, the same call is read back and runs on
+  their yes, so booking again after a cancellation, or one more of the same,
+  works. Different input asks the caller right away.
 - `confirm` works on both `onSubmit` variants (`schema`, or `<Field>` children),
   inline or in `defineTool`.
 
@@ -99,7 +106,7 @@ corrects a detail during the read-back and one who answers "yes, but...".
 
 | Version | Changes |
 |---|---|
-| v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model nothing was done, and a confirmed call made again with the same input does not run |
+| v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model nothing was done, and a confirmed call the model makes again with the same input runs only after the caller asks for it and says yes to the read-back |
 
 ## Next steps
 

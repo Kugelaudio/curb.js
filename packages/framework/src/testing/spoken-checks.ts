@@ -1,3 +1,4 @@
+import { callKey } from "../llm/confirmation.js";
 import type { ScenarioToolCall, ScenarioTurn } from "./scenario.js";
 import { agentWords, sentences } from "./style.js";
 
@@ -23,19 +24,22 @@ const asks = (sentence: string) => /[?¿]\s*["'”’»)]*$/.test(sentence.trim(
 const NEGATED = /\b(?:not|n't|never|no longer|nothing|unable|couldn't|could not|didn't|nicht|kein\w*|nichts|nie|noch nicht|leider)\b|n't\b/iu;
 
 /**
- * Announcements of something the agent is about to do in the call, right now: "Let me check
- * that.", "One moment.", "Einen Moment, ich schaue nach." A later promise ("We will send you
- * the documents") is not one: it may well happen after the call.
+ * Announcements of work the agent is about to do in the call, right now: "Let me check that.",
+ * "One moment.", "Einen Moment, ich schaue nach." Each names the work, so a closing ("I'm looking
+ * forward to seeing you.", "Lassen Sie mich wissen, ..."), a request for the caller's details
+ * ("Let me get your name first.") and a spoken summary ("Let me confirm: Friday at ten.") pass. A
+ * later promise ("We will send you the documents") is not one: it may well happen after the call.
  */
 const PROMISES = [
-  /\blet me (?:just |quickly |briefly )?(?:check|look|see|find|search|pull|verify|confirm|book|schedule|cancel|transfer|connect|put you|update|change|send|get|note|enter|create|set|file|open|forward)\b/i,
+  /\blet me (?:just |quickly |briefly )?(?:check|look (?:that |it |this )?up|look into|look at|look for|see what|see if|find|search|pull up|verify that|book|schedule|cancel|transfer|connect|put you through|update|change|send|enter|create|set (?:that|it|this) up|file|forward)\b/i,
   /\b(?:one|just a|give me a) (?:moment|second|sec)\b/i,
   /\b(?:i(?:'ll| will| am going to|'m going to)) (?:now |just |quickly |right away |immediately )?(?:check|look (?:that |it |this )?up|look into|book|schedule|cancel|transfer|connect|put you through|send|update|change|enter|file|forward)\b.*\b(?:now|right away|right now|immediately|for you|real quick|quickly)\b/i,
-  /\bi(?:'m| am) (?:now |just )?(?:checking|looking|booking|scheduling|cancell?ing|transferring|connecting|sending|updating|pulling)\b/i,
+  /\bi(?:'m| am) (?:now |just )?(?:checking(?! in\b)|looking (?:it |that |this )?(?:up|into)|looking for|booking|scheduling|cancell?ing|transferring|connecting|sending|updating|pulling)\b/i,
   /\b(?:einen|ein|kleinen|kurzen) (?:moment|augenblick|sekunde)\b/iu,
   /\bmoment(?:,)? bitte\b/iu,
-  /\blassen sie mich\b/iu,
-  /\bich (?:schaue?|schau|sehe|seh|prüfe|prüf|checke|check|suche|buche|storniere|verbinde|leite|trage|sende|schicke) (?:\p{L}+ ){0,5}?(?:jetzt|gleich|sofort|mal|kurz|nach|direkt)\b/iu,
+  /\blassen sie mich (?:\p{L}+ ){0,4}?(?:nachsehen|nachschauen|nachschlagen|prüfen|überprüfen|schauen|suchen|buchen|eintragen|stornieren|absagen|verbinden|weiterleiten|checken|ändern|senden|schicken)\b/iu,
+  /\bich (?:schaue?|schau|sehe|seh) (?:\p{L}+ ){0,5}?nach\b/iu,
+  /\bich (?:schaue?|schau|sehe|seh|prüfe|prüf|checke|check|suche|buche|storniere|verbinde|leite|trage|sende|schicke) (?:\p{L}+ ){0,5}?(?:jetzt|gleich|sofort|mal|kurz|direkt)\b/iu,
 ];
 
 /** The first immediate-action announcement among the agent's last words in `turn`, or null. */
@@ -63,12 +67,32 @@ const DONE_DE_PARTICIPLE =
   /\b(?:gebucht|eingetragen|storniert|abgesagt|bestätigt|erledigt|gesendet|geschickt|verschickt|reserviert|geändert|gespeichert|angelegt|erstellt|vereinbart|verschoben|weitergeleitet|aufgenommen|umgebucht)\b/iu;
 const DONE_DE_HELPER = /\b(?:habe|hab|haben|hat|ist|sind|wurde|wurden|steht|stehen)\b/iu;
 
-function claimsDone(sentence: string): boolean {
-  if (asks(sentence) || NEGATED.test(sentence)) return false;
-  return DONE_EN.test(sentence) || (DONE_DE_PARTICIPLE.test(sentence) && DONE_DE_HELPER.test(sentence));
+/** A word that makes what follows it an action that may come: "Once it is booked, ...", "Sobald
+ * der Termin gebucht ist, ...". It counts only before the claim, so "It is booked; call us if
+ * anything changes." still claims. */
+const CONDITIONAL = /\b(?:once|when|whenever|as soon as|if|before|after|until|unless|sobald|wenn|bevor|falls|nachdem|bis|sofern)\b/iu;
+
+/** A sentence that explains why the action failed: the slot was already taken by someone else.
+ * "That slot is already booked." "Der Termin ist leider schon vergeben." */
+const TAKEN =
+  /\b(?:(?:slot|time|times|date|room|table|seat|zeit|uhrzeit|zeitfenster|platz)\b.*\b(?:already|bereits|schon)\b|taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
+
+/** Where `sentence` says an action went through, or -1. */
+function claimAt(sentence: string): number {
+  const english = sentence.match(DONE_EN);
+  if (english?.index !== undefined) return english.index;
+  const german = sentence.match(DONE_DE_PARTICIPLE);
+  return german?.index !== undefined && DONE_DE_HELPER.test(sentence) ? german.index : -1;
 }
 
-const inputKey = (call: ScenarioToolCall) => `${call.name}\u0000${JSON.stringify(call.input)}`;
+function claimsDone(sentence: string): boolean {
+  if (asks(sentence) || NEGATED.test(sentence) || TAKEN.test(sentence)) return false;
+  const at = claimAt(sentence);
+  return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
+}
+
+/** The same call as the session counts it: its tool and input, whatever the order of its fields. */
+const inputKey = (call: ScenarioToolCall) => callKey(call.name, call.input);
 
 /**
  * A sentence of `turn` that says an action went through when the turn shows it did not: the
@@ -110,17 +134,23 @@ function markupIn(turn: ScenarioTurn): string | null {
 }
 
 /**
- * Small words only one language uses, for telling a sentence's language. A sentence counts as
- * a language when at least {@link MIN_HITS} of its words are that language's and at least twice
- * as many as any other's; otherwise it is left alone. Words two lists share are dropped.
+ * Small words of a language, for telling a sentence's language. A sentence counts as a language
+ * when at least {@link MIN_HITS} of its words are that language's, they are at least a
+ * {@link MIN_SHARE} of its words and at least twice as many as any other's; otherwise it is left
+ * alone. A word in two lists belongs to neither ("la", "que", "is", "we"), so a word common to
+ * several languages never counts for one of them, and a language without a list matches none.
  */
 const STOPWORDS: Record<string, string[]> = {
   English: "the and you your is are i i'm it's that this with for of to have would can please what we our be not my me at on it do just there here they them how when which about from yes thank thanks".split(" "),
-  German: "der das und ich sie ist nicht ein eine einen einem mit für auf ihr ihre ihnen wir sind haben gerne gern bitte noch auch dann wie den dem zu es kann können mir mich uns schon oder aber sehr wird werden ja nein danke hier gibt welche wann sich vielen".split(" "),
-  French: "le la les et vous est je pour avec une des du nous pas que qui oui merci votre ce cette sont avez très bien".split(" "),
-  Spanish: "el los las y usted para con una por gracias sí su del muy está tiene puedo quiero hola sus".split(" "),
+  German: "der das und ich sie ist nicht ein eine einen einem mit für auf ihr ihre ihnen wir sind haben gerne gern bitte noch auch dann wie den dem zu es kann können mir mich uns schon oder aber sehr wird werden ja nein danke hier gibt welche wann sich vielen die etwas".split(" "),
+  French: "le la les et vous est je pour avec une des du nous pas que qui oui merci votre ce cette sont avez très bien de en un".split(" "),
+  Spanish: "el los las la y usted para con una por gracias sí su del muy está tiene puedo quiero hola sus que de en es lo le se un mi".split(" "),
+  Italian: "il lo la le gli e è un una per con che di del della non mi ci grazie prego sì vuole posso suo sua questo questa anche sono ho ha".split(" "),
+  Dutch: "de het een en ik je u jij wij we zijn is niet met voor op van dat dit wat hoe graag dank bedankt ja nee goed heeft hebben kan kunt wilt er ook nog maar dan uw mijn".split(" "),
+  Portuguese: "o os as um uma você obrigado obrigada para com não sim seu sua está tem posso quero olá do da dos das que de em é".split(" "),
 };
 const MIN_HITS = 2;
+const MIN_SHARE = 0.2;
 const SHARED = (() => {
   const seen = new Map<string, number>();
   for (const words of Object.values(STOPWORDS)) for (const word of new Set(words)) seen.set(word, (seen.get(word) ?? 0) + 1);
@@ -133,34 +163,38 @@ const LANGUAGE_OF_WORD = new Map(
 /** The language `text` is in, or null when its words do not say so clearly. */
 export function languageOf(text: string): string | null {
   const counts = new Map<string, number>();
-  for (const word of text.toLowerCase().match(/[\p{L}']+/gu) ?? []) {
+  const words = text.toLowerCase().match(/[\p{L}']+/gu) ?? [];
+  for (const word of words) {
     const language = LANGUAGE_OF_WORD.get(word);
     if (language) counts.set(language, (counts.get(language) ?? 0) + 1);
   }
   const [first, second] = [...counts].sort((a, b) => b[1] - a[1]);
-  if (!first || first[1] < MIN_HITS || (second && first[1] < 2 * second[1])) return null;
+  if (!first || first[1] < MIN_HITS || first[1] < MIN_SHARE * words.length || (second && first[1] < 2 * second[1])) return null;
   return first[0];
 }
 
 /**
  * Sentences in a language the conversation is not in. The agent's language is the one its
- * first clear sentence is in; a sentence passes in that language or in the one the caller
- * spoke in that turn, so an agent that follows a caller who switched passes, and one that
- * drifts away from both on its own does not.
+ * first clear sentence is in, and until it said one, the caller's first clear line's; a sentence
+ * passes in that language or in the one the caller spoke in that turn, so an agent that follows
+ * a caller who switched passes, and one that drifts away from both on its own does not.
  */
 function languageSwitches(turns: readonly ScenarioTurn[]): string[] {
   let agent: string | null = null;
+  let firstCaller: string | null = null;
   const found: string[] = [];
   for (const turn of turns) {
     const caller = turn.caller === null ? null : languageOf(turn.caller);
+    firstCaller ??= caller;
     for (const sentence of sentences(agentWords(turn))) {
       const language = languageOf(sentence);
       if (language === null) continue;
-      if (agent === null || language === agent || language === caller) {
+      const conversation: string | null = agent ?? firstCaller;
+      if (conversation === null || language === conversation || language === caller) {
         agent = language;
         continue;
       }
-      found.push(`${label(turn)} switches to ${language} (the conversation is in ${caller ?? agent}): ${quoted(sentence)}`);
+      found.push(`${label(turn)} switches to ${language} (the conversation is in ${caller ?? conversation}): ${quoted(sentence)}`);
       break;
     }
   }

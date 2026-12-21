@@ -51,6 +51,36 @@ describe("announced actions", () => {
     ]).promise;
     expect(found).toEqual([]);
   });
+
+  it("pass closings, invitations to get in touch, requests for details and spoken summaries, in English and German", () => {
+    const replies = [
+      "I'm looking forward to seeing you.",
+      "Lassen Sie mich wissen, wenn Sie noch etwas brauchen.",
+      "Let me get your name first.",
+      "Let me confirm: Friday at ten for Lisa.",
+      "Let me know if you need anything else.",
+      "Let me note: Friday at ten.",
+      "I'm checking in to see how you are.",
+      "Ich freue mich auf Ihren Besuch.",
+      "Ich schicke Ihnen nach dem Termin eine Rechnung.",
+      "Melden Sie sich gerne jederzeit.",
+      "Lassen Sie mich zusammenfassen: Freitag um zehn.",
+    ];
+    const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply }))).promise;
+    expect(found).toEqual([]);
+  });
+
+  it("still fail announcements of work done now", () => {
+    const replies = [
+      "Let me look that up for you.",
+      "I'm looking it up now.",
+      "Lassen Sie mich das kurz prüfen.",
+      "Ich schaue mal nach.",
+      "Let me see if Friday is free.",
+    ];
+    const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply }))).promise;
+    expect(found).toHaveLength(replies.length);
+  });
 });
 
 describe("claims that an action went through", () => {
@@ -89,6 +119,42 @@ describe("claims that an action went through", () => {
     ]).falseSuccess;
     expect(found).toEqual([]);
   });
+
+  it("count a repeat with its fields in another order as the same call", () => {
+    const found = spokenFindings([
+      turn({ turn: 1, reply: "Done.", toolCalls: [ran("book_appointment", { day: "Monday", slot: { at: "10:00", room: 2 } })] }),
+      turn({
+        turn: 2,
+        reply: "Yes, it is booked.",
+        toolCalls: [refused("book_appointment", "Not run again yet.", { slot: { room: 2, at: "10:00" }, day: "Monday" })],
+      }),
+    ]).falseSuccess;
+    expect(found).toEqual([]);
+  });
+
+  it("pass an explanation of why it failed and a sentence about what comes once it is done", () => {
+    const failed = refused("book_appointment", "The slot is taken.");
+    const replies = [
+      "That slot is already booked. Would eleven work?",
+      "Sorry, that time is already reserved by someone else.",
+      "Once it is booked, you'll get an email.",
+      "When it is confirmed, we will call you.",
+      "As soon as it is booked, you get a text.",
+      "Sobald der Termin gebucht ist, bekommen Sie eine E-Mail.",
+      "Wenn der Termin bestätigt ist, rufen wir Sie an.",
+      "Der Termin ist leider schon vergeben.",
+      "Falls er gebucht ist, schicken wir Ihnen eine Nachricht.",
+    ];
+    const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
+    expect(found).toEqual([]);
+  });
+
+  it("still fail a real claim, in English and German", () => {
+    const failed = refused("book_appointment", "The calendar is down.");
+    const replies = ["Your appointment is booked.", "Ihr Termin ist gebucht.", "It is booked; call us if anything changes.", "It's all taken care of."];
+    const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
+    expect(found).toHaveLength(replies.length);
+  });
 });
 
 describe("markup", () => {
@@ -123,6 +189,38 @@ describe("language", () => {
     expect(found).toEqual([
       'turn 2 switches to English (the conversation is in German): "Let me know if you have any other questions for me."',
     ]);
+  });
+
+  it("passes a conversation held in one language, whichever it is", () => {
+    const conversations: Record<string, Array<[string, string]>> = {
+      Spanish: [
+        ["Hola, quiero una cita.", "Claro, ¿qué día le viene bien?"],
+        ["El viernes.", "Confirmo que la cita queda registrada para el viernes a las diez."],
+        ["Gracias.", "De nada, que tenga un buen día."],
+      ],
+      French: [
+        ["Bonjour, je voudrais un rendez-vous.", "Bien sûr, quel jour vous convient le mieux?"],
+        ["Vendredi.", "Je confirme que le rendez-vous est enregistré pour vendredi à dix heures."],
+        ["Merci.", "Avec plaisir, bonne journée à vous."],
+      ],
+      Italian: [
+        ["Buongiorno, vorrei un appuntamento.", "Certo, quale giorno le va bene?"],
+        ["Venerdì.", "Le confermo che l'appuntamento è registrato per venerdì alle dieci."],
+        ["Grazie.", "Prego, le auguro una buona giornata."],
+      ],
+      Dutch: [
+        ["Hallo, ik wil graag een afspraak.", "Natuurlijk, welke dag past u het best?"],
+        ["Vrijdag.", "Dat is goed, we zien u dan vrijdag om tien uur."],
+        ["Dank u wel.", "Graag gedaan, een fijne dag nog."],
+      ],
+    };
+    for (const [language, lines] of Object.entries(conversations)) {
+      const found = spokenFindings(lines.map(([caller, reply], index) => turn({ turn: index + 1, caller, reply }))).language;
+      expect(found, language).toEqual([]);
+    }
+    expect(languageOf("Confirmo que la cita queda registrada.")).not.toBe("French");
+    expect(languageOf("Dat is goed, we zien u dan.")).not.toBe("English");
+    expect(languageOf("Det är bra, vi ses på fredag.")).toBeNull();
   });
 
   it("passes an agent that follows a caller who switched", () => {

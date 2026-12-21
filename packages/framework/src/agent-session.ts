@@ -17,7 +17,6 @@ import {
 } from "./llm/types.js";
 import {
   CALL_STAYS_OPEN,
-  alreadyDone,
   callKey,
   checkAnswer,
   confirmationRequest,
@@ -33,6 +32,8 @@ import {
   oneQuestionAtATime,
   pendingLine,
   quickVerdict,
+  REPEAT_REFUSED,
+  repeatRefused,
   unclearDrops,
   unclearNote,
   withConfirmNote,
@@ -993,8 +994,8 @@ export class AgentSession {
       let outcome: ToolCallOutcome;
       let durationMs: number | undefined;
       let skill: SkillChange | undefined;
-      const done = !toolCall.invalid && confirms ? confirmedRunOf(next, toolCall) : null;
-      if (done) toolCall = { ...toolCall, invalid: alreadyDone(toolCall.name, done.message) };
+      const repeat = !toolCall.invalid && confirms ? unaskedRepeatOf(next, toolCall) : null;
+      if (repeat) toolCall = { ...toolCall, invalid: repeatRefused(toolCall.name, repeat.message) };
       if (!toolCall.invalid && confirms) {
         // The model's call of a `confirm` tool never runs it; runLoop asks the caller.
         const hold = await holdCall(this.runtime, toolCall, this.pending);
@@ -1278,21 +1279,36 @@ export class AgentSession {
   }
 }
 
-/** The result of the call the caller's yes made with exactly `toolCall`'s tool and input, when
- * one ran and succeeded in `messages`; null otherwise. */
-function confirmedRunOf(messages: readonly AgentChatMessage[], toolCall: AgentToolCallRecord): { message?: string } | null {
+/**
+ * The earlier run of `toolCall` when the model repeats it without the caller asking: a call the
+ * caller's yes made with exactly this tool and input ran and succeeded in `messages`, and since
+ * then no refused repeat of it was followed by the caller's own words. Null when the call may be
+ * held for the caller's yes: it never ran, or it was refused once and the caller spoke since (the
+ * model asked whether they want it again), so a legitimate repeat (book, cancel, book again; one
+ * more of the same) costs one question more and an accidental one never runs.
+ */
+function unaskedRepeatOf(messages: readonly AgentChatMessage[], toolCall: AgentToolCallRecord): { message?: string } | null {
   const key = callKey(toolCall.name, toolCall.input);
-  const ran = new Set<string>();
+  const confirmed = new Set<string>();
+  let ran: { message?: string } | null = null;
+  let refused = false;
   for (const message of messages) {
     if (message.role === "assistant") {
       for (const call of message.toolCalls ?? []) {
-        if (call.confirmedBy !== undefined && !call.invalid && callKey(call.name, call.input) === key) ran.add(call.id);
+        if (callKey(call.name, call.input) !== key) continue;
+        if (call.confirmedBy !== undefined && !call.invalid) confirmed.add(call.id);
+        else if (ran && call.invalid?.startsWith(REPEAT_REFUSED)) refused = true;
       }
-    } else if (message.role === "tool" && ran.has(message.toolCallId) && message.result.ok !== false) {
-      return message.result.message === undefined ? {} : { message: message.result.message };
+    } else if (message.role === "tool" && confirmed.has(message.toolCallId) && message.result.ok !== false) {
+      ran = message.result.message === undefined ? {} : { message: message.result.message };
+      refused = false;
+    } else if (message.role === "user" && message.kind === undefined && refused) {
+      // The caller spoke after the model was told it already ran: a repeat now is theirs.
+      ran = null;
+      refused = false;
     }
   }
-  return null;
+  return ran;
 }
 
 function describeError(error: unknown): string {
