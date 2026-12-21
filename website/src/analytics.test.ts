@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ANALYTICS_HOST, ANALYTICS_KEY, attributedHref, copiedEvent, pageOf, readConsent } from './analytics'
+import { ANALYTICS_HOST, ANALYTICS_KEY, CONSENT_KEY, attributedHref, copiedEvent, forgetIdentity, outboundLink, pageOf, readConsent } from './analytics'
 
 describe('consent', () => {
   it('is the stored choice, else declined under Global Privacy Control, else not made', () => {
@@ -9,6 +9,95 @@ describe('consent', () => {
     expect(readConsent(null, true)).toBe('declined')
     expect(readConsent(null, false)).toBeNull()
     expect(readConsent('maybe', false)).toBeNull()
+  })
+})
+
+/** A Storage that keeps entries in a Map, as the browser's does. */
+function memoryStorage(entries: Record<string, string>) {
+  const map = new Map(Object.entries(entries))
+  return {
+    map,
+    get length() {
+      return map.size
+    },
+    key: (index: number) => [...map.keys()][index] ?? null,
+    removeItem: (name: string) => void map.delete(name),
+  }
+}
+
+/** A document whose `cookie` behaves like the browser's: reading lists them, writing `Max-Age=0` removes one. */
+function cookieJar(names: string[]) {
+  const jar = new Set(names)
+  const writes: string[] = []
+  return {
+    jar,
+    writes,
+    get cookie() {
+      return [...jar].map((name) => `${name}=1`).join('; ')
+    },
+    set cookie(value: string) {
+      writes.push(value)
+      if (/Max-Age=0/.test(value)) jar.delete(value.split('=')[0]!)
+    },
+  }
+}
+
+describe('forgetting the identity', () => {
+  const stored = `ph_${ANALYTICS_KEY}_posthog`
+
+  it('removes what PostHog stored for the site from cookies, localStorage and sessionStorage, and nothing else', () => {
+    const local = memoryStorage({ [stored]: '{"distinct_id":"a"}', [CONSENT_KEY]: 'declined', theme: 'dark' })
+    const session = memoryStorage({ [`ph_${ANALYTICS_KEY}_window_id`]: '"w"', [`ph_${ANALYTICS_KEY}_primary_window_exists`]: 'true', other: '1' })
+    const cookies = cookieJar([stored, 'unrelated'])
+    forgetIdentity({ local, session, cookies, hostname: 'curbjs.com' })
+    expect([...local.map.keys()]).toEqual([CONSENT_KEY, 'theme'])
+    expect([...session.map.keys()]).toEqual(['other'])
+    expect([...cookies.jar]).toEqual(['unrelated'])
+    expect(cookies.writes.every((write) => write.startsWith(`${stored}=;`) && write.includes('Max-Age=0'))).toBe(true)
+  })
+
+  it('works before the client ever loaded or when it failed to: it needs only the stores', () => {
+    // Declining before load: an identity from an earlier Allow on a previous page is still there.
+    const local = memoryStorage({ [stored]: '{"distinct_id":"a"}' })
+    const cookies = cookieJar([stored])
+    forgetIdentity({ local, cookies, hostname: 'curbjs.com' })
+    expect(local.map.size).toBe(0)
+    expect(cookies.jar.size).toBe(0)
+  })
+
+  it('stays silent when storage or cookies are off', () => {
+    const throwing = {
+      get length(): number {
+        throw new Error('SecurityError')
+      },
+      key: () => null,
+      removeItem: () => undefined,
+    }
+    const cookies = {
+      get cookie(): string {
+        throw new Error('SecurityError')
+      },
+      set cookie(_value: string) {},
+    }
+    expect(() => forgetIdentity({ local: throwing, session: throwing, cookies, hostname: 'curbjs.com' })).not.toThrow()
+  })
+})
+
+describe('outbound links', () => {
+  const origin = 'https://curbjs.com'
+
+  it('counts an http or https link to another origin', () => {
+    expect(outboundLink('https://github.com/x/y', origin)).toEqual({ destination_host: 'github.com', destination_path: '/x/y', company_site: 'false' })
+    expect(outboundLink('http://example.org/', origin)).toEqual({ destination_host: 'example.org', destination_path: '/', company_site: 'false' })
+    expect(outboundLink('https://app.elbic.com/?utm_source=curbjs.com', origin)?.company_site).toBe('true')
+  })
+
+  it('sends nothing for the site itself, mail, phone or any other scheme', () => {
+    expect(outboundLink('https://curbjs.com/docs/', origin)).toBeUndefined()
+    expect(outboundLink('mailto:someone@example.com?subject=Hi', origin)).toBeUndefined()
+    expect(outboundLink('tel:+491234', origin)).toBeUndefined()
+    expect(outboundLink('javascript:void(0)', origin)).toBeUndefined()
+    expect(outboundLink('not a url', origin)).toBeUndefined()
   })
 })
 

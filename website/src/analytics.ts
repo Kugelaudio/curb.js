@@ -16,6 +16,53 @@ export const ANALYTICS_HOSTNAMES = ['curbjs.com', 'www.curbjs.com']
 export const CONSENT_KEY = 'curb-analytics-consent'
 export type Consent = 'accepted' | 'declined'
 
+/** A name PostHog stores under for this site's key: its cookie, localStorage and sessionStorage entries. */
+export function isAnalyticsStorageName(name: string): boolean {
+  return name.startsWith(`ph_${ANALYTICS_KEY}_`) || name.startsWith(`__ph_opt_in_out_${ANALYTICS_KEY}`)
+}
+
+/** The parts of a browser `forgetIdentity` clears; each one may be missing or throw when storage is off. */
+export interface IdentityStores {
+  local?: Pick<Storage, 'length' | 'key' | 'removeItem'>
+  session?: Pick<Storage, 'length' | 'key' | 'removeItem'>
+  cookies?: { cookie: string }
+  hostname: string
+}
+
+/**
+ * Removes every identity PostHog kept for this site: the cookie, the localStorage entry and the
+ * sessionStorage window entries. Runs whenever the choice is not `accepted`, so declining leaves
+ * nothing behind whether the client loaded, failed to load or another tab still had it.
+ */
+export function forgetIdentity(stores: IdentityStores): void {
+  for (const storage of [stores.local, stores.session]) {
+    try {
+      if (!storage) continue
+      const names: string[] = []
+      for (let index = 0; index < storage.length; index++) {
+        const name = storage.key(index)
+        if (name !== null && isAnalyticsStorageName(name)) names.push(name)
+      }
+      for (const name of names) storage.removeItem(name)
+    } catch {
+      // Storage is off: there is nothing in it.
+    }
+  }
+  try {
+    if (!stores.cookies) return
+    const names = stores.cookies.cookie
+      .split(';')
+      .map((part) => part.split('=')[0]!.trim())
+      .filter(isAnalyticsStorageName)
+    for (const name of names) {
+      stores.cookies.cookie = `${name}=; Max-Age=0; path=/; SameSite=Lax`
+      stores.cookies.cookie = `${name}=; Max-Age=0; path=/; domain=.${stores.hostname}; SameSite=Lax`
+    }
+  } catch {
+    // Cookies are off: there is none.
+  }
+}
+
 /** `null` until the visitor chooses. A browser sending Global Privacy Control has chosen. */
 export function readConsent(stored: string | null, globalPrivacyControl: boolean): Consent | null {
   if (stored === 'accepted' || stored === 'declined') return stored
@@ -60,6 +107,27 @@ export function copiedEvent(kind: 'code' | 'prompt' | 'email', text: string, lan
 function cliCommand(command: string): string {
   if (/^npm\s+create\s/.test(command)) return 'create'
   return /\bcurb\s+([a-z][a-z-]*)/.exec(command)?.[1] ?? 'curb'
+}
+
+/**
+ * What `outbound_link_clicked` sends for a click on `href`, or `undefined` when it sends nothing:
+ * only an `http:` or `https:` link to another origin counts. A `mailto:`, `tel:` or other link
+ * sends no event, so none of its contents leave the page.
+ */
+export function outboundLink(href: string, origin: string): Record<string, string> | undefined {
+  let url: URL
+  try {
+    url = new URL(href)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+  if (url.origin === origin) return undefined
+  return {
+    destination_host: url.hostname,
+    destination_path: url.pathname,
+    company_site: attributedDomain(url) ? 'true' : 'false',
+  }
 }
 
 /** The company's sites: links there carry where the visitor came from, so its own analytics can tell. */

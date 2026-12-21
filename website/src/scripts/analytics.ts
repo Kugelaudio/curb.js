@@ -4,7 +4,7 @@
  * Until the visitor allows it, PostHog keeps its identity in memory: nothing is stored on the
  * device and each page is counted on its own. Once allowed, it keeps one in a first-party cookie
  * and localStorage, so a visit from the landing page through the docs reads as one. Declining
- * keeps the memory-only counting. An ad blocker that refuses the requests changes nothing on the page.
+ * keeps the memory-only counting and removes whatever an earlier Allow stored, in every open tab. An ad blocker that refuses the requests changes nothing on the page.
  */
 import type { PostHog } from 'posthog-js/dist/module.slim.no-external'
 import {
@@ -12,9 +12,10 @@ import {
   ANALYTICS_HOSTNAMES,
   ANALYTICS_KEY,
   CONSENT_KEY,
-  attributedDomain,
   attributedHref,
   copiedEvent,
+  forgetIdentity,
+  outboundLink,
   pageOf,
   readConsent,
   type Consent,
@@ -55,6 +56,20 @@ function gpc(): boolean {
 
 let consent = readConsent(storedConsent(), gpc())
 
+function storage(name: 'localStorage' | 'sessionStorage'): Storage | undefined {
+  try {
+    return window[name]
+  } catch {
+    return undefined
+  }
+}
+
+/** Without consent, no identity stays on the device: not from an earlier Allow, and not from another tab. */
+function forgetUnlessAccepted(): void {
+  if (consent === 'accepted') return
+  forgetIdentity({ local: storage('localStorage'), session: storage('sessionStorage'), cookies: document, hostname: window.location.hostname })
+}
+
 function persistenceFor(choice: Consent | null) {
   return choice === 'accepted' ? ('localStorage+cookie' as const) : ('memory' as const)
 }
@@ -84,6 +99,8 @@ async function start(): Promise<void> {
   })
   posthog.register({ site: 'curbjs.com' })
   client = posthog
+  // The choice may have changed while the client loaded, here or in another tab.
+  applyConsent()
   for (const [event, properties] of queue.splice(0)) capture(event, properties)
 }
 
@@ -103,14 +120,27 @@ function pageview(): void {
   document.addEventListener('visibilitychange', onVisible)
 }
 
+/** Memory to cookie keeps the visitor's current identity; anything else drops what was stored. */
+function applyConsent(): void {
+  if (client && client.config.persistence !== persistenceFor(consent)) client.set_config({ persistence: persistenceFor(consent) })
+  forgetUnlessAccepted()
+}
+
 function choose(choice: Consent): void {
   consent = choice
   storeConsent(choice)
   notice?.setAttribute('hidden', '')
-  // Memory to cookie keeps the visitor's current identity; cookie to memory drops what was stored.
-  client?.set_config({ persistence: persistenceFor(choice) })
+  applyConsent()
   capture('analytics_consent_set', { consent: choice })
 }
+
+// A choice made in another tab holds here too, so that tab's identity is not written back from this one.
+window.addEventListener('storage', (event) => {
+  if (event.key !== CONSENT_KEY && event.key !== null) return
+  consent = readConsent(storedConsent(), gpc())
+  if (consent !== null) notice?.setAttribute('hidden', '')
+  applyConsent()
+})
 
 const notice = document.querySelector<HTMLElement>('[data-consent]')
 if (notice) {
@@ -132,18 +162,8 @@ document.addEventListener('click', (event) => {
   const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
   if (!link) return
   if (link.matches('[data-access-open]')) return capture('hosting_access_opened')
-  let url: URL
-  try {
-    url = new URL(link.href)
-  } catch {
-    return
-  }
-  if (url.origin === window.location.origin) return
-  capture('outbound_link_clicked', {
-    destination_host: url.hostname,
-    destination_path: url.pathname,
-    company_site: attributedDomain(url) ? 'true' : 'false',
-  })
+  const outbound = outboundLink(link.href, window.location.origin)
+  if (outbound) capture('outbound_link_clicked', outbound)
 })
 
 document.addEventListener('curb:copied', (event) => {
@@ -152,6 +172,7 @@ document.addEventListener('curb:copied', (event) => {
   capture(copied.event, copied.properties)
 })
 
+forgetUnlessAccepted()
 if (enabled) {
   pageview()
   start().catch(() => {

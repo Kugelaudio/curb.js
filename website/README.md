@@ -11,8 +11,8 @@ On `curbjs.com` (no other host), the site counts visits with PostHog, using the 
 key, which can send events but never read them. Until the visitor answers the cookie question in
 the bottom corner, PostHog keeps its identity in memory: nothing is stored on the device and each
 page counts on its own. "Allow" keeps one first-party cookie, so the pages of a visit count as one;
-"No cookie", or a browser sending Global Privacy Control, keeps the memory-only counting, and the
-footer's "Cookie settings" asks again. The bundle is PostHog's slim build without external scripts,
+"No cookie", or a browser sending Global Privacy Control, keeps the memory-only counting and removes
+whatever an earlier "Allow" stored, in every open tab and on every later page, and the footer's "Cookie settings" asks again. The bundle is PostHog's slim build without external scripts,
 so no recorder, survey or toolbar code is ever fetched, and a blocked request changes nothing on the page.
 
 | Event | When |
@@ -23,7 +23,7 @@ so no recorder, survey or toolbar code is ever fetched, and a blocked request ch
 | `code_copied` | Any other copied code block, with its `language` and never its text |
 | `agent_prompt_copied`, `email_copied` | The landing page's prompt and address buttons |
 | `hosting_access_opened` | "Ask for access" opened |
-| `outbound_link_clicked` | A link off the site, with `destination_host`, `destination_path` and `company_site` |
+| `outbound_link_clicked` | An `http(s)` link off the site (never `mailto:` or `tel:`), with `destination_host`, `destination_path` and `company_site` |
 | `analytics_consent_set` | The cookie question answered, with `consent` |
 
 Links to `elbic.com` and `kugelaudio.com` (and their subdomains) get `utm_source=curbjs.com`,
