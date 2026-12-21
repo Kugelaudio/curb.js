@@ -28,6 +28,7 @@ import { rawLoaderPlugin } from "./raw-plugin.js";
 import { runtimeHttpPlugin } from "./runtime-http-plugin.js";
 import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
 import { hostBuildTarget } from "./build-target.js";
+import { renameReplacing } from "./rename-replacing.js";
 import { dispatcherSnapshotImport, workerEntrySource } from "./generated-entries.js";
 import { readProjectPackageName } from "../server/voice/worker-name.js";
 import {
@@ -129,8 +130,9 @@ let atomicWriteCounter = 0;
 async function writeFileAtomic(path: string, content: string): Promise<void> {
   const tmp = `${path}.${process.pid}.${++atomicWriteCounter}.tmp`;
   await writeFile(tmp, content, "utf8");
-  await rename(tmp, path);
+  await renameReplacing(tmp, path);
 }
+
 
 /**
  * Default output root, mirroring Next's `.next/standalone`.
