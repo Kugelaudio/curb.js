@@ -43,6 +43,8 @@ function packageName(): string {
 export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packageName()): SettingsResult {
   const problems: string[] = [];
   const value = (name: string) => env[name]?.trim() || undefined;
+  // Secrets are read apart from the values the messages quote, and no message ever prints one.
+  const secret = (name: "LIVEKIT_API_SECRET" | "SIP_AUTH_PASSWORD") => env[name]?.trim() || undefined;
 
   const livekitUrl = value("LIVEKIT_URL");
   let livekitApiUrl = "";
@@ -56,7 +58,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
 
   const livekitApiKey = value("LIVEKIT_API_KEY");
   if (!livekitApiKey) problems.push("LIVEKIT_API_KEY is not set. Use a key from the `keys` section of your LiveKit server's config.");
-  const livekitApiSecret = value("LIVEKIT_API_SECRET");
+  const livekitApiSecret = secret("LIVEKIT_API_SECRET");
   if (!livekitApiSecret) {
     problems.push("LIVEKIT_API_SECRET is not set. Use the secret paired with LIVEKIT_API_KEY in your LiveKit server's config.");
   } else if (livekitApiSecret.length < 32) {
@@ -77,7 +79,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
   }
 
   const username = value("SIP_AUTH_USERNAME");
-  const password = value("SIP_AUTH_PASSWORD");
+  const password = secret("SIP_AUTH_PASSWORD");
   if (Boolean(username) !== Boolean(password)) {
     problems.push(`${username ? "SIP_AUTH_PASSWORD" : "SIP_AUTH_USERNAME"} is not set, but ${username ? "SIP_AUTH_USERNAME" : "SIP_AUTH_PASSWORD"} is. Set both for a provider that authenticates, or neither.`);
   }
