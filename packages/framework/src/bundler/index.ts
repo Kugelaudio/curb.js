@@ -129,7 +129,24 @@ let atomicWriteCounter = 0;
 async function writeFileAtomic(path: string, content: string): Promise<void> {
   const tmp = `${path}.${process.pid}.${++atomicWriteCounter}.tmp`;
   await writeFile(tmp, content, "utf8");
-  await rename(tmp, path);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(tmp, path);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EBUSY" || code === "EACCES") &&
+        attempt < 8
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+        continue;
+      }
+      await rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
 }
 
 /**
