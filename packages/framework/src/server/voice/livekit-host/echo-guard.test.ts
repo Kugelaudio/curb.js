@@ -2,13 +2,11 @@ import { initializeLogger, stt, VAD, VADEventType, voice, type VADEvent, type VA
 import { AudioFrame } from "@livekit/rtc-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT, CALLER, mixed, pcm16, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
-import { createEchoGuard, type EchoGuard } from "./echo-guard.js";
+import { createEchoGuard, VAD_INTERRUPTION_MS, type EchoGuard } from "./echo-guard.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 
 initializeLogger({ pretty: false, level: "silent" });
 
-/** LiveKit stops the reply from this much speech on. */
-const INTERRUPTS_FROM_MS = 500;
 const STEP_MS = 32;
 const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT } = stt.SpeechEventType;
 
@@ -90,7 +88,7 @@ async function hear({ agent, microphone, transcripts = [], onPhone = false, ling
     }
     while (detector.events.length > 0) {
       const { value } = await stream.next();
-      if (value!.type !== VADEventType.INFERENCE_DONE || value!.speechDuration < INTERRUPTS_FROM_MS || interrupted) continue;
+      if (value!.type !== VADEventType.INFERENCE_DONE || value!.speechDuration < VAD_INTERRUPTION_MS || interrupted) continue;
       interrupted = true;
       interrupts.push(clock);
     }
@@ -269,7 +267,7 @@ describe("the echo guard", () => {
         expect(passed).toHaveLength(1);
         // Half a second of their own speech at the latest, not of the echo before it.
         expect(interrupts[0]).toBeGreaterThan(3900);
-        expect(interrupts[0]).toBeLessThanOrEqual(3900 + INTERRUPTS_FROM_MS + 2 * STEP_MS);
+        expect(interrupts[0]).toBeLessThanOrEqual(3900 + VAD_INTERRUPTION_MS + 2 * STEP_MS);
       });
     }
 
@@ -285,7 +283,7 @@ describe("the echo guard", () => {
     const transcripts = [{ at: 5100, text: "step by step" }, { at: 6500, text: "wait a moment" }];
     const { interrupts, passed } = await hear({ agent: reply, microphone, transcripts });
     expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "wait a moment" }]);
-    expect(interrupts[0]).toBeLessThanOrEqual(4600 + INTERRUPTS_FROM_MS + 2 * STEP_MS);
+    expect(interrupts[0]).toBeLessThanOrEqual(4600 + VAD_INTERRUPTION_MS + 2 * STEP_MS);
   });
 
   it("passes a caller too quiet for the detector, right after an echo", async () => {
