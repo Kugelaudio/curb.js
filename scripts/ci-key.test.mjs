@@ -335,18 +335,49 @@ test("the release runs what a push to main leaves out, and nothing is published 
   assert.match(publishYml, /\n  tag:\n    needs: \[[^\]]*\bsuites\b/, "tag needs suites");
 });
 
+/**
+ * The ids of the steps that can run at the same moment, one list per moment, for each job of a
+ * workflow. A background step runs until the `wait` that names it, or `wait-all`; the steps of a
+ * `parallel` group run beside each other and beside every background step still running.
+ */
+function overlaps(yml) {
+  const moments = [];
+  for (const job of yml.slice(yml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1)) {
+    const running = new Set();
+    for (const step of job.split(/^ {6}- /m).slice(1)) {
+      const waited = /^wait: \[?([\w, -]+)\]?\n/.exec(step);
+      if (waited) for (const id of waited[1].split(/,\s*/)) assert.ok(running.delete(id), `wait: ${id} names a running step`);
+      else if (step.startsWith("wait-all:")) running.clear();
+      else if (step.startsWith("parallel:\n")) moments.push([...running, ...step.split(/^ {10}- /m).slice(1).map((member) => /^id: ([\w-]+)/.exec(member)?.[1] ?? "unnamed")]);
+      else {
+        const id = /^id: ([\w-]+)/.exec(step)?.[1] ?? "unnamed";
+        moments.push([...running, id]);
+        if (/^ {8}background: true$/m.test(step)) running.add(id);
+      }
+    }
+    assert.deepEqual([...running], [], "every background step is waited for");
+  }
+  return moments;
+}
+
 test("steps that write the same files never run side by side", () => {
-  const workflow = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
-  const groups = `${workflow("test.yml")}\n${workflow("publish.yml")}`
-    .split(/^ {6}- parallel:\n/m)
-    .slice(1)
-    .map((rest) => [...rest.split(/^ {6}(?! )/m)[0].matchAll(/^ {10}- id: ([\w-]+)/gm)].map((m) => m[1]));
+  const workflow = (file) => overlaps(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
+  const moments = [...workflow("test.yml"), ...workflow("publish.yml")];
   const together = ["framework", "types", "scaffolders", "scripts", "browser"];
-  assert.ok(groups.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
-  for (const ids of groups) {
+  assert.ok(moments.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
+  for (const ids of moments) {
     assert.ok(!(ids.includes("examples") && ids.includes("smoke")), "both build examples/insurance-agent");
     assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
+    assert.ok(ids.length <= 10, `GitHub runs at most ten steps at once: ${ids.join(", ")}`);
   }
+});
+
+test("a background step overlaps what follows it until it is waited for", () => {
+  const step = (id) => `      - id: ${id}\n        background: true\n        run: x\n`;
+  const job = (steps) => `name: x\n\njobs:\n  one:\n    steps:\n${steps}`;
+  assert.deepEqual(overlaps(job(`${step("a")}${step("b")}      - wait: a\n${step("c")}      - wait-all:\n      - run: y\n`)), [["a"], ["a", "b"], ["b", "c"], ["unnamed"]]);
+  assert.throws(() => overlaps(job(step("a"))), /every background step is waited for/);
+  assert.throws(() => overlaps(job(`      - wait: a\n`)), /names a running step/);
 });
 
 test("every check has exactly one step and one proof in its job", () => {

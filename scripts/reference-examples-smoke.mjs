@@ -4,18 +4,20 @@
 //   node scripts/reference-examples-smoke.mjs
 //
 // examples/self-host-sip
-//   1. type-checks and passes `curb check`;
-//   2. `sip:check` with nothing set exits 78 and names every missing setting, and with malformed
+//   1. `sip:check` with nothing set exits 78 and names every missing setting, and with malformed
 //      values names each of them;
-//   3. `sip:setup` against a fake LiveKit SIP API creates the inbound trunk and a dispatch rule
+//   2. `sip:setup` against a fake LiveKit SIP API creates the inbound trunk and a dispatch rule
 //      that sends calls to the worker, and a second run finds both and creates nothing;
-//   4. `curb start` without LiveKit stops with a non-zero exit and names the missing variables;
-//   5. a scripted phone call (`curb test` on a mock model) books a callback on the caller's
+//   3. `curb start` without LiveKit stops with a non-zero exit and names the missing variables;
+//   4. a scripted phone call (`curb test` on a mock model) books a callback on the caller's
 //      number and hangs up.
 // examples/mastra-brain
-//   6. type-checks and passes `curb check`;
-//   7. starts the Mastra bridge on a mock model and plays a scripted call through it: Mastra
+//   5. starts the Mastra bridge on a mock model and plays a scripted call through it: Mastra
 //      runs its own tool, Curb runs end_call, and the model saw Curb's prompt and tools.
+//
+// The two projects share no file, port or mock model, so they run side by side. Neither runs `curb check`
+// here: `npm run check:examples` type-checks and checks every project under examples/, and every
+// workflow that runs this script runs that too.
 //
 // Every child gets PATH, HOME (a fresh temporary one), TMPDIR and LANG, plus what the step sets.
 
@@ -41,10 +43,11 @@ function fail(message) {
   throw new Error(message);
 }
 
-async function phase(name, run) {
+/** Runs one step of a project and prints it under the project's name. */
+async function phase(project, name, run) {
   const began = performance.now();
   await run();
-  console.log(`  ok  ${name} (${((performance.now() - began) / 1000).toFixed(1)}s)`);
+  console.log(`  ok  ${project}: ${name} (${((performance.now() - began) / 1000).toFixed(1)}s)`);
 }
 
 function cleanEnv(extra = {}) {
@@ -89,13 +92,6 @@ function expectOutput(result, patterns, what) {
 function expectExit(result, code, what) {
   if (result.code !== code) fail(`${what}: exit ${result.code}, expected ${code}. Output:\n${result.output}`);
 }
-
-/** `curb check`: the project type-checks and has no authoring diagnostic, with no key set. */
-const typecheck = (cwd) => async () => {
-  const result = await run([curbBin, "check"], { cwd });
-  expectExit(result, 0, `curb check in ${cwd}`);
-  expectOutput(result, [/Type-checked \d+ file/, /No authoring diagnostics/], `curb check in ${cwd}`);
-};
 
 /** Plays a project's scenarios with `curb test`; every scenario must pass. */
 async function curbTest(cwd, env) {
@@ -187,10 +183,7 @@ const SIP_SETUP = ["--import", "tsx", "src/sip/setup.ts"];
 const SECRET = "0123456789abcdef0123456789abcdef";
 
 async function selfHostSip() {
-  console.log("examples/self-host-sip");
-  await phase("type-checks and passes curb check", typecheck(sipProject));
-
-  await phase("sip:check names every missing setting", async () => {
+  await phase("self-host-sip", "sip:check names every missing setting", async () => {
     const result = await run(SIP_CHECK, { cwd: sipProject });
     expectExit(result, 78, "sip:check with nothing set");
     expectOutput(
@@ -200,7 +193,7 @@ async function selfHostSip() {
     );
   });
 
-  await phase("sip:check names every malformed setting", async () => {
+  await phase("self-host-sip", "sip:check names every malformed setting", async () => {
     const result = await run(SIP_CHECK, {
       cwd: sipProject,
       env: {
@@ -238,7 +231,7 @@ async function selfHostSip() {
     if (leaked.length > 0) fail(`sip:check printed configured values: ${leaked.join(", ")}. Output:\n${result.output}`);
   });
 
-  await phase("sip:setup creates the trunk and the dispatch rule once", async () => {
+  await phase("self-host-sip", "sip:setup creates the trunk and the dispatch rule once", async () => {
     const api = await startFakeSipApi();
     try {
       const env = {
@@ -264,7 +257,7 @@ async function selfHostSip() {
     }
   });
 
-  await phase("sip:setup repairs the rule of a trunk that was deleted and created again", async () => {
+  await phase("self-host-sip", "sip:setup repairs the rule of a trunk that was deleted and created again", async () => {
     const api = await startFakeSipApi();
     try {
       const env = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
@@ -284,7 +277,7 @@ async function selfHostSip() {
     }
   });
 
-  await phase("sip:setup applies changed settings to the trunk and the rule", async () => {
+  await phase("self-host-sip", "sip:setup applies changed settings to the trunk and the rule", async () => {
     const api = await startFakeSipApi();
     try {
       const before = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
@@ -321,13 +314,13 @@ async function selfHostSip() {
     }
   });
 
-  await phase("curb start without LiveKit names what is missing", async () => {
+  await phase("self-host-sip", "curb start without LiveKit names what is missing", async () => {
     const result = await run([curbBin, "start"], { cwd: sipProject });
     if (result.code === 0) fail(`curb start without LiveKit exited 0. Output:\n${result.output}`);
     expectOutput(result, [/missing LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET/], "curb start without LiveKit");
   });
 
-  await phase("a scripted phone call books a callback on the caller's number", async () => {
+  await phase("self-host-sip", "a scripted phone call books a callback on the caller's number", async () => {
     const llm = await startMockLlm([
       {
         when: (request) => lastMessage(request)?.role === "tool" && /Callback booked/.test(JSON.stringify(lastMessage(request).content)),
@@ -390,10 +383,7 @@ function startBrain(modelUrl, env = {}) {
 }
 
 async function mastraBrain() {
-  console.log("examples/mastra-brain");
-  await phase("type-checks and passes curb check", typecheck(mastraProject));
-
-  await phase("a scripted call runs Mastra's tool and Curb's end_call", async () => {
+  await phase("mastra-brain", "a scripted call runs Mastra's tool and Curb's end_call", async () => {
     const llm = await startMockLlm([
       {
         when: (request) => lastMessage(request)?.role === "tool" && /shipped/.test(JSON.stringify(lastMessage(request).content)),
@@ -455,7 +445,7 @@ async function mastraBrainFailures() {
   ]);
   const brain = await startBrain(llm.url);
   try {
-    await phase("a request that is not a chat completion gets 400 without calling the model", async () => {
+    await phase("mastra-brain", "a request that is not a chat completion gets 400 without calling the model", async () => {
       const model = "support-brain";
       const user = { role: "user", content: "hello" };
       const bad = [
@@ -512,7 +502,7 @@ async function mastraBrainFailures() {
       if (unknown.status !== 404) fail(`an unknown model answered ${unknown.status}, expected 404`);
     });
 
-    await phase("a failed model call reaches a streaming client as an error", async () => {
+    await phase("mastra-brain", "a failed model call reaches a streaming client as an error", async () => {
       const response = await askBrain(brain, "fail please", { stream: true });
       const body = await response.text();
       if (response.ok) fail(`a failed turn answered ${response.status}: ${body.slice(0, 300)}`);
@@ -521,7 +511,7 @@ async function mastraBrainFailures() {
     });
 
     for (const stream of [true, false]) {
-      await phase(`a dropped ${stream ? "streaming" : "non-streaming"} request aborts the Mastra run`, async () => {
+      await phase("mastra-brain", `a dropped ${stream ? "streaming" : "non-streaming"} request aborts the Mastra run`, async () => {
         const sent = llm.requests.length;
         const abandoned = llm.abandoned.length;
         const logged = brain.output().length;
@@ -544,9 +534,7 @@ async function mastraBrainFailures() {
 }
 
 try {
-  await selfHostSip();
-  await mastraBrain();
-  await mastraBrainFailures();
+  await Promise.all([selfHostSip(), mastraBrain().then(mastraBrainFailures)]);
   console.log(`Reference examples smoke passed in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
 } catch (error) {
   console.error(`Reference examples smoke FAILED: ${error instanceof Error ? error.message : String(error)}`);

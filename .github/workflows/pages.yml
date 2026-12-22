@@ -39,22 +39,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: node
-        name: Check preinstalled Node 24
-        run: |
-          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: ${{ steps.node.outputs.ready != 'true' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - id: website-modules
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: website/node_modules
-          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      # Node 24 and the installed modules, side by side: one after the other they took as long as
+      # everything else here. setup-node cannot run in a parallel group (.github/AGENTS.md), so the
+      # archive comes from nodejs.org, held to the checksum in the release's SHASUMS256.txt: change the
+      # two together.
+      - parallel:
+          - id: node
+            env:
+              NODE: node-v24.24.0-linux-x64
+              SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+            run: |
+              if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then exit; fi
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+              echo "$SHA256  node.tar.gz" | sha256sum -c -
+              tar -xzf node.tar.gz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
+          - id: website-modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: website/node_modules
+              key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - if: ${{ steps.node.outputs.dir != '' }}
+        env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+      - run: node --version | grep -F v24.
       - id: website-install
         if: ${{ steps.website-modules.outputs.cache-hit != 'true' }}
         run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
