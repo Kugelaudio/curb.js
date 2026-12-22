@@ -136,6 +136,7 @@ Kugel Ear 1.
 | `dictionaryIds` | `number[]` | every active dictionary | Dictionaries used as vocabulary; `[]` for none |
 | `projectId` | `number` | the key's project | The project whose dictionaries apply |
 | `revisionWaitMs` | `number` | `2000` | How long, in ms, a turn waits for the service's second, more accurate pass before the agent answers from the first. Lower answers sooner, but a turn whose second pass comes later is taken as first heard, which costs long turns, names and numbers most |
+| `speakerLabels` | `boolean` | `false` | Marks who spoke in each caller turn of the call record, see [Speaker labels](#speaker-labels) |
 
 ## `kugelaudio.tts(options?)`
 
@@ -173,10 +174,35 @@ export const agent = defineAgent({
 });
 ```
 
+## Speaker labels
+
+When several people share the caller's side of a call (a couple on speakerphone, a colleague who
+takes over the phone), `speakerLabels: true` records who said what:
+
+```tsx
+stt: kugelaudio.stt({ speakerLabels: true }),
+```
+
+Each caller turn in the call record then says who spoke: `S1`, `S2` and so on, in the order they
+were first heard. A turn in which more than one person spoke is also split into each person's words.
+Your after-call code reads them as [`speaker_label` and `speaker_parts`](./after-call-code.md), and
+your own host as the [`curb.speakers`](./host-protocol.md) event.
+
+- The labels arrive a few seconds after the words, so they never slow down a reply, and the agent
+  itself does not see them. A turn at the very end of a call can stay without one.
+- A label belongs to one call. `S1` in two calls is not the same person, and no name is known.
+- If the connection to speech-to-text drops during a call, people heard after it get new labels, so
+  one person can have two. Two people never share one because of it.
+- They need KugelAudio to decide when the caller has finished, which is the default. With
+  `endOfTurn: "pause"` the agent refuses to start and says so.
+- Who spoke when is personal data about everyone on the line. Tell callers, as you do about the
+  transcript.
+
 ## Version history
 
 | Version | Changes |
 |---|---|
+| v1.41.0 | `kugelaudio.stt()` takes `speakerLabels` |
 | v1.39.0 | `kugelaudio.s2s()` added: KugelAudio Fluid as `<Agent s2s>`, on `KUGELAUDIO_API_KEY` or `npx curb login` |
 | v1.36.0 | `kugelaudio.turn()` added: KugelTurn and its level, named in `defineAgent({ turnTaking })` |
 | v1.36.0 | With `defineAgent({ turnTaking: { endOfTurn: "pause" } })`, `kugelaudio.stt()` leaves the end of a turn to Curb's voice detector |

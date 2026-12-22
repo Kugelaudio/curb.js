@@ -23,7 +23,8 @@ export type { ConversationBody, HostRecordBody };
 export type HostRecordMessage = Omit<HostRecordBody, "type" | "seq" | "at">;
 
 export interface CallReporter {
-  turn(turn: { speaker: "caller" | "agent"; text: string; final: boolean }): void;
+  /** `id` names the turn for the `curb.speakers` events that follow it. */
+  turn(turn: { speaker: "caller" | "agent"; text: string; final: boolean; id?: string }): void;
   /** `name` is the half after `curb.`; the namespace is added here so it cannot be forgotten. */
   event(name: string, payload: Record<string, unknown>, durationMs?: number): void;
   /** Writes the terminal record. Never rejects. */

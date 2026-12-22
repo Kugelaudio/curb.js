@@ -162,7 +162,7 @@ Record classes:
 
 | `class` | `producer` | `body` |
 |---|---|---|
-| `conversation` | the session id | `{type: "turn", seq, at, speaker: "caller" \| "agent", text, final}` or `{type: "event", seq, at, kind: "curb.<name>", durationMs?, payload}` |
+| `conversation` | the session id | `{type: "turn", seq, at, speaker: "caller" \| "agent", text, final, id?}` or `{type: "event", seq, at, kind: "curb.<name>", durationMs?, payload}` |
 | `lifecycle` | `runner` | `{event, ...}`: `ready{address, maxSessions, warmupMs}`, `call-started{session, room}`, `call-stopping{session, reason}`, `first-audio{session, monotonicMs, sinceStartMs}`, `draining{signal?, active}`, `ended{reason}` |
 | `host` | the session id | `{type: "host", seq, at, id, name, payload, expectsReply, inReplyTo?}`, a message from the agent to its host |
 
@@ -193,6 +193,7 @@ record writes none of them.
 | `curb.voice_reply_audio_started` | right before the first frame of each segment of the agent's voice leaves the agent: every frame from there to the end of that reply's audio is this reply | `{replyId, speechId}`: `replyId` is unique within the call and never reused or changed, and it is what the two events below and a relay's `reply_audio` name. A reply that speaks again after a tool call has one segment per step: the first is the speech's ID, the next ones `<speechId>.2`, `<speechId>.3`. `speechId` is LiveKit's speech, or `null` for audio no speech played (its `replyId` is then `reply_<n>`) |
 | `curb.voice_false_interruption` | a reply paused because the detector heard the caller, and no words were transcribed before LiveKit's false-interruption timeout | `{resumed, replyId}`: `resumed` is `true` when the reply was resumed where it paused and played on, `false` when it could not be (the reply had already ended or been replaced, or the audio output cannot pause), so it stays stopped. `replyId` is the reply whose audio the pause stopped, or `null` when no reply's audio was playing or held back by it |
 | `curb.voice_reply_interrupted` | an agent reply was committed to the conversation without having played to its end | `{replyId}`: the reply whose audio was cut, as the audio output reported its playout; `null` when none of this reply's audio was cut playing (it was stopped before it spoke, or before the step after its tool call spoke). Fires for every interrupted reply, whatever stopped it: the caller speaking over it, a message typed during the call, or the agent's own interruption when a transfer hands the call over. Never for a reply that played to its end |
+| `curb.speakers` | who spoke in a caller turn, a few seconds after the turn, only when the agent's `kugelaudio.stt()` sets `speakerLabels: true` | `{turnId, speaker, parts?}` (`SpeakersEventPayload` in the schema): `turnId` is the turn's `id`, `speaker` who spoke most of it (`"S1"`, `"S2"`, …), `parts` each person's words in order (`{speaker, text}`, `speaker: null` where nobody was recognised), only when more than one person spoke. Can come twice for one turn: the last one counts |
 | `curb.messages` | once, just before `curb.ended`, only when something is non-zero | `{undeliveredToClient: {[key]: n}, refusedQueuedHostMessages: n}` |
 | `curb.ended` | last | `{reason}` |
 
@@ -261,8 +262,9 @@ runner's own terminal record is lifecycle `ended`, written before the listener c
 Decode every answer and every stream line against the matching `$defs` type of
 `protocol.schema.json`, and run your decoder over the fixtures: each file under
 `protocol-fixtures/valid/` must decode as the type its name starts with, and each file
-under `protocol-fixtures/invalid/` must be refused. `ToolEventPayload` is the one type that is
-not a line or an answer: it is the `payload` of a `curb.tool` event. The schema never forbids unknown
+under `protocol-fixtures/invalid/` must be refused. `ToolEventPayload` and
+`SpeakersEventPayload` are the two types that are not a line or an answer: each is the `payload`
+of its event, `curb.tool` and `curb.speakers`. The schema never forbids unknown
 properties; keep your decoder that lenient, so a newer runner's additions do not break it.
 
 The Curb repository runs this end to end on every change (`npm run smoke:self-host`): it

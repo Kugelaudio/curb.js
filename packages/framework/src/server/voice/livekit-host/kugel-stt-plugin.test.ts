@@ -1,5 +1,6 @@
 import { initializeLogger, stt } from "@livekit/agents";
 import { AudioFrame } from "@livekit/rtc-node";
+import { turnLabels, type TurnSpeakers } from "./speaker-labels.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -609,6 +610,93 @@ describe("kugel stt plugin", () => {
       await call.close();
       expect(finals(call.events)).toEqual(["Auf Wiederhören."]);
       expect(call.errors).toEqual([]);
+    });
+  });
+
+  describe("with speakerLabels", () => {
+    const labelled = (text: string, turn: number) => ({ ...final(text), turn_index: turn, speaker: null });
+    const labels = (turn: number, speaker: string | null, ...parts: [string | null, string][]) => ({
+      type: "speaker_labels",
+      turn_index: turn,
+      speaker,
+      speaker_segments: [],
+      speaker_parts: parts.map(([who, text]) => ({ speaker: who, text, start_s: 0, end_s: 1 })),
+    });
+    /** Every answer the labels of the nth final gave, in order. */
+    const answers = (events: stt.SpeechEvent[], nth: number): TurnSpeakers[] => {
+      const heard: TurnSpeakers[] = [];
+      const finals = events.filter((event) => event.type === stt.SpeechEventType.FINAL_TRANSCRIPT);
+      turnLabels.get(finals[nth]!)!.listen((speakers) => heard.push(speakers));
+      return heard;
+    };
+    const finals = (events: stt.SpeechEvent[]) =>
+      events.filter((event) => event.type === stt.SpeechEventType.FINAL_TRANSCRIPT).length;
+
+    it("asks for labels only when set, and refuses them when the session ends the turn", () => {
+      expect(kugelSttConfigFrame({ ...config, speakerLabels: true })).toMatchObject({ speaker_labels: true });
+      expect(kugelSttConfigFrame({ ...config, speakerLabels: false })).not.toHaveProperty("speaker_labels");
+      expect(() => new KugelSTT({ ...config, speakerLabels: "yes" as never })).toThrow("is true or false");
+      expect(() => new KugelSTT({ ...config, speakerLabels: true, sessionEndsTurn: true })).toThrow("drop speakerLabels");
+    });
+
+    it("hands the turn over at once and fills in who spoke when the labels settle, the last answer counting", async () => {
+      const call = open({ speakerLabels: true });
+      await server.send(labelled("Guten Tag. Hallo.", 0));
+      await server.send(revision("Guten Tag. Hallo auch."));
+      await server.until(() => finals(call.events) === 1);
+      const heard = answers(call.events, 0);
+      expect(heard).toEqual([]);
+      await server.send(labels(0, "S1", ["S1", "Guten Tag."], ["S2", "Hallo."]));
+      await server.send(labels(0, "S1", ["S1", "Guten Tag."], ["S2", "Hallo auch."]));
+      await server.until(() => heard.length === 2);
+      expect(heard[1]).toEqual({
+        speaker: "S1",
+        parts: [{ speaker: "S1", text: "Guten Tag." }, { speaker: "S2", text: "Hallo auch." }],
+      });
+      await call.close();
+    });
+
+    it("keeps labels that settle before the turn does, and leaves parts out for one speaker", async () => {
+      const call = open({ speakerLabels: true, revisionWaitMs: 60_000 });
+      await server.send(labelled("Ja.", 0));
+      await server.send(labels(0, "S2", ["S2", "Ja."]));
+      await server.send(revision("Ja."));
+      await server.until(() => finals(call.events) === 1);
+      expect(answers(call.events, 0)).toEqual([{ speaker: "S2" }]);
+      await call.close();
+    });
+
+    it("says nothing for a turn nobody was heard in, and goes on when labels stop", async () => {
+      const call = open({ speakerLabels: true });
+      await server.send(labelled("Eins.", 0));
+      await server.send(revision("Eins."));
+      await server.send(labels(0, null, [null, "Eins."]));
+      await server.send({ type: "speaker_labels_stopped" });
+      await server.send(final("Zwei."));
+      await server.send(revision("Zwei."));
+      await server.until(() => finals(call.events) === 2);
+      expect(answers(call.events, 0)).toEqual([]);
+      await call.close();
+      expect(call.errors).toEqual([]);
+    });
+
+    it("never gives two people the same label across a reconnect", async () => {
+      const call = open({ speakerLabels: true }, 1);
+      await server.send(labelled("Eins.", 0));
+      await server.send(revision("Eins."));
+      await server.send(labels(0, "S2", ["S2", "Eins."]));
+      await server.until(() => finals(call.events) === 1);
+      server.close(1012);
+      await server.until(() => server.connections === 2 && server.receivedBy[1]!.length > 0);
+      await server.send(labelled("Zwei.", 0));
+      await server.send(revision("Zwei."));
+      await server.send(labels(0, "S1", ["S1", "Zwei."]));
+      await server.until(() => finals(call.events) === 2);
+      const second = answers(call.events, 1);
+      await server.until(() => second.length === 1);
+      expect(answers(call.events, 0)).toEqual([{ speaker: "S2" }]);
+      expect(second).toEqual([{ speaker: "S3" }]);
+      await call.close();
     });
   });
 

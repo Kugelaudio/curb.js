@@ -5,6 +5,8 @@ import type { AgentRunRequest, AgentRunResponse, AgentTurnStreamEvent } from "..
 import { createInsuranceDemoRuntime } from "../../../test-fixtures/insurance-runtime.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import { AudioFrame } from "@livekit/rtc-node";
+import { stt } from "@livekit/agents";
+import { TurnLabels, turnLabels } from "./speaker-labels.js";
 import { CurbVoiceAgent } from "./curb-agent.js";
 import { ConversationClips } from "./clip-store.js";
 
@@ -157,6 +159,32 @@ describe("turn cancellation and failures", () => {
 });
 
 describe("STT recreation with the clip tap", () => {
+  it("reports who spoke after the turn itself, under the turn's id, and gives an unlabelled turn no id", async () => {
+    const said = (text: string) =>
+      ({ type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [{ text }] }) as unknown as stt.SpeechEvent;
+    const [labelled, plain] = [said("Can you hear me? Yes."), said("Goodbye.")];
+    const labels = new TurnLabels();
+    turnLabels.set(labelled, labels);
+    const base = Object.getPrototypeOf(CurbVoiceAgent.prototype) as { sttNode: (...args: unknown[]) => unknown };
+    const sttNode = vi.spyOn(base, "sttNode").mockImplementation(async () =>
+      new ReadableStream({ start(out) { out.enqueue(labelled); out.enqueue(plain); out.close(); } }));
+    try {
+      const reporter = { event: vi.fn(), turn: vi.fn(), async finish() {}, undelivered: 0 } satisfies CallReporter;
+      const agent = new CurbVoiceAgent({ instructions: "Test agent", reporter, async *runTurn() {} });
+      const node = (await agent.sttNode(new ReadableStream<AudioFrame>() as never, {})) as ReadableStream;
+      for (const reader = node.getReader(); !(await reader.read()).done; ) { /* Drain the real reporting path. */ }
+      const [first, second] = reporter.turn.mock.calls.map(([turn]) => turn as Record<string, unknown>);
+      expect(first).toEqual({ speaker: "caller", text: "Can you hear me? Yes.", final: true, id: expect.any(String) });
+      expect(second).toEqual({ speaker: "caller", text: "Goodbye.", final: true });
+      expect(reporter.event).not.toHaveBeenCalled();
+      const speakers = { speaker: "S1", parts: [{ speaker: "S1", text: "Can you hear me?" }, { speaker: "S2", text: "Yes." }] };
+      labels.set(speakers);
+      expect(reporter.event).toHaveBeenCalledExactlyOnceWith("speakers", { turnId: first!.id, ...speakers });
+    } finally {
+      sttNode.mockRestore();
+    }
+  });
+
   const frame = () => new AudioFrame(new Int16Array(160), 16000, 1, 160);
 
   it("leaves the call's audio unlocked when an STT node fails, so the recreated stream reads it", async () => {
