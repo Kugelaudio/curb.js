@@ -13,7 +13,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { setting } from "./env";
 import { brains } from "./mastra";
-import { runTurn, type BridgeEvent, type ChatRequest } from "./openai-bridge";
+import { parseChatRequest, runTurn, type BridgeEvent, type ChatRequest } from "./openai-bridge";
 
 function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -32,10 +32,9 @@ async function readJson(req: IncomingMessage): Promise<ChatRequest> {
   } catch {
     throw new BadRequest("The request body is not JSON. Send an OpenAI chat completion request.");
   }
-  if (typeof request !== "object" || request === null || typeof (request as ChatRequest).model !== "string") {
-    throw new BadRequest('The request has no "model". Send an OpenAI chat completion request.');
-  }
-  return request as ChatRequest;
+  const parsed = parseChatRequest(request);
+  if (!parsed.ok) throw new BadRequest(`The request is not a chat completion request the bridge can run: ${parsed.error}.`);
+  return parsed.request;
 }
 
 function toolCall(event: Extract<BridgeEvent, { type: "tool_call" }>) {
