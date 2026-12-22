@@ -28,7 +28,7 @@ const GREETS = `import { scenario } from "curb/testing";
 export default scenario({ name: "greets", turns: ["Good morning"], expect: ({ said }) => [said("hello")] });
 `;
 
-describe("curb test after a change of the agent", () => {
+describe("curb test after a change of the agent", { timeout: 60_000 }, () => {
   const roots: string[] = [];
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

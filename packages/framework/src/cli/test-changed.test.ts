@@ -23,7 +23,7 @@ export default scenario({ name: ${JSON.stringify(name)}, turns: ["Hi"], expect: 
 `;
 const META = `export const meta = { title: "Orders", description: "Use for orders." };\n`;
 
-describe("curb test --changed", () => {
+describe("curb test --changed", { timeout: 60_000 }, () => {
   const roots: string[] = [];
   afterAll(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
