@@ -444,8 +444,9 @@ jobs:
             env:
               FILES: ${{ steps.decide.outputs.files_framework }}
             run: |
-              if [ -z "$FILES" ]; then exec npm test --workspace packages/framework; fi
-              exec npm test --workspace packages/framework -- $FILES
+              # Not through npm: it starts cmd.exe on Windows, which takes 8,191 characters and not every file name.
+              cd packages/framework
+              exec node ../../node_modules/vitest/vitest.mjs run $FILES
           - id: scaffolders
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
             run: npm test --workspace packages/create-curb.js

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -201,10 +201,23 @@ test("the Windows tests a pull request leaves out run before every release and e
   assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
+  assert.match(release, /working-directory: packages\/framework\n +run: node \S+vitest\.mjs run \$FILES\n/);
+  assert.match(release, /run: npm test --workspace packages\/create-curb\.js\n/);
   for (const suite of ["framework", "create-curb.js"]) {
-    assert.match(release, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}( -- \\$FILES)?\n`));
     assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
   }
+});
+
+test("the Windows jobs hand vitest its file list without cmd.exe, within what Windows takes", () => {
+  // npm runs a script through cmd.exe, which fails over 8,191 characters; a process takes 32,767.
+  for (const [file, name] of [["test.yml", "windows"], ["publish.yml", "windows"]]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    const job = text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
+    assert.match(job, /node \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs run \$FILES\n/, file);
+    assert.doesNotMatch(job, /npm test [^\n]*\$FILES/, file);
+  }
+  const { unit, integration } = frameworkFileGroups();
+  assert.ok([...unit, ...integration].join(" ").length < 30_000, "pass the files another way before Windows refuses them");
 });
 
 test("the workflows restore and save the directory vitest keeps its module cache in", () => {

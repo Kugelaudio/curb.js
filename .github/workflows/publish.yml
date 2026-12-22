@@ -345,7 +345,9 @@ jobs:
             # files_framework names the files left to run, and is empty when that is all of them.
             env:
               FILES: ${{ steps.decide.outputs.files_framework }}
-            run: npm test --workspace packages/framework -- $FILES
+            # Not through npm: it starts cmd.exe on Windows, which takes 8,191 characters and not every file name.
+            working-directory: packages/framework
+            run: node ../../node_modules/vitest/vitest.mjs run $FILES
           - id: scaffolders
             if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
             run: npm test --workspace packages/create-curb.js
