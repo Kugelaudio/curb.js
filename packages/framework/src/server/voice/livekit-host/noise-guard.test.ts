@@ -128,10 +128,10 @@ describe("the noise guard", () => {
 
   it("turns a final whose interim was shown into an empty interim, which clears it", async () => {
     const line = await opened();
-    // Its interim came while the agent was quiet, so it was shown; the reply began before its final.
-    await line.hear(320, below(MARGIN_DB + 4));
+    // Its interim came before anything was heard over a reply, so it was shown; the words its
+    // final has were heard over the reply.
     expect(line.transcript(transcript("and then", INTERIM_TRANSCRIPT))).toHaveLength(1);
-    await line.hear(640, below(MARGIN_DB + 4), { replying: true });
+    await line.hear(640, below(MARGIN_DB + 4), { speech: false, replying: true });
     expect(line.transcript(transcript("and then we moved the meeting to Thursday"))).toMatchObject([{ type: INTERIM_TRANSCRIPT, alternatives: [{ text: "" }] }]);
   });
 
@@ -210,6 +210,50 @@ describe("the noise guard", () => {
     it("still drops background speech heard over a reply whose final arrives after it ended", async () => {
       const line = await opened();
       await line.hear(1000, below(MARGIN_DB + 4), { replying: true });
+      line.stopReply();
+      await line.hear(256, 0);
+      expect(line.transcript(transcript("and then", INTERIM_TRANSCRIPT))).toEqual([]);
+      expect(line.transcript(transcript("and then we moved the meeting"))).toEqual([]);
+    });
+
+    for (const [when, ms] of [
+      ["right after", 64],
+      ["seconds after", 3000],
+    ] as const) {
+      it(`answers quiet words the detector missed, said ${when} a reply ended`, async () => {
+        const line = await opened();
+        await line.hear(640, 0, { replying: true });
+        line.stopReply();
+        await line.hear(ms, 0);
+        await line.hear(320, below(MARGIN_DB + 4), { speech: false });
+        await line.hear(128, 0);
+        expect(line.transcript(transcript("no", INTERIM_TRANSCRIPT))).toHaveLength(1);
+        expect(line.transcript(transcript("no"))).toHaveLength(1);
+      });
+    }
+
+    it("answers quiet words the detector missed before a reply, whose final arrives during it", async () => {
+      const line = await opened();
+      await line.hear(320, below(MARGIN_DB + 4), { speech: false });
+      await line.hear(128, 0);
+      await line.hear(320, 0, { replying: true });
+      expect(line.transcript(transcript("no"))).toHaveLength(1);
+    });
+
+    it("answers a short quiet answer after speech over the reply that got no transcript", async () => {
+      const line = await opened();
+      // A cough over the reply, never written down.
+      await line.hear(640, below(MARGIN_DB + 4), { replying: true });
+      await line.hear(128, 0, { replying: true });
+      line.stopReply();
+      await line.hear(96, below(MARGIN_DB + 4));
+      await line.hear(256, 0);
+      expect(line.transcript(transcript("no"))).toHaveLength(1);
+    });
+
+    it("still drops words the detector missed over a reply, whose final arrives after it ended", async () => {
+      const line = await opened();
+      await line.hear(640, below(MARGIN_DB + 4), { speech: false, replying: true });
       line.stopReply();
       await line.hear(256, 0);
       expect(line.transcript(transcript("and then", INTERIM_TRANSCRIPT))).toEqual([]);

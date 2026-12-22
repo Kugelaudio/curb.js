@@ -41,8 +41,12 @@ const LEARN_FROM_MS = 200;
  * agent's voice coming back loud just after a reply, does not move it, and a caller who does
  * get louder moves it once most of these were louder. */
 const LEVELS_KEPT = 5;
-/** Speech heard while the agent was quiet, at least this long, is the caller answering. */
-const ANSWER_MS = 160;
+/** Sound this far above the microphone's floor, heard while the agent was quiet, may be words
+ * the detector missed: words after it are not held back. */
+const SOUND_DB = 10;
+/** How fast the floor follows a room getting louder, per detector window: about 1 dB a second.
+ * It follows a quieter room at once. */
+const FLOOR_RISE_DB = 0.03;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
 
@@ -93,6 +97,10 @@ export function createNoiseGuard(): NoiseGuard {
   let speaking = false;
   /** The agent's voice played, against a known caller level, since the last final. */
   let playedSinceFinal = false;
+  /** The microphone's level with nobody near it, in dBFS. */
+  let floorDb = Infinity;
+  /** Sound above the floor was heard while the agent was quiet, since the last final. */
+  let quietSoundSinceFinal = false;
   /** The stretches of speech that ended since the last final. */
   let heard: Stretch[] = [];
   let recent: Window[] = [];
@@ -145,6 +153,8 @@ export function createNoiseGuard(): NoiseGuard {
     recent.push(window);
     if (recent.length > RECENT_WINDOWS) recent = recent.slice(-RECENT_WINDOWS);
     nearFor = isNear(window) ? nearFor + window.ms : 0;
+    if (!speaking && window.db >= floorDb + SOUND_DB) quietSoundSinceFinal = true;
+    floorDb = Math.min(window.db, floorDb + FLOOR_RISE_DB);
     if (nearFor >= NEAR_MS) {
       nearSinceFinal = true;
       if (current !== null) current.near = true;
@@ -199,16 +209,17 @@ export function createNoiseGuard(): NoiseGuard {
     speaking = false;
   };
 
-  /** The speech behind a transcript was heard over the agent's voice, against the caller's
-   * level, and none of it came near that level. */
+  /** Everything since the last final the transcript's words can have come from was heard over
+   * the agent's voice, against the caller's known level, and none of it came near that level.
+   * Words that may have been heard while the agent was quiet go through: any speech the
+   * detector heard then, however short, and any sound above the floor it did not call speech. */
   const background = () => {
-    if (callerDb === null || nearSinceFinal) return false;
+    if (callerDb === null || nearSinceFinal || quietSoundSinceFinal) return false;
     const stretches = current === null ? heard : [...heard, current];
-    // Words the detector heard no speech under: judged by whether the agent played meanwhile.
-    if (stretches.length === 0) return playedSinceFinal;
-    const caller = (stretch: Stretch) => stretch.near || !stretch.levelKnown || (!stretch.overReply && stretch.speechMs >= ANSWER_MS);
-    if (stretches.some(caller)) return false;
-    return stretches.some((stretch) => stretch.overReply);
+    if (stretches.some((stretch) => stretch.near || !stretch.levelKnown || !stretch.overReply)) return false;
+    // Words the detector heard no speech under, with nothing but the floor while the agent was
+    // quiet: they were said over it.
+    return stretches.length > 0 || playedSinceFinal;
   };
 
   class GuardedOutput extends voice.AudioOutput {
@@ -256,6 +267,7 @@ export function createNoiseGuard(): NoiseGuard {
       nearSinceFinal = current?.near ?? false;
       heard = [];
       playedSinceFinal = speaking && callerDb !== null;
+      quietSoundSinceFinal = false;
       const shown = interimShown;
       interimShown = false;
       if (!fromBackground) return [event];
