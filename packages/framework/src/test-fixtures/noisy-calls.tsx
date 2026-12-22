@@ -1,15 +1,15 @@
 import { initializeLogger, stt, tokenize, tts } from "@livekit/agents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { AgentSession } from "../../../agent-session.js";
-import type { CallReporter } from "../../../hosted/call-reporter.js";
-import { Agent, AgentSiteRuntime, SystemPrompt } from "../../../index.js";
-import { RELAY_VOICE_SAMPLE_RATE } from "../../../relay-wire.js";
-import { atLevel, babble, colleague, COLLEAGUES, office } from "../../../test-fixtures/noisy-microphone.js";
-import { BROWSER, FakeRelay, PHONE, SilentTTS } from "../../../test-fixtures/relay-voice.js";
-import { AGENT, CALLER, mixed, pcm16, resampled, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
-import type { VoiceProviders } from "../providers.js";
-import { openRelayCall } from "../relay-host/relay-call-room.js";
-import { loadSileroVad, startVoiceAgent } from "./host.js";
+import { AgentSession } from "../agent-session.js";
+import type { CallReporter } from "../hosted/call-reporter.js";
+import { Agent, AgentSiteRuntime, SystemPrompt } from "../index.js";
+import { RELAY_VOICE_SAMPLE_RATE } from "../relay-wire.js";
+import { atLevel, babble, colleague, COLLEAGUES, office } from "./noisy-microphone.js";
+import { BROWSER, FakeRelay, PHONE, SilentTTS } from "./relay-voice.js";
+import { AGENT, CALLER, mixed, pcm16, resampled, returned, speech, startingAt, VOICE_RATE } from "./synthetic-voice.js";
+import { loadSileroVad, startVoiceAgent } from "../server/voice/livekit-host/host.js";
+import type { VoiceProviders } from "../server/voice/providers.js";
+import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
 
 /**
  * A caller in an office, on LiveKit's real `AgentSession` with the real Silero detector the
@@ -21,11 +21,16 @@ import { loadSileroVad, startVoiceAgent } from "./host.js";
  * the caller's level is dropped.
  *
  * Every sound is made from numbers (`noisy-microphone.ts`, `synthetic-voice.ts`), so each run
- * hears the same room. With `BARGE_IN_REPORT=1` the file prints what each case did.
+ * hears the same room. With `BARGE_IN_REPORT=1` each file prints what each case did.
+ *
+ * The calls run on real time, so nearly all of a case is waiting, and the cases run side by side.
+ * Browser and phone calls are a test file each (`noisy-microphone-browser.test.tsx` and
+ * `noisy-microphone-phone.test.tsx`), so two workers share the detector's work: one thread running
+ * every case would be busy all the time and its calls would fall behind.
  */
 
 process.on("unhandledRejection", (reason) => {
-  process.stderr.write(`[noisy-microphone.test] unhandled rejection: ${String(reason)}\n`);
+  process.stderr.write(`[noisy-calls] unhandled rejection: ${String(reason)}\n`);
 });
 
 const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn, { interval: 5, timeout });
@@ -33,6 +38,22 @@ const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn,
  * side on a loaded machine, and a turn that comes sooner ends the wait sooner. */
 const TURN_MS = 10_000;
 const reply = speech(AGENT, 11, 5000);
+const replyAudio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
+/** The detector, loaded once: calls on one runner share it too, each with a stream of its own. */
+let detector: ReturnType<typeof loadSileroVad> | undefined;
+const sharedVad = () =>
+  (detector ??= loadSileroVad().then((vad) => {
+    // Each call listens to it until it ends, and more than ten run at once.
+    vad.setMaxListeners(0);
+    return vad;
+  }));
+/** A room's sound, made once for the calls with the guard and without it. */
+const rooms = new Map<string, Int16Array>();
+function roomSound(name: string, make: () => Float32Array): Int16Array {
+  let sound = rooms.get(name);
+  if (!sound) rooms.set(name, (sound = pcm16(make())));
+  return sound;
+}
 /** The caller's own voice, as the phone hears it from their mouth. */
 const voice = (words: number, ms: number) => speech(CALLER, words, ms);
 const OPENING = voice(21, 1600);
@@ -45,10 +66,7 @@ const scaled = (signal: Float32Array, gain: number) => signal.map((sample) => sa
 type Result = { guard: string; path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null; stoppedByFinal?: boolean };
 const results: Result[] = [];
 
-const PATHS = [
-  ["browser", BROWSER],
-  ["phone", PHONE],
-] as const;
+const PATHS = { browser: BROWSER, phone: PHONE };
 
 /** Each case runs with the noise guard turned on, and unset: a call that does not turn it on
  * interrupts as it did before there was one. */
@@ -57,7 +75,9 @@ const GUARDS = [
   ["unset", {}],
 ] as const;
 
-describe("a caller in an office while the agent speaks", () => {
+/** The cases of calls that come in on `path`. */
+export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an office while the agent speaks", () => {
+  const participant = PATHS[path];
   let spies: { mockRestore(): void }[] = [];
   beforeAll(() => {
     initializeLogger({ pretty: false, level: "silent" });
@@ -94,7 +114,7 @@ describe("a caller in an office while the agent speaks", () => {
     const heard = async (text: string) => (await stream).value.sendFakeTranscript(text, true);
     const agentVoice = new SilentTTS();
     agentVoice.ms = 5000;
-    agentVoice.audio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
+    agentVoice.audio = replyAudio;
     // A plain list, not a `vi.fn`: the suite restores mocks as each test starts, which would wipe
     // the record of a call still running beside it.
     const turns: Parameters<CallReporter["turn"]>[0][] = [];
@@ -109,7 +129,7 @@ describe("a caller in an office while the agent speaks", () => {
         tts: new tts.StreamAdapter(agentVoice, new tokenize.basic.SentenceTokenizer()),
         descriptors: runtime.settings.current(),
       } as unknown as VoiceProviders,
-      vad: await loadSileroVad(),
+      vad: await sharedVad(),
       env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100", ...guardEnv },
       pipeline: { session: (current) => ({ ...current, aecWarmupDuration: null }) },
       reporter: { event: () => {}, turn: (turn) => void turns.push(turn), finish: async () => {}, undelivered: 0 },
@@ -130,7 +150,7 @@ describe("a caller in an office while the agent speaks", () => {
     return { relay, heard, newTurns, cleanup };
   }
 
-  describe.each(GUARDS.flatMap(([guard, guardEnv]) => PATHS.map(([path, participant]) => [`${path} call, noise guard ${guard}`, guard, guardEnv, path, participant] as const)))("on a %s", (_label, guard, guardEnv, path, participant) => {
+  describe.concurrent.each(GUARDS.map(([guard, guardEnv]) => [`${path} call, noise guard ${guard}`, guard, guardEnv] as const))("on a %s", (_label, guard, guardEnv) => {
     const ECHO = "the agent's own voice coming back distorted, 12 dB below, under office noise";
     /** What the microphone picks up while nobody near it speaks, for about four seconds, and
      * whether a speech-to-text would find words in it. */
@@ -148,7 +168,7 @@ describe("a caller in an office while the agent speaks", () => {
       async (_name, words, make, seed) => {
         const ctx = await setupReply(participant, 1, guardEnv);
         try {
-          await ctx.relay.microphone(pcm16(make(seed)));
+          await ctx.relay.microphone(roomSound(_name, () => make(seed)));
           await ctx.relay.microphone(pcm16(silence(600)));
           // The sound alone.
           const stopped = ctx.relay.count("audio_clear") > 0;
@@ -197,10 +217,10 @@ describe("a caller in an office while the agent speaks", () => {
           const onsetMs = 400;
           const said = scaled(words, level * drop);
           // The words, and the 300 ms a speech-to-text waits after them before its final.
-          const spoken = mixed(background(7), startingAt(onsetMs, said), silence(onsetMs + (said.length * 1000) / VOICE_RATE + 300));
+          const spoken = roomSound(name, () => mixed(background(7), startingAt(onsetMs, said), silence(onsetMs + (said.length * 1000) / VOICE_RATE + 300)));
           const sentAt = performance.now();
           // Either the detector stops the reply while the caller speaks, or the final does.
-          await ctx.relay.microphone(pcm16(spoken));
+          await ctx.relay.microphone(spoken);
           await ctx.heard("stop, wait a moment");
           await waitFor(() => expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0), 2000).catch(() => undefined);
           const stopped = ctx.relay.count("audio_clear") > 0;

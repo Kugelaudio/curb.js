@@ -37,7 +37,7 @@ import type { EchoGuard } from "./echo-guard.js";
  * 32 ms detector windows. A keystroke, a knock or one syllable from across the room is shorter. */
 export const MIN_SPEECH_MS = 128;
 /** The level, in dBFS, speech over the agent's voice has to reach over `minSpeechMs` to interrupt
- * it: the lower median of its detector windows. Measured on `noisy-microphone.test.tsx`, over
+ * it: the lower median of its detector windows. Measured on `noisy-calls.tsx`, over
  * 128 ms: the caller reaches -20.4 dBFS or more (at the level they opened the call at, about
  * -14 dBFS, and 5 or 6 dB quieter), colleagues 12 dB and more below them -22.6 dBFS at most,
  * office noise -32.8 dBFS. */
