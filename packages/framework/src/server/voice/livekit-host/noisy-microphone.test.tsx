@@ -83,7 +83,9 @@ describe("a caller in an office while the agent speaks", () => {
     const agentVoice = new SilentTTS();
     agentVoice.ms = 5000;
     agentVoice.audio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
-    const turn = vi.fn<CallReporter["turn"]>();
+    // A plain list, not a `vi.fn`: the suite restores mocks as each test starts, which would wipe
+    // the record of a call still running beside it.
+    const turns: Parameters<CallReporter["turn"]>[0][] = [];
     const { room } = await openRelayCall(await relay.listen(), "secret-token");
     const started = startVoiceAgent({
       room,
@@ -98,7 +100,7 @@ describe("a caller in an office while the agent speaks", () => {
       vad: await loadSileroVad(),
       env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100" },
       pipeline: { session: (current) => ({ ...current, aecWarmupDuration: null }) },
-      reporter: { event: vi.fn(), turn, finish: async () => {}, undelivered: 0 },
+      reporter: { event: () => {}, turn: (turn) => void turns.push(turn), finish: async () => {}, undelivered: 0 },
     });
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
@@ -108,7 +110,7 @@ describe("a caller in an office while the agent speaks", () => {
     const handle = await started;
     await waitFor(() => expect(relay.voiceFrames).toBeGreaterThan(0));
     /** What the caller said after the opening, as the call's record has it. */
-    const newTurns = () => turn.mock.calls.filter(([{ speaker, text }]) => speaker === "caller" && text !== "How does it work?").map(([{ text }]) => text);
+    const newTurns = () => turns.filter(({ speaker, text }) => speaker === "caller" && text !== "How does it work?").map(({ text }) => text);
     const cleanup = async () => {
       await handle.close();
       await relay.close();
