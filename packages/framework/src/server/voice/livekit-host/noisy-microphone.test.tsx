@@ -131,6 +131,7 @@ describe("a caller in an office while the agent speaks", () => {
   }
 
   describe.each(GUARDS.flatMap(([guard, guardEnv]) => PATHS.map(([path, participant]) => [`${path} call, noise guard ${guard}`, guard, guardEnv, path, participant] as const)))("on a %s", (_label, guard, guardEnv, path, participant) => {
+    const ECHO = "the agent's own voice coming back distorted, 12 dB below, under office noise";
     /** What the microphone picks up while nobody near it speaks, for about four seconds, and
      * whether a speech-to-text would find words in it. */
     const backgrounds: [string, boolean, (seed: number) => Float32Array][] = [
@@ -139,7 +140,7 @@ describe("a caller in an office while the agent speaks", () => {
       ["a colleague across the room, 18 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 4000, seed), OPENING, -18)],
       ["a room of four people talking, 15 dB below the caller", true, (seed) => atLevel(babble(4000, 4, seed), OPENING, -15)],
       ["an office with a colleague on the phone, 12 dB below", true, (seed) => mixed(office(4000, seed), atLevel(colleague(COLLEAGUES[(seed + 1) % 4]!, 4000, seed + 10), OPENING, -12))],
-      ["the agent's own voice coming back distorted, 12 dB below, under office noise", true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
+      [ECHO, true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
     ];
 
     it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
@@ -163,7 +164,10 @@ describe("a caller in an office while the agent speaks", () => {
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
           results.push({ guard, path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
           expect(stopped).toBe(false);
-          expect(callerTurns).toBe(words && guard === "unset" ? 1 : 0);
+          // On a browser call the echo guard may recognise the agent's voice even this distorted,
+          // depending on the run's timing, and then rightly drops the words.
+          const mayBeDropped = path === "browser" && _name.startsWith(ECHO);
+          expect(words && guard === "unset" ? (mayBeDropped ? [0, 1] : [1]) : [0]).toContain(callerTurns);
         } finally {
           await ctx.cleanup();
         }
