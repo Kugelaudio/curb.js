@@ -37,8 +37,7 @@ const transcript = (text: string, type = FINAL_TRANSCRIPT): stt.SpeechEvent => (
 /** A call on a clock of its own, fed by the window: what the microphone hears, whether the
  * detector calls it speech, and whether the agent's voice plays meanwhile. */
 function call() {
-  let clock = 0;
-  const guard = createNoiseGuard({ now: () => clock });
+  const guard = createNoiseGuard();
   const detector = new ScriptedVAD();
   const stream = guard.vad(detector).stream();
   const output = guard.output(new Speaker());
@@ -48,7 +47,6 @@ function call() {
   async function hear(ms: number, amplitude: number, { speech = amplitude > 0, replying = false } = {}) {
     const counted: number[] = [];
     for (let at = 0; at < ms; at += WINDOW_MS) {
-      clock += WINDOW_MS;
       if (replying) await output.captureFrame(new AudioFrame(new Int16Array(SAMPLES).fill(100), RATE, 1, SAMPLES));
       const frame = new AudioFrame(new Int16Array(SAMPLES).map((_, i) => (i % 2 === 0 ? amplitude : -amplitude)), RATE, 1, SAMPLES);
       const push = (type: VADEventType) =>
@@ -75,17 +73,32 @@ function call() {
     return counted;
   }
   const stopReply = () => output.onPlaybackFinished({ playbackPosition: 0, interrupted: false });
-  const later = (ms: number) => void (clock += ms);
-  return { guard, hear, stopReply, later, transcript: (event: stt.SpeechEvent) => guard.transcript(event) };
+  const cutReply = () => output.clearBuffer();
+  return { guard, hear, stopReply, cutReply, transcript: (event: stt.SpeechEvent) => guard.transcript(event) };
 }
 
-/** The caller says something on their own, which the guard learns their level from. */
+/** The caller says something on their own at `amplitude`, which the guard learns their level from. */
+async function says(line: ReturnType<typeof call>, amplitude = CALLER) {
+  await line.hear(640, amplitude);
+  await line.hear(256, 0);
+  return line.transcript(transcript("How does it work?"));
+}
+
 async function opened() {
   const line = call();
-  await line.hear(640, CALLER);
-  await line.hear(256, 0);
-  line.transcript(transcript("How does it work?"));
+  await says(line);
   return line;
+}
+
+const dbfs = (amplitude: number) => 20 * Math.log10(amplitude / 32768);
+/** 10 dB louder than the caller's ordinary voice: a shout, or the agent's voice coming back loud. */
+const LOUD = CALLER * 10 ** (10 / 20);
+
+/** The caller's ordinary "stop" over a reply counts towards an interruption and is answered. */
+async function stopsTheReply(line: ReturnType<typeof call>) {
+  const counted = await line.hear(640, CALLER, { replying: true });
+  expect(counted.at(-1)).toBeGreaterThan(0);
+  expect(line.transcript(transcript("stop"))).toHaveLength(1);
 }
 
 describe("the noise guard", () => {
@@ -150,9 +163,92 @@ describe("the noise guard", () => {
     const line = await opened();
     await line.hear(320, 0, { replying: true });
     line.stopReply();
-    line.later(1500);
+    await line.hear(1500, 0);
     await line.hear(640, below(MARGIN_DB + 4));
     expect(line.transcript(transcript("hello?"))).toHaveLength(1);
+  });
+
+  describe("judges a transcript by when its speech was heard, not when it arrives", () => {
+    it("answers the caller's first words right after the greeting, which their level was learned from", async () => {
+      const line = call();
+      await line.hear(640, 0, { replying: true });
+      line.stopReply();
+      await line.hear(320, CALLER);
+      await line.hear(256, 0);
+      expect(line.guard.callerLevel()).not.toBeNull();
+      expect(line.transcript(transcript("yes", INTERIM_TRANSCRIPT))).toHaveLength(1);
+      // Its final comes after the next reply began.
+      await line.hear(320, 0, { replying: true });
+      expect(line.transcript(transcript("yes, please"))).toHaveLength(1);
+    });
+
+    for (const [how, end] of [
+      ["ends", (line: ReturnType<typeof call>) => line.stopReply()],
+      ["is cut", (line: ReturnType<typeof call>) => line.cutReply()],
+    ] as const) {
+      it(`answers a quiet answer begun right after a reply ${how}`, async () => {
+        const line = await opened();
+        await line.hear(640, 0, { replying: true });
+        end(line);
+        await line.hear(64, 0);
+        await line.hear(480, below(MARGIN_DB + 4));
+        await line.hear(256, 0);
+        expect(line.transcript(transcript("no", INTERIM_TRANSCRIPT))).toHaveLength(1);
+        expect(line.transcript(transcript("no, the other one"))).toHaveLength(1);
+      });
+    }
+
+    it("answers quiet speech that ended before a reply began, whose final arrives during it", async () => {
+      const line = await opened();
+      await line.hear(480, below(MARGIN_DB + 4));
+      await line.hear(256, 0);
+      await line.hear(320, 0, { replying: true });
+      expect(line.transcript(transcript("and the", stt.SpeechEventType.PREFLIGHT_TRANSCRIPT))).toHaveLength(1);
+      expect(line.transcript(transcript("and the address"))).toHaveLength(1);
+    });
+
+    it("still drops background speech heard over a reply whose final arrives after it ended", async () => {
+      const line = await opened();
+      await line.hear(1000, below(MARGIN_DB + 4), { replying: true });
+      line.stopReply();
+      await line.hear(256, 0);
+      expect(line.transcript(transcript("and then", INTERIM_TRANSCRIPT))).toEqual([]);
+      expect(line.transcript(transcript("and then we moved the meeting"))).toEqual([]);
+    });
+
+    it("drops background words the detector missed only when the agent spoke since the last final", async () => {
+      const line = await opened();
+      await line.hear(640, below(MARGIN_DB + 4), { speech: false });
+      expect(line.transcript(transcript("anyway"))).toHaveLength(1);
+      await line.hear(640, below(MARGIN_DB + 4), { speech: false, replying: true });
+      expect(line.transcript(transcript("anyway"))).toEqual([]);
+    });
+  });
+
+  describe("learns a level one loud stretch does not move", () => {
+    it("lets the caller stop a reply at their ordinary level after one shout", async () => {
+      const line = await opened();
+      await says(line, LOUD);
+      expect(line.guard.callerLevel()).toBeCloseTo(dbfs(CALLER), 0);
+      await stopsTheReply(line);
+    });
+
+    it("comes down as soon as ordinary speech follows a loud first stretch", async () => {
+      const line = call();
+      await says(line, LOUD);
+      expect(line.guard.callerLevel()).toBeCloseTo(dbfs(LOUD), 0);
+      await says(line);
+      expect(line.guard.callerLevel()).toBeCloseTo(dbfs(CALLER), 0);
+      await stopsTheReply(line);
+    });
+
+    it("follows a caller who stays louder", async () => {
+      const line = await opened();
+      await says(line, LOUD);
+      await says(line, LOUD);
+      await says(line, LOUD);
+      expect(line.guard.callerLevel()).toBeCloseTo(dbfs(LOUD), 0);
+    });
   });
 
   it("gives both guards of a call every transcript", () => {

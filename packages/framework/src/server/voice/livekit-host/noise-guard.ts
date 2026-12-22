@@ -8,13 +8,17 @@
 // within `MARGIN_DB` of it, for `NEAR_MS` in a row, to count as the caller: until it has, the
 // detector's speech does not count towards an interruption, and a final is not answered.
 //
+// What a transcript is judged by is the speech behind it, from when it was heard: whether the
+// agent's voice played over it, and whether the caller's level was known by then. When the
+// transcript arrives says nothing about that: the caller's first answer may be written down
+// after the next reply began, and a colleague's words over a reply after it ended.
+//
 // The detector's probability does not decide this. Over the agent's voice it misses a caller's
 // short "stop" as often as a colleague's sentence, and level alone tells them apart.
 //
 // Until the caller has said something on their own, nothing is held back. No audio is muted,
 // buffered or delayed: speech-to-text still hears everything.
 
-import { performance } from "node:perf_hooks";
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { logInfo } from "../../log.js";
@@ -33,13 +37,14 @@ export const NEAR_MS = 96;
 const SPEECH_PROBABILITY = 0.4;
 /** The shortest speech the caller's level is learned from. */
 const LEARN_FROM_MS = 200;
-/** A quieter turn than the level known moves it down by at most this much. */
-const LEARN_DOWN_DB = 3;
+/** The caller's level is the lower median of their last few stretches, so one shout, or the
+ * agent's voice coming back loud just after a reply, does not move it, and a caller who does
+ * get louder moves it once most of these were louder. */
+const LEVELS_KEPT = 5;
+/** Speech heard while the agent was quiet, at least this long, is the caller answering. */
+const ANSWER_MS = 160;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
-/** How long after the agent stops a final can still be about what was heard over it: the time
- * speech-to-text takes to finish a transcript. */
-const FINAL_AFTER_REPLY_MS = 1000;
 
 type Window = { ms: number; db: number; energy: number; samples: number; speech: boolean };
 type Stretch = {
@@ -51,7 +56,12 @@ type Stretch = {
   overReply: boolean;
   /** It came within `MARGIN_DB` of the caller for `NEAR_MS` in a row. */
   near: boolean;
+  /** The caller's level was known when it began, so it was heard against it. */
+  levelKnown: boolean;
 };
+
+/** The lower median: of two levels, the quieter one. */
+const lowerMedian = (levels: number[]) => [...levels].sort((a, b) => a - b)[Math.floor((levels.length - 1) / 2)]!;
 
 const decibels = (energy: number, samples: number) => (samples === 0 ? -Infinity : 10 * Math.log10(energy / samples + 1e-12));
 
@@ -72,16 +82,19 @@ export type NoiseGuard = EchoGuard & {
   callerLevel(): number | null;
 };
 
-export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGuard {
-  const now = options.now ?? (() => performance.now());
+export function createNoiseGuard(): NoiseGuard {
   const closers: (() => void)[] = [];
   /** The detector streams of this call; the oldest one is the microphone (see echo-guard.ts). */
   const streams: VADStream[] = [];
   let callerDb: number | null = null;
+  /** The levels of the caller's last stretches heard while the agent was quiet. */
+  let levels: number[] = [];
   /** The agent's voice is playing. */
   let speaking = false;
-  /** When the agent's voice last stopped. */
-  let stoppedAt = -Infinity;
+  /** The agent's voice played, against a known caller level, since the last final. */
+  let playedSinceFinal = false;
+  /** The stretches of speech that ended since the last final. */
+  let heard: Stretch[] = [];
   let recent: Window[] = [];
   /** How long the sound has been within `MARGIN_DB` of the caller, up to the last window. */
   let nearFor = 0;
@@ -93,7 +106,7 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
 
   const isNear = (window: Window) => callerDb !== null && window.db >= callerDb - MARGIN_DB;
   /** While the agent speaks, speech that has not come near the caller is not theirs. */
-  const holdBack = () => speaking && callerDb !== null && current !== null && !current.near;
+  const holdBack = () => speaking && callerDb !== null && current !== null && current.levelKnown && !current.near;
   const held = (event: VADEvent): VADEvent => (holdBack() ? { ...event, speechDuration: 0 } : event);
 
   const add = (stretch: Stretch, window: Window) => {
@@ -105,7 +118,7 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
 
   const microphone = (event: VADEvent): VADEvent => {
     if (event.type === VADEventType.START_OF_SPEECH) {
-      current = { speechMs: 0, energy: 0, samples: 0, overReply: speaking, near: false };
+      current = { speechMs: 0, energy: 0, samples: 0, overReply: speaking, near: false, levelKnown: callerDb !== null };
       // The detector confirms speech after some of it: count the windows it already heard.
       let counted = 0;
       let start = recent.length;
@@ -121,9 +134,10 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
     if (event.type === VADEventType.END_OF_SPEECH) {
       const ended = held(event);
       if (current !== null && !current.overReply && current.speechMs >= LEARN_FROM_MS) {
-        const heard = decibels(current.energy, current.samples);
-        callerDb = callerDb === null ? heard : Math.max(heard, callerDb - LEARN_DOWN_DB);
+        levels = [...levels, decibels(current.energy, current.samples)].slice(-LEVELS_KEPT);
+        callerDb = lowerMedian(levels);
       }
+      if (current !== null) heard.push(current);
       current = null;
       return ended;
     }
@@ -182,8 +196,19 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
   }
 
   const stopped = () => {
-    if (speaking) stoppedAt = now();
     speaking = false;
+  };
+
+  /** The speech behind a transcript was heard over the agent's voice, against the caller's
+   * level, and none of it came near that level. */
+  const background = () => {
+    if (callerDb === null || nearSinceFinal) return false;
+    const stretches = current === null ? heard : [...heard, current];
+    // Words the detector heard no speech under: judged by whether the agent played meanwhile.
+    if (stretches.length === 0) return playedSinceFinal;
+    const caller = (stretch: Stretch) => stretch.near || !stretch.levelKnown || (!stretch.overReply && stretch.speechMs >= ANSWER_MS);
+    if (stretches.some(caller)) return false;
+    return stretches.some((stretch) => stretch.overReply);
   };
 
   class GuardedOutput extends voice.AudioOutput {
@@ -193,6 +218,7 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
     override async captureFrame(frame: AudioFrame): Promise<void> {
       await super.captureFrame(frame);
       speaking = true;
+      if (callerDb !== null) playedSinceFinal = true;
       if (current !== null) current.overReply = true;
       await this.next.captureFrame(frame);
     }
@@ -220,18 +246,19 @@ export function createNoiseGuard(options: { now?: () => number } = {}): NoiseGua
       const text = event.alternatives?.[0]?.text?.trim();
       if ((!final && !interim) || !text) return [event];
       // Words over the agent's voice with nothing near the caller's level under them.
-      const overReply = speaking || now() - stoppedAt < FINAL_AFTER_REPLY_MS;
-      const background = callerDb !== null && overReply && !nearSinceFinal;
+      const fromBackground = background();
       if (interim) {
-        if (background) return [];
+        if (fromBackground) return [];
         interimShown = true;
         return [event];
       }
       // Speech still going on may get another final, about the rest of it.
       nearSinceFinal = current?.near ?? false;
+      heard = [];
+      playedSinceFinal = speaking && callerDb !== null;
       const shown = interimShown;
       interimShown = false;
-      if (!background) return [event];
+      if (!fromBackground) return [event];
       logInfo("voice", `words over the agent with no sound within ${MARGIN_DB} dB of the caller's level: not a caller turn`);
       if (!shown) return [];
       return [{ ...event, type: stt.SpeechEventType.INTERIM_TRANSCRIPT, alternatives: [{ ...event.alternatives![0]!, text: "" }] }];
