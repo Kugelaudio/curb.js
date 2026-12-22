@@ -20,13 +20,14 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify (beside suites, linux, projects and macos), tag, publish, release, because npm cannot take a version back and a tag can
-# become impossible to write. GITHUB_TOKEN has no workflows permission and no job can grant it, so
-# GitHub can refuse it a new ref on a commit whose workflow files differ from main's, which a merge
-# that changes a workflow during a run can cause. The REST call answers 403 "Resource not accessible
-# by integration", git push and a Release that would create the tag are refused the same way, and
-# no rerun helps while main stays ahead. Tagging first means a refusal ends the run with nothing on
-# npm. A Release on a tag that already exists creates no ref and was not refused where tagging was.
+# The order is verify (beside suites, linux, projects and macos), tag, publish, release, because
+# npm cannot take a version back and a tag can become impossible to write. GITHUB_TOKEN has no
+# workflows permission and no job can grant it, so GitHub can refuse it a new ref on a commit whose
+# workflow files differ from main's, which a merge that changes a workflow during a run can cause.
+# The REST call answers 403 "Resource not accessible by integration", git push and a Release that
+# would create the tag are refused the same way, and no rerun helps while main stays ahead. Tagging
+# first means a refusal ends the run with nothing on npm. A Release on a tag that already exists
+# creates no ref and was not refused where tagging was.
 #
 #   tag fails       nothing was published. A rerun cannot help after a 403: start a new run from
 #                   main, which plans the same version on the newer commit.
@@ -144,10 +145,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - parallel:
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '24'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -196,19 +197,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - parallel:
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '24'
-          - id: modules
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: |
-                node_modules
-                packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - id: modules
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -244,10 +244,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
       - parallel:
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '22.12'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -329,6 +329,9 @@ jobs:
             sleep 5
           done
           echo "::warning::No finished test run for $GITHUB_SHA. This job runs what has no proof."
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
       - parallel:
           - id: decide
             env:
@@ -336,9 +339,6 @@ jobs:
               CI_NODE: '22.12'
               CI_SUITES: ${{ matrix.suites }}
             run: node scripts/ci-key.mjs
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '22.12'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -400,8 +400,10 @@ jobs:
         run: |
           npm run smoke:self-host
           npm run smoke:examples
+      # A proof only saves a later run time, so one that does not upload holds no release back.
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_framework }}
@@ -409,6 +411,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_types }}
@@ -416,6 +419,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_scaffolders }}
@@ -423,6 +427,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_scripts }}
@@ -430,6 +435,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_browser }}
@@ -437,6 +443,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_examples }}
@@ -444,6 +451,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_compat }}
@@ -451,6 +459,7 @@ jobs:
               retention-days: 90
               overwrite: true
           - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+            continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_smoke }}
@@ -475,10 +484,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
       - parallel:
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '22.12'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -573,15 +582,14 @@ jobs:
       KUGELAUDIO_TAG: ${{ needs.plan.outputs.kugelaudio_tag }}
       NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
     steps:
-      - parallel:
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '24'
-              registry-url: https://registry.npmjs.org
-          - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-            with:
-              name: release
-              path: out
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
       - name: Install npm with trusted publishing support
         run: npm install --global npm@11.17.0
       # Before the first publish: a package npm lacks cannot have a trusted publisher, so its

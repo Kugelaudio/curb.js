@@ -147,3 +147,12 @@ test("every checkout leaves no credentials behind", () => {
     }
   }
 });
+
+test("no workflow runs setup-node in a parallel group", () => {
+  // The runner writes the event file for each action it starts, and setup-node reads it as it loads.
+  // Beside other actions it can read a half-written file and fail with "Unexpected end of JSON input".
+  const inParallel = readdirSync(workflows).filter((file) =>
+    /^ {10}- (?:.*\n {12})*uses: actions\/setup-node@/m.test(readFileSync(join(workflows, file), "utf8")),
+  );
+  assert.deepEqual(inParallel, []);
+});

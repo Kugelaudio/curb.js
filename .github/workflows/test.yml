@@ -64,10 +64,12 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      # The setup, side by side. decide picks the checks this run needs (scripts/ci-key.mjs) with the
-      # runner's own Node (setup-node changes the PATH only after the group), in this job rather than
-      # one of its own. The restores do not wait for its answer: waiting costs every run more seconds
-      # than a run with nothing to check spends on them.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+      # The setup, side by side. decide picks the checks this run needs (scripts/ci-key.mjs) in
+      # this job rather than one of its own. The restores do not wait for its answer: waiting costs
+      # every run more seconds than a run with nothing to check spends on them.
       #
       # The installed node_modules come back whole when the lockfile, every workspace manifest, Node,
       # the OS and the install's environment are the same as in main's last install; npm ci runs only
@@ -85,9 +87,6 @@ jobs:
               CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
               CI_NODE: '22.12'
             run: node scripts/ci-key.mjs
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '22.12'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -387,6 +386,9 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
       - parallel:
           - id: decide
             env:
@@ -395,9 +397,6 @@ jobs:
               CI_JOB: windows
               CI_NODE: '22.12'
             run: node scripts/ci-key.mjs
-          - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-            with:
-              node-version: '22.12'
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
