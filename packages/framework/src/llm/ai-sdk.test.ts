@@ -225,6 +225,8 @@ describe("anthropicOptions", () => {
     ["claude-sonnet-5-5", { type: "between_tools" }, undefined],
     ["claude-sonnet-5-6", { type: "adaptive" }, "low"],
     ["claude-opus-5-6", { type: "adaptive" }, "low"],
+    ["claude-opus-5-5", undefined, "low"],
+    ["claude-fable-5-2", undefined, "low"],
   ])("asks %s for the least thinking it accepts", async (model, thinking, effort) => {
     let body: { thinking?: unknown; output_config?: { effort?: string } } = {};
     const provider = createAnthropic({
@@ -237,7 +239,9 @@ describe("anthropicOptions", () => {
     await expect(
       generateText({ model: provider(model), prompt: "hi", maxRetries: 0, providerOptions: { anthropic: anthropicOptions(model) } }),
     ).rejects.toThrow();
-    expect(body.thinking).toMatchObject(thinking);
+    // Left out, a model that always thinks uses its only mode, adaptive.
+    if (thinking) expect(body.thinking).toMatchObject(thinking);
+    else expect(body.thinking).toBeUndefined();
     expect(body.output_config?.effort).toBe(effort);
   });
 });

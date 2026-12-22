@@ -556,7 +556,9 @@ export const cartesia = {
   }),
 };
 
-/** Anthropic Claude as the agent's LLM. Key: `ANTHROPIC_API_KEY`. */
+/** Anthropic Claude as the agent's LLM. Key: `ANTHROPIC_API_KEY`. Curb turns thinking off, because
+ * a caller hears it as a pause. Claude Opus 5.5 and 5.6, Sonnet 5.6 and Fable 5 cannot turn it off:
+ * they run at the lowest effort, and `curb check` warns. */
 export function anthropic(model: string): LlmDescriptor {
   return { provider: "anthropic", kind: "llm", options: { model: modelId("anthropic", model) } };
 }

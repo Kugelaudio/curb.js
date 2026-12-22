@@ -25,6 +25,7 @@ import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types
 import { normalizeLlmPunctuation } from "./punctuation.js";
 import { hostKeyPendingFix, keyPageSentence, LLM_KEYS, PLATFORM_PROVIDED } from "../provider-keys.js";
 import type { LlmDescriptor } from "../providers.js";
+import { alwaysThinks } from "./always-thinks.js";
 import { resolveLlmProvider, type LlmProviderConfig } from "./provider.js";
 import { keepAliveFetch } from "./keep-alive-fetch.js";
 import { quietSdkWarnings } from "./sdk-warnings.js";
@@ -59,16 +60,13 @@ type ModelCall = Pick<
   "model" | "providerOptions" | "temperature" | "topP" | "seed" | "maxOutputTokens"
 >;
 
-/** Models that always think before answering: they refuse `disabled` and have no lower mode. */
-const ALWAYS_THINKS = /claude-(opus|sonnet)-5-6/;
-
 /** The least thinking an Anthropic model allows, because a caller hears it as silence. A model
  * that cannot turn thinking off gets the lowest effort instead of its default, `medium`. */
 export function anthropicOptions(modelName: string) {
   return {
     thinking: { type: "disabled" },
     sendReasoning: false,
-    ...(ALWAYS_THINKS.test(modelName) ? { effort: "low" as const } : {}),
+    ...(alwaysThinks(modelName) ? { effort: "low" as const } : {}),
   } satisfies AnthropicProviderOptions;
 }
 

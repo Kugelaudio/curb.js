@@ -6,7 +6,7 @@ Curb works with any OpenAI-compatible endpoint, and with Anthropic and OpenAI di
 import { Agent } from "curb";
 import { anthropic, kugelaudio } from "curb/providers";
 
-<Agent llm={anthropic("claude-sonnet-5-6")} stt={kugelaudio.stt({ language: "de" })} tts={kugelaudio.tts({ language: "de" })}>
+<Agent llm={anthropic("claude-haiku-5-5")} stt={kugelaudio.stt({ language: "de" })} tts={kugelaudio.tts({ language: "de" })}>
 ```
 
 The environment holds the keys only ([Configuration](./configuration.md)).
