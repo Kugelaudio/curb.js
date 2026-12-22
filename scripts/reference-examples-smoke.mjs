@@ -533,13 +533,23 @@ async function mastraBrainFailures() {
   }
 }
 
+/** Stops every child and removes the temporary home, whose files a child may still be writing. */
+function cleanUp() {
+  for (const child of children) child.kill("SIGKILL");
+  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
 try {
   await Promise.all([selfHostSip(), mastraBrain().then(mastraBrainFailures)]);
   console.log(`Reference examples smoke passed in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
+  cleanUp();
 } catch (error) {
   console.error(`Reference examples smoke FAILED: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-} finally {
-  for (const child of children) child.kill("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
+  // The other project may be anywhere in its run, with a server listening or a child about to start.
+  // Nothing of it runs between the cleanup and the exit, and the exit closes its servers.
+  try {
+    cleanUp();
+  } finally {
+    process.exit(1);
+  }
 }
