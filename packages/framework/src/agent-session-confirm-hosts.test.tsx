@@ -365,13 +365,14 @@ describe("a caller who interrupts", () => {
     const session = new AgentSession(runtime, llm);
 
     await session.runTurn("Book Tuesday at three for lisa@example.com.");
-    const first = session.runTurn("Ja", { spoken: true });
+    // Words the check must read: a plain "Ja" would need no check to talk over.
+    const first = session.runTurn("Ja, Dienstag passt", { spoken: true });
     await vi.waitFor(() => expect(answers).toHaveLength(1));
     const second = session.runTurn("Nein, Moment!", { spoken: true });
     await first;
     await second;
 
-    expect(answers).toEqual(["answer: Ja", "answer: Nein, Moment!"]);
+    expect(answers).toEqual(["answer: Ja, Dienstag passt", "answer: Nein, Moment!"]);
     expect(onSubmit).not.toHaveBeenCalled();
     expect(session.pendingConfirmation).toBeNull();
   });
@@ -421,7 +422,8 @@ describe("rewind", () => {
     const reopened = await reopen(session.messages, llm);
     expect(reopened.session.pendingConfirmation).toMatchObject({ toolCallId: "c1", readBack: readBackOf(LISA) });
     expect(await reopened.session.runTurn("Yes.")).toBe("Booked, see you Tuesday.");
-    expect(checks).toHaveLength(1);
+    // A plain yes is read without the check.
+    expect(checks).toHaveLength(0);
     expect(reopened.onSubmit).toHaveBeenCalledTimes(1);
   });
 

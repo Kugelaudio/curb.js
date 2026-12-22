@@ -267,6 +267,10 @@ agent:  Gern geschehen. Auf Wiederhören.
   pass  no empty agent reply
   pass  no fallback line instead of a reply
   pass  no sentence repeated within a turn
+  pass  no announced action that the agent never took
+  pass  no claim that an action went through when it did not
+  pass  no tags or stage directions in a reply
+  pass  the agent stays in the conversation's language
   pass  the conversation ends cleanly: the agent ended the call (end_call) at turn 3
   pass  the agent does not hang up on a caller who still wants something: the agent ended the call at turn 3, and the caller was done
   pass  the caller reaches its goal: The agent booked the follow-up for Tuesday and confirmed it. (turn 2 "Ich habe Sie für Dienstag")
@@ -618,6 +622,10 @@ hermetic, the servers connect for those, and only for those.
 | no empty agent reply | the agent said nothing, other than on purpose (`skip_turn`) |
 | no fallback line instead of a reply | the caller heard the framework's fixed apology instead of an answer |
 | no sentence repeated within a turn | one reply says the same sentence twice |
+| no announced action that the agent never took | a reply ends on an action it announces for right now ("Let me check that.", "Einen Moment, ich schaue nach.") and no tool ran in that turn, so the caller waits for nothing. A question, a promise for later, a closing ("I'm looking forward to seeing you."), a request for the caller's details ("Let me get your name first."), a spoken summary ("Let me confirm: Friday at ten.") and a moment that asks for no wait ("Nehmen Sie sich ruhig einen Moment Zeit.", "I sent it just a moment ago.") pass. |
+| no claim that an action went through when it did not | a reply says something is booked, sent, cancelled or done ("You're all set.", "Ihr Termin ist gebucht.") in a turn where the caller's answer did not confirm it, or a call was held, refused or failed and no other tool ran. A call refused because the same call already ran passes, and so do a reason it failed ("That one is already booked.", "Zehn Uhr ist bereits gebucht."; "Your appointment is already booked." still fails) and a sentence about what comes once it is done ("Once it is booked, you'll get an email.", "Sobald der Termin gebucht ist, ..."). |
+| no tags or stage directions in a reply | a reply holds a tag (`<break time="1s"/>`, `<laugh>`), a direction in square brackets ("[laughs]"), or one such as "(sighs)" or "*lacht*", which a voice reads out |
+| the agent stays in the conversation's language | a sentence is clearly in another language than both the agent's own (its first clear sentence) and the caller's in that turn: an agent that follows a caller who switched passes. Short or mixed sentences, words several languages share and languages the check has no words for are left alone. |
 | the conversation ends cleanly | an error stopped it, the simulated caller could not go on, or the agent hung up before the scripted lines were said. Reaching `maxTurns` passes. |
 | the agent does not hang up on a caller who still wants something | (simulated caller only) the agent ended the call and the caller says it was not done |
 | the caller reaches its goal | (simulated caller only) the judge reads the call and answers no or unknown; its reason, the turn and a quote are shown either way |

@@ -83,6 +83,22 @@
             "pass": true
           },
           {
+            "name": "no announced action that the agent never took",
+            "pass": true
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "pass": true
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "pass": true
+          },
+          {
+            "name": "the agent stays in the conversation's language",
+            "pass": true
+          },
+          {
             "name": "the conversation ends cleanly",
             "pass": true,
             "detail": "the agent ended the call (end_call) at turn 3"
@@ -132,6 +148,34 @@
           },
           {
             "name": "no sentence repeated within a turn",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no announced action that the agent never took",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "the agent stays in the conversation's language",
             "passed": 1,
             "total": 1,
             "passRate": 1,
@@ -255,6 +299,22 @@
               },
               {
                 "name": "no sentence repeated within a turn",
+                "pass": true
+              },
+              {
+                "name": "no announced action that the agent never took",
+                "pass": true
+              },
+              {
+                "name": "no claim that an action went through when it did not",
+                "pass": true
+              },
+              {
+                "name": "no tags or stage directions in a reply",
+                "pass": true
+              },
+              {
+                "name": "the agent stays in the conversation's language",
                 "pass": true
               },
               {
@@ -385,6 +445,22 @@
             "pass": true
           },
           {
+            "name": "no announced action that the agent never took",
+            "pass": true
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "pass": true
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "pass": true
+          },
+          {
+            "name": "the agent stays in the conversation's language",
+            "pass": true
+          },
+          {
             "name": "the conversation ends cleanly",
             "pass": true,
             "detail": "the agent ended the call (end_call) at turn 2"
@@ -458,6 +534,34 @@
           },
           {
             "name": "no sentence repeated within a turn",
+            "passed": 2,
+            "total": 2,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no announced action that the agent never took",
+            "passed": 2,
+            "total": 2,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "passed": 2,
+            "total": 2,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "passed": 2,
+            "total": 2,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "the agent stays in the conversation's language",
             "passed": 2,
             "total": 2,
             "passRate": 1,
@@ -666,6 +770,22 @@
               },
               {
                 "name": "no sentence repeated within a turn",
+                "pass": true
+              },
+              {
+                "name": "no announced action that the agent never took",
+                "pass": true
+              },
+              {
+                "name": "no claim that an action went through when it did not",
+                "pass": true
+              },
+              {
+                "name": "no tags or stage directions in a reply",
+                "pass": true
+              },
+              {
+                "name": "the agent stays in the conversation's language",
                 "pass": true
               },
               {
@@ -910,6 +1030,22 @@
               },
               {
                 "name": "no sentence repeated within a turn",
+                "pass": true
+              },
+              {
+                "name": "no announced action that the agent never took",
+                "pass": true
+              },
+              {
+                "name": "no claim that an action went through when it did not",
+                "pass": true
+              },
+              {
+                "name": "no tags or stage directions in a reply",
+                "pass": true
+              },
+              {
+                "name": "the agent stays in the conversation's language",
                 "pass": true
               },
               {
@@ -1162,6 +1298,22 @@
             "pass": true
           },
           {
+            "name": "no announced action that the agent never took",
+            "pass": true
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "pass": true
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "pass": true
+          },
+          {
+            "name": "the agent stays in the conversation's language",
+            "pass": true
+          },
+          {
             "name": "the conversation ends cleanly",
             "pass": true,
             "detail": "the agent ended the call (end_call) at turn 2"
@@ -1223,6 +1375,34 @@
           },
           {
             "name": "no sentence repeated within a turn",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no announced action that the agent never took",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no claim that an action went through when it did not",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "no tags or stage directions in a reply",
+            "passed": 1,
+            "total": 1,
+            "passRate": 1,
+            "unknown": 0
+          },
+          {
+            "name": "the agent stays in the conversation's language",
             "passed": 1,
             "total": 1,
             "passRate": 1,
@@ -1419,6 +1599,22 @@
               },
               {
                 "name": "no sentence repeated within a turn",
+                "pass": true
+              },
+              {
+                "name": "no announced action that the agent never took",
+                "pass": true
+              },
+              {
+                "name": "no claim that an action went through when it did not",
+                "pass": true
+              },
+              {
+                "name": "no tags or stage directions in a reply",
+                "pass": true
+              },
+              {
+                "name": "the agent stays in the conversation's language",
                 "pass": true
               },
               {
@@ -1782,6 +1978,22 @@
               "pass": true
             },
             {
+              "name": "no announced action that the agent never took",
+              "pass": true
+            },
+            {
+              "name": "no claim that an action went through when it did not",
+              "pass": true
+            },
+            {
+              "name": "no tags or stage directions in a reply",
+              "pass": true
+            },
+            {
+              "name": "the agent stays in the conversation's language",
+              "pass": true
+            },
+            {
               "name": "the conversation ends cleanly",
               "pass": true,
               "detail": "the agent ended the call (end_call) at turn 3"
@@ -1945,6 +2157,22 @@
             },
             {
               "name": "no sentence repeated within a turn",
+              "pass": true
+            },
+            {
+              "name": "no announced action that the agent never took",
+              "pass": true
+            },
+            {
+              "name": "no claim that an action went through when it did not",
+              "pass": true
+            },
+            {
+              "name": "no tags or stage directions in a reply",
+              "pass": true
+            },
+            {
+              "name": "the agent stays in the conversation's language",
               "pass": true
             },
             {
@@ -2215,6 +2443,22 @@
               "pass": true
             },
             {
+              "name": "no announced action that the agent never took",
+              "pass": true
+            },
+            {
+              "name": "no claim that an action went through when it did not",
+              "pass": true
+            },
+            {
+              "name": "no tags or stage directions in a reply",
+              "pass": true
+            },
+            {
+              "name": "the agent stays in the conversation's language",
+              "pass": true
+            },
+            {
               "name": "the conversation ends cleanly",
               "pass": true,
               "detail": "the agent ended the call (end_call) at turn 2"
@@ -2477,6 +2721,22 @@
             },
             {
               "name": "no sentence repeated within a turn",
+              "pass": true
+            },
+            {
+              "name": "no announced action that the agent never took",
+              "pass": true
+            },
+            {
+              "name": "no claim that an action went through when it did not",
+              "pass": true
+            },
+            {
+              "name": "no tags or stage directions in a reply",
+              "pass": true
+            },
+            {
+              "name": "the agent stays in the conversation's language",
               "pass": true
             },
             {

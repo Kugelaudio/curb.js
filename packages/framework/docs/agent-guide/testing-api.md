@@ -306,8 +306,10 @@ builtInChecks(record: ConversationRecord): ScenarioCheck[]
 ```
 
 The fixed checks every scenario gets: no turn errors, no empty reply, no fallback line, no repeated
-sentence, a clean end, and for a caller that says whether it was done, that the agent did not hang up
-on it.
+sentence, no announced action that never happened, no claim that an action went through when it did
+not, no tags or stage directions, no drift into another language, a clean end, and for a caller that
+says whether it was done, that the agent did not hang up on it. None asks a model: the same
+conversation always gives the same checks (see [the table](./testing.md#the-checks-every-scenario-gets)).
 
 ## `checksOf`
 
@@ -732,6 +734,7 @@ two functions.
 
 | Version | Changes |
 |---|---|
+| v1.41.0 | `builtInChecks` also checks for an announced action that never happened, a claim that an action went through when it did not, tags or stage directions, and a reply in another language |
 | v1.30.0 | `hermetic` works on `scenario` and `startCall`. A fake for a tool the agent does not have is an error before turn 1, no longer a note |
 | v1.30.0 | `fake` added; `fakes` takes a list of `fake(tool, result)`. `called`, `notCalled` and `calledInOrder` take a tool's value. A skill that opens without the info its `meta.info` requires fails the turn (`SKILL_INFO_MISSING`) |
 | v1.30.0 | `runReplies` and `replyStoreStats` added, and a conversation record's `replies` (`ConversationReplies`) |
