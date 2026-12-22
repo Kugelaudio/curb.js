@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 
 /**
  * The settings a phone call on self-hosted LiveKit needs, read from the environment and checked
@@ -28,7 +29,24 @@ export type SettingsResult = { ok: true; settings: SipSettings } | { ok: false; 
 export const EXIT_CONFIG = 78;
 
 const E164 = /^\+[1-9]\d{6,14}$/;
-const ADDRESS = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$|^[a-z0-9.-]+$/i;
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** A DNS host name: labels of 1 to 63 letters, digits and inner hyphens, at most 253 characters, one optional root dot, and a last label that is not all digits. */
+function isHostName(value: string): boolean {
+  const name = value.endsWith(".") ? value.slice(0, -1) : value;
+  if (name.length === 0 || name.length > 253) return false;
+  const labels = name.split(".");
+  return labels.every((label) => LABEL.test(label)) && !/^\d+$/.test(labels[labels.length - 1]);
+}
+
+/** An IPv4 or IPv6 address, the same with a CIDR prefix (at most /32 or /128), or a host name. */
+function isAddress(value: string): boolean {
+  const [ip, prefix, extra] = value.split("/");
+  const version = isIP(ip);
+  if (extra !== undefined) return false;
+  if (prefix === undefined) return version !== 0 || isHostName(value);
+  return version !== 0 && /^\d{1,3}$/.test(prefix) && Number(prefix) <= (version === 4 ? 32 : 128);
+}
 
 function list(value: string | undefined): string[] {
   return (value ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
@@ -74,7 +92,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
 
   const allowedAddresses = list(env.SIP_ALLOWED_ADDRESSES);
   for (let index = 0; index < allowedAddresses.length; index++) {
-    if (!ADDRESS.test(allowedAddresses[index])) problems.push(`SIP_ALLOWED_ADDRESSES entry ${index + 1} is not an IP address, CIDR range or host name.`);
+    if (!isAddress(allowedAddresses[index])) problems.push(`SIP_ALLOWED_ADDRESSES entry ${index + 1} is not an IP address, CIDR range or host name.`);
   }
 
   const username = env.SIP_AUTH_USERNAME?.trim() || undefined;

@@ -13,6 +13,8 @@ caller  <->  Curb (voice, turns, Curb tools)  --chat completions-->  bridge  -> 
 
 ## Run it
 
+Mastra needs Node 22.13 or newer; Curb alone runs on 22.12.
+
 ```bash
 cd examples/mastra-brain
 cp .env.example .env    # set MASTRA_MODEL_BASE_URL, MASTRA_MODEL and the keys

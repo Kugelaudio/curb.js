@@ -204,19 +204,38 @@ async function selfHostSip() {
     const result = await run(SIP_CHECK, {
       cwd: sipProject,
       env: {
-        LIVEKIT_URL: "http://livekit.example.com",
-        LIVEKIT_API_KEY: "key",
-        LIVEKIT_API_SECRET: "short",
-        SIP_PHONE_NUMBERS: "+1 555 0100",
-        SIP_AUTH_USERNAME: "provider",
+        LIVEKIT_URL: "http://livekit-q7.example.com",
+        LIVEKIT_API_KEY: "APIq7key",
+        LIVEKIT_API_SECRET: "q7-tiny-secret",
+        SIP_PHONE_NUMBERS: "+15550100, +1 555 0177",
+        SIP_ALLOWED_ADDRESSES: "203.0.113.0/24, 2001:db8::/32, sip.example.net, 999.1.1.1, 10.0.0.0/33, fe80::/129, sip.example.net., -q7a.example.net, q7b-.example.net, q7c.example.net/24, q7d..example.net",
+        SIP_AUTH_USERNAME: "q7-user",
       },
     });
     expectExit(result, 78, "sip:check with malformed values");
     expectOutput(
       result,
-      [/LIVEKIT_URL is not a ws:\/\/ or wss:\/\/ URL/, /LIVEKIT_API_SECRET is shorter than 32/, /SIP_PHONE_NUMBERS entry \d+ is not in E\.164/, /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/],
+      [
+        /11 problems/,
+        /LIVEKIT_URL is not a ws:\/\/ or wss:\/\/ URL/,
+        /LIVEKIT_API_SECRET is shorter than 32/,
+        /SIP_PHONE_NUMBERS entry 2 is not in E\.164/,
+        /SIP_ALLOWED_ADDRESSES entry 4 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 5 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 6 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 8 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 9 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 10 is not/,
+        /SIP_ALLOWED_ADDRESSES entry 11 is not/,
+        /SIP_AUTH_PASSWORD is not set, but SIP_AUTH_USERNAME is/,
+      ],
       "sip:check with malformed values",
     );
+    const wrong = [1, 2, 3, 7].filter((entry) => result.output.includes(`SIP_ALLOWED_ADDRESSES entry ${entry} is not`));
+    if (wrong.length > 0) fail(`sip:check refused valid SIP_ALLOWED_ADDRESSES entries ${wrong.join(", ")}. Output:\n${result.output}`);
+    // The messages name variables and entries; no configured value, secret or not, is printed.
+    const leaked = ["livekit-q7", "APIq7key", "q7-tiny-secret", "0177", "999.1.1.1", "10.0.0.0", "fe80", "q7a", "q7b", "q7c", "q7d", "q7-user"].filter((value) => result.output.includes(value));
+    if (leaked.length > 0) fail(`sip:check printed configured values: ${leaked.join(", ")}. Output:\n${result.output}`);
   });
 
   await phase("sip:setup creates the trunk and the dispatch rule once", async () => {
@@ -436,6 +455,63 @@ async function mastraBrainFailures() {
   ]);
   const brain = await startBrain(llm.url);
   try {
+    await phase("a request that is not a chat completion gets 400 without calling the model", async () => {
+      const model = "support-brain";
+      const user = { role: "user", content: "hello" };
+      const bad = [
+        "not json",
+        { messages: [user] },
+        { model },
+        { model, messages: "hello" },
+        { model, messages: [] },
+        { model, messages: [{ role: "user", content: 5 }] },
+        { model, messages: [{ role: "caller", content: "hello" }] },
+        { model, messages: [user, { role: "assistant", tool_calls: [{ id: "call_1" }] }] },
+        { model, messages: [user, { role: "assistant", tool_calls: [{ id: "call_1", function: { name: "end_call", arguments: {} } }] }] },
+        { model, messages: [user, { role: "tool", content: "done" }] },
+        { model, messages: [user], tools: [{ type: "function", function: {} }] },
+        { model, messages: [user], tools: [{ type: "function", function: { name: "end_call", parameters: "none" } }] },
+        { model, messages: [user], tools: [{ type: "function", function: { name: "end_call", parameters: { type: "object", properties: 5 } } }] },
+        { model, messages: [user], stream: "yes" },
+        { model, messages: [{ role: "user" }] },
+        { model, messages: [{ role: "user", content: null }] },
+        { model, messages: [{ role: "system" }, user] },
+        { model, messages: [{ role: "user", content: [] }] },
+        { model, messages: [{ role: "user", content: [{ type: "text" }] }] },
+        { model, messages: [{ role: "user", content: [{ text: "hello" }] }] },
+        { model, messages: [user, { role: "assistant" }] },
+        { model, messages: [user, { role: "assistant", content: null, tool_calls: [] }] },
+        { model, messages: [user, { role: "assistant", content: null, tool_calls: [{ id: "call_1", function: { name: "end_call", arguments: "{}" } }] }, { role: "tool", tool_call_id: "call_1" }] },
+      ];
+      const sent = llm.requests.length;
+      for (const body of bad) {
+        for (const stream of [true, false]) {
+          const payload = typeof body === "string" ? body : JSON.stringify(typeof body.stream === "string" ? body : { ...body, stream });
+          const response = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: payload });
+          const text = await response.text();
+          if (response.status !== 400) fail(`${payload} answered ${response.status}, expected 400: ${text.slice(0, 300)}`);
+          if (JSON.parse(text).error?.type !== "invalid_request_error") fail(`the 400 answer to ${payload} is not an invalid_request_error: ${text.slice(0, 300)}`);
+        }
+      }
+      if (llm.requests.length !== sent) fail(`malformed requests reached the model ${llm.requests.length - sent} time(s)`);
+      // A turn that called a tool may leave its words out; that history still runs.
+      const history = [
+        user,
+        { role: "assistant", content: null, tool_calls: [{ id: "call_1", function: { name: "lookup", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call_1", content: "found" },
+        { role: "assistant", tool_calls: [{ id: "call_2", function: { name: "lookup", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call_2", content: [{ type: "text", text: "found again" }] },
+        user,
+      ];
+      for (const stream of [true, false]) {
+        const response = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: history, stream }) });
+        const text = await response.text();
+        if (!response.ok) fail(`a history with tool calls and no assistant words answered ${response.status} (stream ${stream}): ${text.slice(0, 300)}`);
+      }
+      const unknown = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "no-such-brain", messages: [user] }) });
+      if (unknown.status !== 404) fail(`an unknown model answered ${unknown.status}, expected 404`);
+    });
+
     await phase("a failed model call reaches a streaming client as an error", async () => {
       const response = await askBrain(brain, "fail please", { stream: true });
       const body = await response.text();

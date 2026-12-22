@@ -11,6 +11,8 @@ turns, its own tools and the transcript); Mastra does the reasoning and runs its
   (`npm run brain`, on `http://127.0.0.1:4111/v1`).
 - [`src/agent/agent.tsx`](./src/agent/agent.tsx): the Curb agent, with the bridge as its model.
 
+It needs Node 22.13 or newer, the oldest version `@mastra/core` supports (Curb itself runs on 22.12).
+
 ```bash
 cp .env.example .env    # the model Mastra calls, and its key
 npm run brain           # keep it running

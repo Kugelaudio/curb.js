@@ -14,7 +14,7 @@ type Json = Record<string, unknown>;
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content?: string | Array<{ type?: string; text?: string }> | null;
+  content?: string | Array<{ type: "text"; text: string }> | null;
   tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
   tool_call_id?: string;
 }
@@ -25,6 +25,66 @@ export interface ChatRequest {
   tools?: Array<{ type: "function"; function: { name: string; description?: string; parameters?: Json } }>;
   stream?: boolean;
   stream_options?: { include_usage?: boolean };
+}
+
+// A message's words: a string, or text parts that each carry their text.
+const content = z.union([z.string(), z.array(z.looseObject({ type: z.literal("text"), text: z.string() })).min(1)]);
+const toolCall = z.looseObject({ id: z.string(), function: z.looseObject({ name: z.string().min(1), arguments: z.string() }) });
+const chatRequest = z.looseObject({
+  model: z.string().min(1),
+  messages: z
+    .array(
+      z.discriminatedUnion("role", [
+        z.looseObject({ role: z.enum(["system", "user"]), content }),
+        z
+          .looseObject({ role: z.literal("assistant"), content: content.nullable().optional(), tool_calls: z.array(toolCall).optional() })
+          // Only a turn that calls tools may leave its words out.
+          .refine((message) => message.content != null || (message.tool_calls?.length ?? 0) > 0, {
+            message: "an assistant message needs content or at least one tool call",
+            path: ["content"],
+          }),
+        z.looseObject({ role: z.literal("tool"), content, tool_call_id: z.string() }),
+      ]),
+    )
+    .min(1),
+  tools: z
+    .array(
+      z.looseObject({
+        type: z.literal("function"),
+        function: z.looseObject({
+          name: z.string().min(1),
+          description: z.string().optional(),
+          // OpenAI function parameters are an object schema; each property is a schema object.
+          parameters: z.looseObject({ type: z.literal("object"), properties: z.record(z.string(), z.record(z.string(), z.unknown())).optional() }).optional(),
+        }),
+      }),
+    )
+    .optional(),
+  stream: z.boolean().optional(),
+  stream_options: z.looseObject({ include_usage: z.boolean().optional() }).optional(),
+});
+
+/**
+ * The request as the bridge reads it, or an error naming the first field that is missing or of the
+ * wrong shape. Each tool's parameters are converted here too, so a request that cannot run fails
+ * before any model is called.
+ */
+export function parseChatRequest(value: unknown): { ok: true; request: ChatRequest } | { ok: false; error: string } {
+  const result = chatRequest.safeParse(value);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue.path.length > 0 ? issue.path.join(".") : "the request";
+    return { ok: false, error: `${where}: ${issue.message}` };
+  }
+  const request = result.data as ChatRequest;
+  for (const [index, { function: tool }] of (request.tools ?? []).entries()) {
+    try {
+      toClientTools([{ type: "function", function: tool }]);
+    } catch {
+      return { ok: false, error: `tools.${index}.function.parameters: not a JSON schema the bridge can use` };
+    }
+  }
+  return { ok: true, request };
 }
 
 /** One piece of the answer, in the order the model produced it. */
