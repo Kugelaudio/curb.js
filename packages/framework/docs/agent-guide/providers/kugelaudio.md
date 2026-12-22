@@ -185,8 +185,8 @@ stt: kugelaudio.stt({ speakerLabels: true }),
 
 Each caller turn in the call record then says who spoke: `S1`, `S2` and so on, in the order they
 were first heard. A turn in which more than one person spoke is also split into each person's words.
-Your after-call code reads them as [`speaker_label` and `speaker_parts`](./after-call-code.md), and
-your own host as the [`curb.speakers`](./host-protocol.md) event.
+Your after-call code reads them as [`speaker_label` and `speaker_parts`](../after-call-code.md), and
+your own host as the [`curb.speakers`](../host-protocol.md) event.
 
 - The labels arrive a few seconds after the words, so they never slow down a reply, and the agent
   itself does not see them. A turn at the very end of a call can stay without one.
