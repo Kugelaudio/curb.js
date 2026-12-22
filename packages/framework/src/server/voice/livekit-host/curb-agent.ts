@@ -11,7 +11,7 @@ import { llm, stt, voice, type tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { SKIP_TURN_TOOL_NAME } from "../../../types.js";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
 import { reportTurnEvent } from "../turn-report.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import type { ConversationClips } from "./clip-store.js";
@@ -232,7 +232,7 @@ export class CurbVoiceAgent extends voice.Agent {
     _modelSettings: voice.ModelSettings,
   ): Promise<Awaited<ReturnType<voice.Agent["llmNode"]>>> {
     const input = this.turnInputFrom(chatCtx);
-    logInfo("voice", `llmNode input: ${input === null ? "(none)" : JSON.stringify(input.slice(0, 80))}`);
+    logInfo("voice", `llmNode input: ${input === null ? "(none)" : callText(input)}`);
     if (input === null) return null;
 
     const runTurn = this.runTurn;

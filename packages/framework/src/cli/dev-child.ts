@@ -55,6 +55,8 @@ try {
   // already in the environment win, as they do for every other command.
   const envFile = join(options.projectRoot, ".env");
   if (existsSync(envFile)) process.loadEnvFile(envFile);
+  // On the developer's own terminal, what was said on a call is there to debug with.
+  process.env.CURB_LOG_CALL_TEXT ??= "1";
   // A hosted workspace supplies the model key beside its platform token and renews it; this
   // server re-reads it, since it may outlive one key (cloud/host-model-key.ts).
   if (!useLoginKey(options.projectRoot)) {
