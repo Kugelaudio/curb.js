@@ -131,19 +131,21 @@ describe("the echo guard", () => {
   it("does not take the agent's returning voice for the caller when the audio route changes", async () => {
     const microphone = mixed(leak(3.2, 5), quiet);
     const transcripts = [{ at: 5200, text: "step by step" }];
-    // Unguarded, as on a phone line: the reply stops itself, and is answered.
+    // A phone call is left alone, whatever comes back on its line: the reply stops itself, and is answered.
     const before = await hear({ agent: reply, microphone, transcripts, onPhone: true });
     expect(before.interrupts.length).toBeGreaterThan(0);
-    expect(before.passed).toHaveLength(1);
+    expect(before.passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "step by step" }]);
 
+    vi.mocked(console.log).mockClear();
     expect(await hear({ agent: reply, microphone, transcripts })).toEqual({ interrupts: [], passed: [] });
+    // What was said reaches no log.
+    const logged = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(logged).toContain("not a caller turn");
+    expect(logged).not.toContain("step by step");
   });
 
-  it.each([
-    ["shortly after the echo", 5200],
-    ["more than a second after it", 6300],
-  ])("drops a transcript of the echo that arrives %s", async (_, at) => {
-    const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at, text: "step by step" }] });
+  it("drops a transcript of the echo that arrives more than a second after it", async () => {
+    const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 6300, text: "step by step" }] });
     expect(passed).toEqual([]);
   });
 
@@ -224,13 +226,6 @@ describe("the echo guard", () => {
     expect(heard).toEqual({ interrupts: [], passed: [] });
   });
 
-  it("writes what was said to no log", async () => {
-    await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }] });
-    const logged = vi.mocked(console.log).mock.calls.flat().join("\n");
-    expect(logged).toContain("not a caller turn");
-    expect(logged).not.toContain("step by step");
-  });
-
   it("does not count the caller's question, transcribed while they still spoke, towards the echo of the answer", async () => {
     // Their final arrives before the pause that ends their speech, and then the reply begins.
     const answer = startingAt(1500, speech(AGENT, WORDS, 5000));
@@ -301,12 +296,6 @@ describe("the echo guard", () => {
 
   it("passes a transcript nothing was heard for", async () => {
     expect((await hear({ agent: reply, microphone: quiet, transcripts: [{ at: 5000, text: "hello" }] })).passed).toHaveLength(1);
-  });
-
-  it("leaves a phone call alone, whatever comes back on its line", async () => {
-    const { interrupts, passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }], onPhone: true });
-    expect(interrupts.length).toBeGreaterThan(0);
-    expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "step by step" }]);
   });
 
   it("plays every frame unchanged and at once", async () => {

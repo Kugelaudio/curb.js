@@ -1,8 +1,9 @@
 name: compat-nightly
 
-# Node 24 Linux and macOS Node 22.12 compatibility checks. Moved off every push to main so
+# Node 24 Linux, macOS and Windows Node 22.12 compatibility checks. Moved off every push to main so
 # test.yml stays a single fast Linux Node 22.12 job while still proving cross-version and
-# cross-OS compatibility nightly and on manual dispatch.
+# cross-OS compatibility nightly and on manual dispatch. test.yml runs the unit tests on Windows for
+# every pull request; the whole framework and scaffolder suites run there here and before a release.
 
 on:
   schedule:
@@ -43,10 +44,10 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -72,8 +73,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: packages/framework/node_modules/.vite
-          key: vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          path: ~/.cache/curb-vitest
+          key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
       - parallel:
           - env:
               CURB_EXAMPLES_CONCURRENCY: '2'
@@ -114,10 +115,10 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
@@ -138,5 +139,47 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: packages/framework/node_modules/.vite
-          key: vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          path: ~/.cache/curb-vitest
+          key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+
+  windows-node22:
+    name: compat (Windows, Node 22.12)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+      - parallel:
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              restore-keys: |
+                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - id: install
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+      - parallel:
+          - run: npm test --workspace packages/framework
+          - run: npm test --workspace packages/create-curb.js

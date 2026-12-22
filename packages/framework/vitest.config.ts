@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
@@ -104,6 +104,9 @@ export default defineConfig({
   test: {
     exclude: ["dist/**", "node_modules/**"],
     fsModuleCache: true,
+    // On CI, outside node_modules: npm ci deletes that whole tree, and the workflows restore and save
+    // exactly this directory (scripts/ci-key.test.mjs holds them to it).
+    ...(process.env.GITHUB_ACTIONS ? { fsModuleCachePath: join(homedir(), ".cache/curb-vitest") } : {}),
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",

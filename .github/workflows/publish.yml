@@ -20,7 +20,7 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify (beside suites, linux, projects and macos), tag, publish, release, because
+# The order is verify (beside suites, linux, projects, macos and windows), tag, publish, release, because
 # npm cannot take a version back and a tag can become impossible to write. GITHUB_TOKEN has no
 # workflows permission and no job can grant it, so GitHub can refuse it a new ref on a commit whose
 # workflow files differ from main's, which a merge that changes a workflow during a run can cause.
@@ -130,7 +130,7 @@ jobs:
           CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
         run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
 
-  # Node 24 Linux and macOS, which test.yml does not run. tag needs all three jobs, so nothing ships
+  # Node 24 Linux and macOS, which test.yml does not run. tag needs every compat job, so nothing ships
   # without them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them
   # together), spread over machines: the tests, the projects built on the framework, and macOS, whose
   # framework suite is two shards because its runners are the slowest.
@@ -161,10 +161,10 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -260,15 +260,16 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - if: ${{ steps.install.outcome == 'success' }}
+      # One shard saves: both would pack the same tree, and GitHub keeps one.
+      - if: ${{ matrix.shard == 1 && steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -281,6 +282,90 @@ jobs:
           - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/2
           - if: ${{ matrix.shard == 1 }}
             run: npm test --workspace packages/create-curb.js
+
+  # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
+  # build projects, and the scaffolder's tests. The unit tests run here only when no pull request or
+  # push proved them for these inputs.
+  windows:
+    name: compat (Windows, Node 22.12)
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      # Reads the pass-<key> proofs of earlier runs.
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+      - parallel:
+          - id: decide
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+              CI_JOB: windows
+              CI_NODE: '22.12'
+              CI_SUITES: framework scaffolders
+            run: node scripts/ci-key.mjs
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              restore-keys: |
+                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - id: install
+        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+      # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - parallel:
+          - id: framework
+            if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
+            # files_framework names the files left to run, and is empty when that is all of them.
+            env:
+              FILES: ${{ steps.decide.outputs.files_framework }}
+            run: npm test --workspace packages/framework -- $FILES
+          - id: scaffolders
+            if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
+            run: npm test --workspace packages/create-curb.js
+      - parallel:
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scaffolders }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
 
   # The suites on the engines floor that have no green result for these inputs (scripts/ci-key.mjs),
   # each group on its own machine. test.yml proves types, scripts and the framework's unit tests on a
@@ -316,16 +401,21 @@ jobs:
         with:
           persist-credentials: false
       # A run that is missing, failed or late proves nothing, and this job then runs what has no proof.
-      - name: Wait for the test workflow on this commit
+      # It waits for the Linux job alone, which proves both suites, and not for Windows beside it.
+      - name: Wait for the test workflow's Linux job on this commit
         if: ${{ matrix.wait }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for attempt in $(seq 1 180); do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].status // ""') || status=""
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // ""') || run=""
+            status=""
+            if [[ -n "$run" ]]; then
+              status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "test (Linux, Node 22.12)") | .status') || status=""
+            fi
             if [[ "$status" == completed ]]; then exit 0; fi
             # A merge's test run appears within seconds; none after a minute means none is coming.
-            if [[ -z "$status" ]] && (( attempt >= 12 )); then break; fi
+            if [[ -z "$run" ]] && (( attempt >= 12 )); then break; fi
             sleep 5
           done
           echo "::warning::No finished test run for $GITHUB_SHA. This job runs what has no proof."
@@ -351,10 +441,10 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -546,7 +636,7 @@ jobs:
           retention-days: 7
 
   tag:
-    needs: [plan, verify, suites, linux, projects, macos]
+    needs: [plan, verify, suites, linux, projects, macos, windows]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

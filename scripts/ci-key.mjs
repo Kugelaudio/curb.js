@@ -11,7 +11,9 @@
 // package), and one inside the framework (not its public surface) does not ask for the browser build
 // either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
 // for each of them before anything is tagged; Node 24 Linux and macOS run in
-// compat-nightly.yml on a nightly schedule and on workflow_dispatch.
+// compat-nightly.yml on a nightly schedule and on workflow_dispatch. Windows asks for the same of its
+// two suites, framework and scaffolders, as Linux does: unit tests here, and the integration tests and
+// the scaffolder's in publish.yml's windows job and compat-nightly.yml.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
@@ -238,6 +240,14 @@ export function checksFor({ event }) {
   return [...linux, ...website, ...windows];
 }
 
+/** The checks the deciding job answers for. The Windows job decides its own; every other job decides
+ * the rest, of the Linux ones only those CI_SUITES names. */
+export function checksOf({ checks, job, named }) {
+  return checks.filter((check) =>
+    job === "windows" ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !named || named.includes(check.suite)),
+  );
+}
+
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
@@ -377,13 +387,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : null;
   // publish.yml and the website job name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
-  const windows = process.env.CI_JOB === "windows";
-  // Windows runs the two suites at the merge gate, including integration cases reached
-  // by the diff because the release's integration tests run on Linux.
-  const affected = windows ? (changed ? affectedSuites(changed) : SUITES) : runSuites({ event, changed, named: suites });
-  const checks = checksFor({ event }).filter((check) =>
-    windows ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !suites || suites.includes(check.suite)),
-  );
+  const affected = runSuites({ event, changed, named: suites });
+  const checks = checksOf({ checks: checksFor({ event }), job: process.env.CI_JOB, named: suites });
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
   // A push to main runs every unit test file. The integration tests (processes, builds) run in the
@@ -393,13 +398,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let frameworkUnitFiles = null;
   let frameworkIntegrationFiles = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
-  if (windows && changed && affected.includes("framework")) {
-    const tracked = trackedFiles();
-    const total = testFiles(tracked).length;
-    const files = reached(changed, { tracked }).sort().map((path) => path.slice(PACKAGE.length));
-    if (files.length !== total) frameworkFiles = files;
-    console.log(`Windows framework: ${files.length} of ${total} test files reach the change`);
-  } else if (!windows && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
+  if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
     frameworkUnitFiles = groups.unit;
     frameworkIntegrationFiles = groups.integration;

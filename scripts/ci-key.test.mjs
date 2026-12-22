@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, decide, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -166,6 +167,69 @@ test("Windows proves both suites with keys that cannot reuse Linux passes", asyn
   const windowsKeys = new Set(decided.map(({ key }) => key));
   const reused = await decide({ ...options, proven: async (key) => windowsKeys.has(key) ? "windows-proof" : null });
   assert.ok(reused.every((check) => !check.run && check.why === "reused windows-proof"));
+});
+
+/** What scripts/ci-key.mjs prints for a job, with no token, so no proof is reused. */
+const decisions = (env) =>
+  execFileSync(process.execPath, ["scripts/ci-key.mjs"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, ...env },
+  });
+
+test("Windows asks for what Linux does of its two suites: unit tests on a push, everything in the release", () => {
+  const pushed = decisions({ GITHUB_EVENT_NAME: "push", CI_JOB: "windows", CI_NODE: "22.12" });
+  assert.match(pushed, /framework: \d+ unit test files run here, \d+ integration files in the release/);
+  assert.match(pushed, /^run +windows framework /m);
+  assert.match(pushed, /^skip +windows scaffolders /m);
+  assert.doesNotMatch(pushed, / linux | website /, "it decides its own job only");
+  const released = decisions({ GITHUB_EVENT_NAME: "push", CI_JOB: "windows", CI_NODE: "22.12", CI_SUITES: "framework scaffolders" });
+  assert.doesNotMatch(released, /unit test files run here/, "the release runs every file");
+  assert.match(released, /^run +windows framework /m);
+  assert.match(released, /^run +windows scaffolders /m);
+  const all = checksFor({ event: "pull_request" });
+  assert.ok(checksOf({ checks: all }).every(({ job }) => job !== "windows"));
+  assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
+});
+
+test("the Windows tests a pull request leaves out run before every release and every night", () => {
+  const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+  const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
+  const release = job(read("publish.yml"), "windows");
+  assert.match(release, /runs-on: windows-latest/);
+  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
+  assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
+  const nightly = job(read("compat-nightly.yml"), "windows-node22");
+  assert.match(nightly, /runs-on: windows-latest/);
+  for (const suite of ["framework", "create-curb.js"]) {
+    assert.match(release, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}( -- \\$FILES)?\n`));
+    assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
+  }
+});
+
+test("the workflows restore and save the directory vitest keeps its module cache in", () => {
+  const config = readFileSync(new URL("../packages/framework/vitest.config.ts", import.meta.url), "utf8");
+  const [, directory] = /fsModuleCachePath: join\(homedir\(\), "([^"]+)"\)/.exec(config);
+  assert.doesNotMatch(directory, /node_modules/, "npm ci deletes node_modules");
+  let uses = 0;
+  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    for (const [, path] of text.matchAll(/path: (.*)\n +key: vitest-modules-/g)) {
+      assert.equal(path, `~/${directory}`, file);
+      uses++;
+    }
+    assert.equal((text.match(/ key: vitest-modules-/g) ?? []).length, (text.match(/path: .*\n +key: vitest-modules-/g) ?? []).length, file);
+  }
+  assert.ok(uses >= 10, `${uses} uses found`);
+});
+
+test("a push to main saves missing modules even when it reuses every result, so pull requests restore them", () => {
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const installs = testYml.match(/- id: install\n {8}if: .*/g);
+  assert.equal(installs.length, 2, "Linux and Windows");
+  for (const install of installs) {
+    assert.ok(install.includes("(steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true'"), install);
+  }
 });
 
 test("Node 24 Linux and macOS run in compat-nightly.yml rather than test.yml", async () => {
@@ -400,9 +464,10 @@ test("the framework step runs everything without a list, and the listed files in
   const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
   assert.match(testYml, /if \[ "\$ALL" = true \]; then exec npm test --workspace packages\/framework; fi/);
   assert.match(testYml, /exec npm test --workspace packages\/framework -- \$FILES/);
-  assert.match(testYml, /name: pass-\$\{\{ steps\.decide\.outputs\.key_framework_unit \}\}/);
+  // On Linux and Windows alike.
+  assert.equal(testYml.match(/name: pass-\$\{\{ steps\.decide\.outputs\.key_framework_unit \}\}/g)?.length, 2);
   // The two framework uploads run side by side, so the second must not upload the first one's name.
-  assert.match(testYml, /steps\.decide\.outputs\.key_framework_unit != steps\.decide\.outputs\.key_framework \}\}/);
+  assert.equal(testYml.match(/steps\.decide\.outputs\.key_framework_unit != steps\.decide\.outputs\.key_framework \}\}/g)?.length, 2);
 });
 
 test("main reuses a PR's full unit-test proof and runs only the remaining integration files while uploading the full proof", async () => {

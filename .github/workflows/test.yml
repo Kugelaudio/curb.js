@@ -2,7 +2,8 @@ name: test
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners. Node 24 Linux and macOS run in compat-nightly.yml
-# on a nightly schedule and on workflow_dispatch. Windows gates merges for the framework and scaffolder.
+# on a nightly schedule and on workflow_dispatch. Windows gates merges with what Linux runs of the
+# framework and scaffolder suites; publish.yml's windows job runs the rest of the two before a release.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
@@ -106,10 +107,10 @@ jobs:
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
           - id: release-npm-cache
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -120,8 +121,10 @@ jobs:
                 release-npm-${{ runner.os }}-node22.12-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
+      # Main installs on a miss even with nothing to check: its suites reuse the pull request's proofs,
+      # so without this no run would save the new modules and every pull request would install them.
       - id: install
-        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
           # onnxruntime ships every platform's binaries, about 250 MB that a Linux x64 job never loads
@@ -225,8 +228,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: packages/framework/node_modules/.vite
-          key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          path: ~/.cache/curb-vitest
+          key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
       # The long ones, side by side. Not with them: smoke (it builds the same example as examples).
       - parallel:
           - id: examples
@@ -386,18 +389,21 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # On the image's own Node and before any setup, so a run with nothing to check ends here.
+      - id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+          CI_JOB: windows
+          CI_NODE: '22.12'
+        run: node scripts/ci-key.mjs
+      - if: ${{ steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
       - parallel:
-          - id: decide
-            env:
-              GITHUB_TOKEN: ${{ github.token }}
-              CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-              CI_JOB: windows
-              CI_NODE: '22.12'
-            run: node scripts/ci-key.mjs
           - id: modules
+            if: ${{ steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -406,15 +412,18 @@ jobs:
                 packages/*/node_modules
                 examples/*/node_modules
               key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-          - continue-on-error: true
+              # With nothing to check, main only asks whether the modules are saved.
+              lookup-only: ${{ steps.decide.outputs.checks == ' ' }}
+          - if: ${{ steps.decide.outputs.checks != ' ' }}
+            continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
-              path: packages/framework/node_modules/.vite
-              key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
-                vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
-        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
@@ -448,6 +457,14 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
+          # Not when both keys are the same: two steps uploading one name at once fail the job.
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' && steps.decide.outputs.key_framework_unit != '' && steps.decide.outputs.key_framework_unit != steps.decide.outputs.key_framework }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework_unit }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
           - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
@@ -459,8 +476,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: packages/framework/node_modules/.vite
-          key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          path: ~/.cache/curb-vitest
+          key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
 
   # Starts a runner only when something did not pass. A skipped job counts as a passed required check,
   # so a green run needs no second machine, and a failed or cancelled one still fails here.
