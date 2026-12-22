@@ -235,8 +235,9 @@ jobs:
           - id: examples
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
             env:
-              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner.
-              CURB_EXAMPLES_CONCURRENCY: '2'
+              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner;
+              # a pull request that asks for examples alone gets a build per core.
+              CURB_EXAMPLES_CONCURRENCY: ${{ (contains(steps.decide.outputs.checks, ' compat ') || contains(steps.decide.outputs.checks, ' package ')) && '2' || '4' }}
             run: npm run check:examples
           - id: compat
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
@@ -389,21 +390,29 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # On the image's own Node and before any setup, so a run with nothing to check ends here.
-      - id: decide
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-          CI_JOB: windows
-          CI_NODE: '22.12'
-        run: node scripts/ci-key.mjs
-      - if: ${{ steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
+      # The setup, side by side: one after another it took longer than the tests may. decide runs on the
+      # image's own Node. Node 22.12 is not on the image, and setup-node cannot run in a parallel group
+      # (.github/AGENTS.md), so its archive comes from nodejs.org, held to the checksum in the
+      # release's SHASUMS256.txt: change the two together.
       - parallel:
+          - id: decide
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+              CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+              CI_JOB: windows
+              CI_NODE: '22.12'
+            run: node scripts/ci-key.mjs
+          - id: node
+            env:
+              NODE: node-v22.12.0-win-x64
+              SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
+            run: |
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.7z "https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              echo "$SHA256 *node.7z" | sha256sum -c -
+              7z x node.7z -y -bso0 -bsp0
+              echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
           - id: modules
-            if: ${{ steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -412,16 +421,17 @@ jobs:
                 packages/*/node_modules
                 examples/*/node_modules
               key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-              # With nothing to check, main only asks whether the modules are saved.
-              lookup-only: ${{ steps.decide.outputs.checks == ' ' }}
-          - if: ${{ steps.decide.outputs.checks != ' ' }}
-            continue-on-error: true
+          - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-vitest
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      # From here on, node and npm are 22.12's.
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - id: install
         if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -436,6 +446,7 @@ jobs:
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - run: node --version | grep -F v22.12.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - parallel:

@@ -10,6 +10,8 @@ import { needsIsolation } from "../../scripts/ci-graph.mjs";
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
  * duration cache) instead of leaving workers idle behind a late-starting slow file. */
 const HEAVY_FILES = [
+  "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
+  "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
   "src/bundler/layered-build.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
@@ -17,6 +19,7 @@ const HEAVY_FILES = [
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
   "src/server/voice/livekit-host/echo-guard.test.ts",
+  "src/server/voice/livekit-host/echo-session.test.tsx",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
   "src/cli/test.test.ts",
@@ -110,7 +113,10 @@ export default defineConfig({
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    maxConcurrency: 8,
+    // How many `describe.concurrent` cases one worker runs together. The noisy-microphone calls play
+    // audio in real time and mostly wait: 20 at once keeps their latencies as they are alone, while
+    // at 26 the worker falls behind.
+    maxConcurrency: 20,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },
