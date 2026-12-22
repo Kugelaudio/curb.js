@@ -9,7 +9,7 @@ import * as sdk from "microsoft-cognitiveservices-speech-sdk";
 import { type APIConnectOptions, normalizeLanguage, stt } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import { azureLocales } from "../azure-stt.js";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
 
 const AZURE_SAMPLE_RATE = 16000;
 
@@ -146,7 +146,7 @@ export class AzureSpeechStream extends stt.SpeechStream {
       if (event.result.reason !== sdk.ResultReason.RecognizedSpeech) return;
       const text = event.result.text?.trim();
       if (text) {
-        logInfo("voice", `stt final: ${JSON.stringify(text)}`);
+        logInfo("voice", `stt final: ${callText(text)}`);
         emit(stt.SpeechEventType.FINAL_TRANSCRIPT, event.result.text);
         emit(stt.SpeechEventType.END_OF_SPEECH);
       }

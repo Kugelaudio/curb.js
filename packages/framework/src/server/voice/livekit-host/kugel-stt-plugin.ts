@@ -52,7 +52,7 @@ import {
   stt,
 } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
@@ -295,7 +295,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
         // Its fast final was empty (the revision then invents words) or already stood in.
         const late = link.lastFinalAt === null ? "" : ` ${Math.round(performance.now() - link.lastFinalAt)} ms after its final`;
         link.lastFinalAt = null;
-        logInfo("voice", `stt revision without a waiting final${late}, dropped: ${JSON.stringify(text)}`);
+        logInfo("voice", `stt revision without a waiting final${late}, dropped: ${callText(text)}`);
       }
       return;
     }
@@ -312,7 +312,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
         link.speechStarted = false; // no speech in this turn; its revision is dropped above
         return;
       }
-      logInfo("voice", `stt final (${reason}), waiting for its revision: ${JSON.stringify(text)}`);
+      logInfo("voice", `stt final (${reason}), waiting for its revision: ${callText(text)}`);
       const waitMs = this.config.revisionWaitMs ?? REVISION_WAIT_MS;
       const timer = setTimeout(() => {
         if (!link.pendingFinal) return;
@@ -349,7 +349,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
       link.speechStarted = false;
       return;
     }
-    logInfo("voice", `stt turn: ${JSON.stringify(text)}`);
+    logInfo("voice", `stt turn: ${callText(text)}`);
     if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
     this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);

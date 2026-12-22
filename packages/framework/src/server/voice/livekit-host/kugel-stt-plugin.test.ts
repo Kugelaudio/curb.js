@@ -2,7 +2,7 @@ import { initializeLogger, stt } from "@livekit/agents";
 import { AudioFrame } from "@livekit/rtc-node";
 import { finalBoundaryMs } from "./turn-boundary.js";
 import { createServer } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import {
   KugelSTT,
@@ -248,6 +248,29 @@ describe("kugel stt plugin", () => {
     expect(finalBoundaryMs.get(event)).toBeGreaterThanOrEqual(before - processing);
     expect(finalBoundaryMs.get(event)).toBeLessThanOrEqual(after - processing);
     expect(event.alternatives?.[0]?.text).toBe("Step.");
+  });
+
+  it.each([
+    [undefined, false],
+    ["0", false],
+    ["1", true],
+  ])("prints the caller's words only with CURB_LOG_CALL_TEXT=1 (%s)", async (setting, printed) => {
+    vi.stubEnv("CURB_LOG_CALL_TEXT", setting);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const call = open();
+      await server.until(() => server.received.length >= 1);
+      await server.send(final("ist max mustermann"));
+      await server.send(revision("Ich bin Max Mustermann."));
+      await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.END_OF_SPEECH));
+      await call.close();
+      const lines = log.mock.calls.flat().join("\n");
+      expect(/mustermann/i.test(lines)).toBe(printed);
+      expect(lines).toContain(printed ? 'stt turn: "Ich bin Max Mustermann."' : "stt turn: [23 chars]");
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("takes the revision as the turn's text and reports partials as interim", async () => {
