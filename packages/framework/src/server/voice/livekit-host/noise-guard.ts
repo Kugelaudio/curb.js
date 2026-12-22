@@ -6,21 +6,30 @@
 // as much as the caller. What the microphone tells them apart by is level, since the person
 // holding the phone is close to it and anyone across the room arrives well below them. So while
 // the agent's voice plays, the detector's speech counts towards an interruption only once it has
-// lasted `minSpeechMs` at a level of `minLevelDb` dBFS or more: the median of the detector
-// windows in that time, so one knock or keystroke does not lift it. Until then the detector's
-// events say no speech has lasted, and LiveKit lets the reply play on. The rule is fixed: nothing
-// about the call is learned. Nothing else is held back: every transcript reaches the agent as it
-// would without the guard, and no audio is muted, buffered or delayed.
+// lasted `minSpeechMs` at the caller's threshold or more: the median of the detector windows in
+// that time, so one knock or keystroke does not lift it. Until then the detector's events say no
+// speech has lasted, and LiveKit lets the reply play on.
+//
+// The threshold follows the caller. Each final the guard lets through is a turn of theirs, and
+// the median level of its speech joins a running estimate of how loud they speak (the mean of the
+// last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
+// `minLevelDb`: a caller who has spoken at -25 dBFS before still stops the reply at -25 dBFS, and
+// before their first turn the threshold is `minLevelDb`.
+//
+// A final whose audio overlapped the reply is judged by that audio, from the previous final to
+// it: if no `minSpeechMs` of it over the reply reached the threshold and the detector heard no
+// speech start in it while the reply was not playing, nobody near the phone said it (a colleague
+// across the room over the reply, then silence or room tone until the final), and the agent never
+// sees it. Every other transcript goes through as it would without the guard; no audio is muted,
+// buffered or delayed.
 //
 // Known limits, to be tuned on real recordings:
-// - A quiet caller, below `minLevelDb`, stops the reply only through a final transcript, so a
-//   quiet one-word command ("stop") waits for its final.
-// - Distant speech the speech-to-text writes down still reaches the agent as a final, which
-//   stops the reply and is answered; and distant speech louder than `minLevelDb` interrupts.
-// - A delayed interim or final of speech from before the reply is not told apart from speech
-//   over it: it goes through like any other.
+// - A caller who speaks much more quietly than they have so far, over the reply, is taken for
+//   someone further away: the reply plays on and the final is dropped.
+// - Distant speech louder than the threshold interrupts and is answered.
+// - Interims are not judged; only finals are.
 
-import { VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
+import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { EchoGuard } from "./echo-guard.js";
 
@@ -33,17 +42,28 @@ export const MIN_SPEECH_MS = 128;
  * -14 dBFS, and 5 or 6 dB quieter), colleagues 12 dB and more below them -22.6 dBFS at most,
  * office noise -32.8 dBFS. */
 export const MIN_LEVEL_DB = -21;
+/** How far below the caller's own level, in dB, speech over the reply still counts as theirs.
+ * Colleagues 12 dB below the caller reach 8.6 dB below them over 128 ms (see `MIN_LEVEL_DB`). */
+export const CALLER_MARGIN_DB = 7;
+/** The caller's turns their level is averaged over. */
+const CALLER_TURNS = 5;
+/** Windows kept since the last final for the level of the caller's turn: 32 s of them. */
+const SPAN_WINDOWS = 1000;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
 
 export type NoiseGuardOptions = {
   /** Default `MIN_SPEECH_MS`. */
   minSpeechMs?: number;
-  /** Default `MIN_LEVEL_DB`. */
+  /** Default `MIN_LEVEL_DB`: the threshold before the caller's first turn, and its highest. */
   minLevelDb?: number;
+  /** Default `CALLER_MARGIN_DB`. */
+  marginDb?: number;
 };
 
 type Window = { ms: number; db: number };
+/** A detector window since the last final, and whether the detector called it speech. */
+type Heard = Window & { speech: boolean };
 
 function windowOf(frames: AudioFrame[]): Window {
   let energy = 0;
@@ -73,6 +93,7 @@ function levelOver(windows: readonly Window[], ms: number): number | null {
 export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
+  const marginDb = options.marginDb ?? CALLER_MARGIN_DB;
   const closers: (() => void)[] = [];
   /** The detector streams of this call; the oldest one is the microphone (see echo-guard.ts). */
   const streams: VADStream[] = [];
@@ -80,13 +101,39 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   let speaking = false;
   let recent: Window[] = [];
   /** The speech going on now, from the detector's start to its end, and whether it has lasted
-   * `minSpeechMs` at `minLevelDb`. */
+   * `minSpeechMs` at the threshold. */
   let current: { windows: Window[]; loud: boolean } | null = null;
+  /** The levels of the caller's last turns, in dBFS. */
+  const turns: number[] = [];
+  /** What the microphone heard since the last final (its last `SPAN_WINDOWS`), whether the reply
+   * played over any of it, whether `minSpeechMs` of it over the reply reached the threshold, and
+   * whether the detector heard speech in it that started while no reply played. */
+  let span: Heard[] = [];
+  let spanReplying = false;
+  let spanLoud = false;
+  let spanSpeechOffReply = false;
+  /** The last windows heard while the reply has been playing without a break. */
+  let overReply: Window[] = [];
 
+  const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
     if (current === null || current.loud) return;
     const level = levelOver(current.windows, minSpeechMs);
-    if (level !== null && level >= minLevelDb) current.loud = true;
+    if (level !== null && level >= threshold()) current.loud = true;
+  };
+  /** Whether the speech-to-text's final belongs to the caller, by the audio since the last one. */
+  const judgeFinal = (): boolean => {
+    const heard = span;
+    const caller = !spanReplying || spanLoud || spanSpeechOffReply;
+    span = [];
+    spanReplying = spanLoud = spanSpeechOffReply = false;
+    if (!caller) return false;
+    const speech = heard.filter((window) => window.speech && Number.isFinite(window.db)).map((window) => window.db);
+    if (speech.length > 0) {
+      turns.push(speech.sort((a, b) => a - b)[Math.floor((speech.length - 1) / 2)]!);
+      if (turns.length > CALLER_TURNS) turns.shift();
+    }
+    return true;
   };
   /** While the agent speaks, speech counts only once it has been loud for long enough, so none
    * counts before the detector has confirmed it. */
@@ -99,6 +146,8 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
       let start = recent.length;
       while (start > 0 && counted < event.speechDuration) counted += recent[--start]!.ms;
       current = { windows: recent.slice(start), loud: false };
+      if (!speaking) spanSpeechOffReply = true;
+      for (let at = Math.max(0, span.length - current.windows.length); at < span.length; at++) span[at]!.speech = true;
       check();
       return held(event);
     }
@@ -110,6 +159,17 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
     const window = windowOf(event.frames);
     recent.push(window);
     if (recent.length > RECENT_WINDOWS) recent = recent.slice(-RECENT_WINDOWS);
+    span.push({ ...window, speech: current !== null });
+    if (span.length > SPAN_WINDOWS) span.shift();
+    if (speaking) {
+      // The microphone's level over the reply alone, speech or not: a word too short for the
+      // detector to confirm still counts, and the end of a turn before the reply does not.
+      spanReplying = true;
+      overReply.push(window);
+      if (overReply.length > RECENT_WINDOWS) overReply.shift();
+      const level = levelOver(overReply, minSpeechMs);
+      if (level !== null && level >= threshold()) spanLoud = true;
+    } else overReply = [];
     if (current === null) return held(event);
     current.windows.push(window);
     check();
@@ -182,7 +242,7 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   return {
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
-    transcript: (event) => [event],
+    transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),
     close() {
       for (const close of closers.splice(0)) close();
     },

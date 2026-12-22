@@ -16,8 +16,9 @@ import { loadSileroVad, startVoiceAgent } from "./host.js";
  * framework loads, with the noise guard turned on (`VOICE_NOISE_GUARD=1`) and unset: while the agent speaks, what the microphone also picks up (ventilation,
  * keyboards, a knock on the desk, colleagues talking further away, a room of them) must not stop
  * the reply, and the caller must still stop it, with a short word or a sentence, at a normal
- * level or a quieter one, over the same noise. Whatever a speech-to-text writes down still
- * reaches the agent: the noise guard decides only what interrupts.
+ * level or a quieter one, over the same noise. Without the guard, whatever a speech-to-text
+ * writes down reaches the agent; with it, a final of speech heard only over the reply and below
+ * the caller's level is dropped.
  *
  * Every sound is made from numbers (`noisy-microphone.ts`, `synthetic-voice.ts`), so each run
  * hears the same room. With `BARGE_IN_REPORT=1` the file prints what each case did.
@@ -142,7 +143,7 @@ describe("a caller in an office while the agent speaks", () => {
     ];
 
     it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
-      "plays on through %s, and still hears what a speech-to-text wrote down of it",
+      "plays on through %s, and answers what a speech-to-text wrote down of it only without the guard",
       async (_name, words, make, seed) => {
         const ctx = await setupReply(participant, 1, guardEnv);
         try {
@@ -150,16 +151,19 @@ describe("a caller in an office while the agent speaks", () => {
           await ctx.relay.microphone(pcm16(silence(600)));
           // The sound alone.
           const stopped = ctx.relay.count("audio_clear") > 0;
-          // What a speech-to-text heard of it reaches the agent, which answers it as a turn.
+          // What a speech-to-text heard of it, after the sound, a gap and the room: without the
+          // guard it reaches the agent, which answers it as a turn; with it, nobody near the
+          // phone said it.
           if (words) {
             await ctx.heard("and then we moved the meeting to Thursday");
-            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), TURN_MS).catch(() => undefined);
+            // With the guard on, no turn should come: 3 s is long enough to see one that would.
+            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), guard === "unset" ? TURN_MS : 3000).catch(() => undefined);
           }
           const callerTurns = ctx.newTurns().length;
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
           results.push({ guard, path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
           expect(stopped).toBe(false);
-          expect(callerTurns).toBe(words ? 1 : 0);
+          expect(callerTurns).toBe(words && guard === "unset" ? 1 : 0);
         } finally {
           await ctx.cleanup();
         }

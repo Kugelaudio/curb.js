@@ -142,12 +142,53 @@ describe("the noise guard", () => {
     expect((await call({ minSpeechMs: 640 }).hear(320, at(MIN_LEVEL_DB + 6), { replying: true })).every((ms) => ms === 0)).toBe(true);
   });
 
-  it("never holds back a transcript, even of speech it kept from interrupting", async () => {
+  it("lets a caller interrupt at the level they have spoken at before", async () => {
+    // Before any turn, -25 dBFS over the reply is below the threshold.
+    expect((await call().hear(320, at(-25), { replying: true })).every((ms) => ms === 0)).toBe(true);
     const line = call();
-    expect(await line.hear(640, at(MIN_LEVEL_DB - 15), { replying: true })).toSatisfy((counted: number[]) => counted.every((ms) => ms === 0));
-    for (const event of [transcript("stop", INTERIM_TRANSCRIPT), transcript("and then", INTERIM_TRANSCRIPT), transcript("and then we moved the meeting")]) {
-      expect(line.guard.transcript(event)).toEqual([event]);
+    for (const db of [-15, -25, -15]) {
+      await line.hear(640, at(db));
+      await line.hear(256, 0, { speech: false });
+      expect(line.guard.transcript(transcript("a turn of the caller's"))).toHaveLength(1);
     }
+    // The detector counts the caller's "stop" before any final of it arrives.
+    const counted = await line.hear(320, at(-25), { replying: true });
+    expect(counted.at(-1)).toBeGreaterThan(0);
+  });
+
+  it("never sets the threshold above the fixed level, however loud the caller", async () => {
+    const line = call();
+    await line.hear(640, at(-3));
+    await line.hear(256, 0, { speech: false });
+    line.guard.transcript(transcript("a loud turn"));
+    expect((await line.hear(320, at(MIN_LEVEL_DB + 1), { replying: true })).at(-1)).toBeGreaterThan(0);
+  });
+
+  it("drops a final of distant speech over the reply, heard after a gap and room tone", async () => {
+    const line = call();
+    await line.hear(1500, at(MIN_LEVEL_DB - 15), { replying: true });
+    line.stopReply();
+    await line.hear(320, 0, { speech: false });
+    await line.hear(640, at(-55), { speech: false });
+    expect(line.guard.transcript(transcript("and then", INTERIM_TRANSCRIPT))).toHaveLength(1);
+    expect(line.guard.transcript(transcript("and then we moved the meeting"))).toEqual([]);
+    // The next final is judged by the audio after this one.
+    await line.hear(640, at(MIN_LEVEL_DB - 15));
+    expect(line.guard.transcript(transcript("can you hear me"))).toHaveLength(1);
+  });
+
+  it("keeps the finals of a caller over the reply and of a quiet caller without one", async () => {
+    const over = call();
+    await over.hear(640, at(MIN_LEVEL_DB + 6), { replying: true });
+    expect(over.guard.transcript(transcript("stop"))).toHaveLength(1);
+    const quiet = call();
+    await quiet.hear(640, at(MIN_LEVEL_DB - 15));
+    expect(quiet.guard.transcript(transcript("hello"))).toHaveLength(1);
+    const after = call();
+    await after.hear(640, 0, { speech: false, replying: true });
+    after.stopReply();
+    await after.hear(640, at(MIN_LEVEL_DB - 15));
+    expect(after.guard.transcript(transcript("so what now"))).toHaveLength(1);
   });
 
   it("gives the second guard of a call only the transcripts the first kept", () => {
