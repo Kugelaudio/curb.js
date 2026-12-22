@@ -99,6 +99,9 @@ describe("which reply the agent's audio is", () => {
     // It played to its end: there is nothing of it to bind a cut to.
     expect(t.replies.interruptedReply("item_a")).toBeNull();
     expect(t.replies.interruptedReply("unknown")).toBeNull();
+    // The same by speech, for a reply LiveKit committed no item of.
+    expect(t.replies.interruptedSpeech("speech_b")).toBe("speech_b");
+    expect(t.replies.interruptedSpeech("speech_a")).toBeNull();
   });
 
   it("keeps a frame between a clear and its flush in the cut segment", async () => {

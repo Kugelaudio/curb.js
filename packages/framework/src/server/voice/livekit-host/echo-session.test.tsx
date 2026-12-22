@@ -5,7 +5,7 @@ import type { CallReporter } from "../../../hosted/call-reporter.js";
 import { Agent, AgentSiteRuntime, SystemPrompt } from "../../../index.js";
 import type { AgentRunRequest } from "../../../llm/types.js";
 import { RELAY_VOICE_SAMPLE_RATE } from "../../../relay-wire.js";
-import { BROWSER, FakeRelay, LoudnessVAD, PHONE, SilentTTS } from "../../../test-fixtures/relay-voice.js";
+import { BROWSER, FakeRelay, LoudnessVAD, PHONE, SilentTTS, UntimedTTS } from "../../../test-fixtures/relay-voice.js";
 import { AGENT, CALLER, mixed, pcm16, resampled, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
 import type { VoiceProviders } from "../providers.js";
 import { openRelayCall } from "../relay-host/relay-call-room.js";
@@ -28,8 +28,9 @@ const reply = speech(AGENT, 11, 5000);
 /** From 0.8 s to 2.2 s of the reply, 580 ms after it played. */
 const echo = returned(reply, 0.4, () => 580).map((sample, i) => (i >= 0.8 * VOICE_RATE && i < 2.2 * VOICE_RATE ? sample : 0));
 
-/** A LiveKit room's track for the agent's voice: its sid, or one published when the test says. */
-type AgentTrack = string | { sid: () => string | undefined; published: () => Promise<string | undefined> };
+/** The track the agent's voice is published on: a LiveKit room's (its sid, or one published when
+ * the test says), or the one a relay names in its `joined` message. */
+type AgentTrack = string | { joined: string } | { sid: () => string | undefined; published: () => Promise<string | undefined> };
 
 /** A track whose publish resolves only when `publish` is called (with undefined: it failed). */
 function latePublishedTrack() {
@@ -56,8 +57,8 @@ describe("a reply that comes back through the caller's microphone", () => {
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
-  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack) {
-    const relay = new FakeRelay(features);
+  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true) {
+    const relay = new FakeRelay(features, typeof track === "object" && "joined" in track ? track.joined : undefined);
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
       (
@@ -89,11 +90,11 @@ describe("a reply that comes back through the caller's microphone", () => {
     const turn: CallReporter["turn"] = (...args) => void turns.push(args);
     const { room } = await openRelayCall(await relay.listen(), "secret-token");
     if (failStart) vi.spyOn(room, "startSession").mockRejectedValue(failStart);
-    // A LiveKit room names the track it publishes the agent's voice on; a relay has none.
+    // A LiveKit room names the track it publishes the agent's voice on; the relay's own answer stands otherwise.
     if (typeof track === "string") {
       room.agentAudioTrackSid = () => track;
       room.agentAudioTrackPublished = async () => track;
-    } else if (track) {
+    } else if (track && "sid" in track) {
       room.agentAudioTrackSid = track.sid;
       room.agentAudioTrackPublished = track.published;
     }
@@ -107,7 +108,7 @@ describe("a reply that comes back through the caller's microphone", () => {
       client: { bind: () => {}, detach: () => {} },
       providers: {
         stt: fake,
-        tts: new tts.StreamAdapter(voice, new tokenize.basic.SentenceTokenizer()),
+        tts: new (wordsTimed ? tts.StreamAdapter : UntimedTTS)(voice, new tokenize.basic.SentenceTokenizer()),
         descriptors: runtime.settings.current(),
       } as unknown as VoiceProviders,
       vad: new LoudnessVAD(),
@@ -130,8 +131,9 @@ describe("a reply that comes back through the caller's microphone", () => {
     info: Record<string, unknown> = {},
     features?: string[],
     track?: AgentTrack,
+    wordsTimed = true,
   ) {
-    const call = await startCall(info, undefined, features, track);
+    const call = await startCall(info, undefined, features, track, wordsTimed);
     const { relay, heard, turns } = call;
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
@@ -283,15 +285,18 @@ describe("a reply that comes back through the caller's microphone", () => {
         const ids = (ctx.events("voice_reply_audio_started") as { replyId: string }[]).map((s) => s.replyId);
         expect(new Set(ids).size).toBe(2);
         expect(ctx.relay.count("reply_audio")).toBe(0);
-        // A relay publishes no LiveKit track to name.
+        // Nor did the relay name the track it publishes the voice on.
         expect(ctx.events("voice_reply_track")).toEqual([]);
       } finally {
         await ctx.cleanup();
       }
     });
 
-    it.concurrent("binds each reply to the track its audio plays on, and the cut one's interruption to it", async () => {
-      const ctx = await setupReply(PHONE, {}, undefined, "TR_agent_voice");
+    it.concurrent.each([
+      ["a LiveKit room publishes", "TR_agent_voice"],
+      ["a relay names when it joins", { joined: "TR_agent_voice" }],
+    ] as const)("binds each reply to the track %s, and the cut one's interruption to it", async (_, track) => {
+      const ctx = await setupReply(PHONE, {}, undefined, track);
       try {
         // The first reply plays to its end; the caller speaks over the second.
         ctx.relay.say({ type: "playout_done", playedMs: 5000 });
@@ -318,6 +323,24 @@ describe("a reply that comes back through the caller's microphone", () => {
         await waitFor(() =>
           expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null }, { replyId: second }]),
         );
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it.concurrent("names a reply cut before the timing of its first words arrived, once", async () => {
+      const ctx = await setupReply(PHONE, {}, undefined, { joined: "TR_agent_voice" }, false);
+      try {
+        const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
+        await ctx.relay.microphone(loud(400));
+        expect(ctx.relay.count("audio_clear")).toBe(1);
+        ctx.relay.say({ type: "playout_cleared", playedMs: 800 });
+        await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId }]));
+        // The caller's words get their answer, and the cut stays reported once.
+        await ctx.heard("Stop.");
+        await waitFor(() => expect(ctx.events("voice_reply_audio_started")).toHaveLength(2));
+        expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId }]);
+        expect(ctx.events("voice_reply_track")[0]).toEqual({ replyId, trackSid: "TR_agent_voice" });
       } finally {
         await ctx.cleanup();
       }

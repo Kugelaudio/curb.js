@@ -41,6 +41,8 @@ export type ReplyAudio = {
   speechCreated(speech: ReplySpeech): void;
   /** The reply whose cut audio `itemId` is, or null when none of its audio was cut playing. */
   interruptedReply(itemId: string): string | null;
+  /** The reply of `speechId` whose audio was cut, or null when none of it was cut playing. */
+  interruptedSpeech(speechId: string): string | null;
   /** The reply that was playing when LiveKit paused the output, or null when none was. */
   pausedReply(): string | null;
 };
@@ -115,6 +117,13 @@ export function createReplyAudio(options: {
     }
   }
 
+  // Its last segment, if that is what was cut: a reply cut before its next step spoke has only
+  // segments that played to their end.
+  const interruptedSpeech = (speechId: string): string | null => {
+    const last = bySpeech.get(speechId)?.at(-1);
+    return last?.interrupted === true ? last.replyId : null;
+  };
+
   return {
     output: (next) => new ReplyAudioOutput(next),
     speechCreated(speech) {
@@ -124,12 +133,9 @@ export function createReplyAudio(options: {
     },
     interruptedReply(itemId) {
       const speech = speeches.findLast((s) => s.chatItems.some((item) => item.id === itemId));
-      if (!speech) return null;
-      // Its last segment, if that is what was cut: a reply cut before its next step spoke has
-      // only segments that played to their end.
-      const last = bySpeech.get(speech.id)?.at(-1);
-      return last?.interrupted === true ? last.replyId : null;
+      return speech ? interruptedSpeech(speech.id) : null;
     },
+    interruptedSpeech,
     pausedReply() {
       const reply = paused === null || paused === "next" ? null : paused.replyId;
       paused = null;
