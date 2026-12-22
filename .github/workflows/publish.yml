@@ -20,13 +20,14 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify (with linux and macos), tag, publish, release, because npm cannot take a version back and a tag can
-# become impossible to write. GITHUB_TOKEN has no workflows permission and no job can grant it, so
-# GitHub can refuse it a new ref on a commit whose workflow files differ from main's, which a merge
-# that changes a workflow during a run can cause. The REST call answers 403 "Resource not accessible
-# by integration", git push and a Release that would create the tag are refused the same way, and
-# no rerun helps while main stays ahead. Tagging first means a refusal ends the run with nothing on
-# npm. A Release on a tag that already exists creates no ref and was not refused where tagging was.
+# The order is verify (beside suites, linux, projects and macos), tag, publish, release, because
+# npm cannot take a version back and a tag can become impossible to write. GITHUB_TOKEN has no
+# workflows permission and no job can grant it, so GitHub can refuse it a new ref on a commit whose
+# workflow files differ from main's, which a merge that changes a workflow during a run can cause.
+# The REST call answers 403 "Resource not accessible by integration", git push and a Release that
+# would create the tag are refused the same way, and no rerun helps while main stays ahead. Tagging
+# first means a refusal ends the run with nothing on npm. A Release on a tag that already exists
+# creates no ref and was not refused where tagging was.
 #
 #   tag fails       nothing was published. A rerun cannot help after a 403: start a new run from
 #                   main, which plans the same version on the newer commit.
@@ -129,10 +130,64 @@ jobs:
           CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
         run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
 
-  # Node 24 Linux and macOS, which test.yml does not run. tag needs both, so nothing ships without
-  # them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them together).
+  # Node 24 Linux and macOS, which test.yml does not run. tag needs all three jobs, so nothing ships
+  # without them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them
+  # together), spread over machines: the tests, the projects built on the framework, and macOS, whose
+  # framework suite is two shards because its runners are the slowest.
   linux:
-    name: compat (Linux, Node 24)
+    name: compat (Linux, Node 24, tests)
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - parallel:
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: packages/framework/node_modules/.vite
+              key: vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              restore-keys: |
+                vitest-fs-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - id: install
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      - if: ${{ steps.install.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            examples/*/node_modules
+          key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - parallel:
+          - run: npm test --workspace packages/framework
+          - run: npm test --workspace packages/create-curb.js
+          - run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+          - run: npm run check:independence
+          - run: npm run build
+
+  projects:
+    name: compat (Linux, Node 24, projects)
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -147,33 +202,39 @@ jobs:
           node-version: '24'
       - id: modules
         continue-on-error: true
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      - id: install
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      # Not with them: smoke, which builds the same example as examples.
       - parallel:
-          - run: npm test
-          - run: npm run check:independence
-          - run: npm run build
-      - parallel:
-          - run: npm run check:examples
-          - run: npm run check:compat
+          - env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+            run: npm run check:examples
+          - env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+            run: npm run check:compat
       - run: |
           npm run smoke:self-host
           npm run smoke:examples
 
   macos:
-    name: compat (macOS, Node 22.12)
+    name: compat (macOS, Node 22.12, ${{ matrix.shard }} of 2)
     needs: plan
     runs-on: macos-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         shell: bash
@@ -186,32 +247,77 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
-      - id: modules
+      - parallel:
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: packages/framework/node_modules/.vite
+              key: vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              restore-keys: |
+                vitest-fs-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - id: install
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+      - if: ${{ steps.install.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      - if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
       - parallel:
-          - run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
+          - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/2
+          - if: ${{ matrix.shard == 1 }}
+            run: npm test --workspace packages/create-curb.js
 
-  # A merge starts test.yml and this workflow together, so verify would find no proofs and run every
-  # check again. This waits for the test run of this commit. A run that is missing, failed or late
-  # proves nothing, and verify then runs what has no proof.
-  proofs:
+  # The suites on the engines floor that have no green result for these inputs (scripts/ci-key.mjs),
+  # each group on its own machine. test.yml proves types, scripts and the framework's unit tests on a
+  # push to main and leaves the rest to this run, so only the group it proves waits for it: a merge
+  # starts both workflows together. framework does not wait either. When the pull request proved the
+  # unit tests it runs the integration files alone, and otherwise every file, which takes about as
+  # long as the wait would.
+  suites:
+    name: suites (${{ matrix.group }})
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
+      contents: read
+      # Reads the pass-<key> proofs of earlier runs, and the state of this commit's test run.
       actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: framework
+            suites: framework
+          - group: projects
+            suites: scaffolders examples compat smoke browser
+          - group: source
+            suites: scripts types
+            wait: true
+    env:
+      # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
+      ONNXRUNTIME_NODE_INSTALL: skip
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A run that is missing, failed or late proves nothing, and this job then runs what has no proof.
       - name: Wait for the test workflow on this commit
+        if: ${{ matrix.wait }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -222,18 +328,153 @@ jobs:
             if [[ -z "$status" ]] && (( attempt >= 12 )); then break; fi
             sleep 5
           done
-          echo "::warning::No finished test run for $GITHUB_SHA. verify runs what has no proof."
+          echo "::warning::No finished test run for $GITHUB_SHA. This job runs what has no proof."
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.12'
+      - parallel:
+          - id: decide
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+              CI_NODE: '22.12'
+              CI_SUITES: ${{ matrix.suites }}
+            run: node scripts/ci-key.mjs
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: packages/framework/node_modules/.vite
+              key: vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+              restore-keys: |
+                vitest-fs-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - id: install
+        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
+      - id: ready
+        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      - parallel:
+          - id: framework
+            if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
+            # files_framework names the files left to run, and is empty when that is all of them.
+            env:
+              FILES: ${{ steps.decide.outputs.files_framework }}
+            run: npm test --workspace packages/framework -- $FILES
+          - id: types
+            if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
+            # Not into dist/, which the scripts suite reads.
+            run: npm run build --workspace packages/framework -- --outDir "$RUNNER_TEMP/types"
+          - id: scaffolders
+            if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
+            run: npm test --workspace packages/create-curb.js
+          - id: scripts
+            if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
+            run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+          - id: browser
+            if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
+            run: npm run check:browser
+      - parallel:
+          - id: examples
+            if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
+            env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+            run: npm run check:examples
+          - id: compat
+            if: ${{ contains(steps.decide.outputs.checks, ' compat ') }}
+            env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+            run: npm run check:compat
+      # On its own: it builds the same example as examples.
+      - id: smoke
+        if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
+        run: |
+          npm run smoke:self-host
+          npm run smoke:examples
+      # A proof only saves a later run time, so one that does not upload holds no release back.
+      - parallel:
+          - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_framework }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.types.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_types }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scaffolders }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.scripts.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_scripts }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_browser }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_examples }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_compat }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_smoke }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
 
+  # Packs the tarballs publish sends and tries them, beside the suites. tag needs both.
   verify:
-    needs: [plan, proofs]
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-      # Reads pass-<key> proofs uploaded by test.yml for this exact commit.
-      actions: read
     env:
-      # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
       VERSION: ${{ needs.plan.outputs.version }}
       GIT_TAG: ${{ needs.plan.outputs.git_tag }}
@@ -246,109 +487,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
-      - id: decide
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CI_NODE: '22.12'
-          CI_SUITES: framework scaffolders scripts examples compat smoke browser types
-        run: node scripts/ci-key.mjs
-      - id: modules
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      - parallel:
+          - id: modules
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: |
+                node_modules
+                packages/*/node_modules
+                examples/*/node_modules
+              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          - id: release-npm-cache
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-release-npm
+              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              restore-keys: |
+                release-npm-${{ runner.os }}-node22.12-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
-      - id: ready
-        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      - run: npm run check:independence
-      - id: framework
-        if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
-        run: npm test --workspace packages/framework
-      - if: ${{ steps.framework.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_framework }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: scaffolders
-        if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
-        run: npm test --workspace packages/create-curb.js
-      - if: ${{ steps.scaffolders.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_scaffolders }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: scripts
-        if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
-        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-      - if: ${{ steps.scripts.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_scripts }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: examples
-        if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
-        run: npm run check:examples
-      - if: ${{ steps.examples.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_examples }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: compat
-        if: ${{ contains(steps.decide.outputs.checks, ' compat ') }}
-        run: npm run check:compat
-      - if: ${{ steps.compat.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_compat }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: smoke
-        if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
         run: |
-          npm run smoke:self-host
-          npm run smoke:examples
-      - if: ${{ steps.smoke.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_smoke }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: browser
-        if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
-        run: npm run check:browser
-      - if: ${{ steps.browser.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_browser }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: types
-        if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
-        run: npm run build
-      - if: ${{ steps.types.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_types }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
+      - run: npm run check:independence
       - name: Write the release notes
         run: |
           mkdir out
@@ -356,18 +518,17 @@ jobs:
           cat out/release-notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Pack the tarballs from source
         run: node scripts/npm-package.mjs "$VERSION" out --notes out/release-notes.md
-      - id: release-npm-cache
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-          restore-keys: |
-            release-npm-${{ runner.os }}-node22.12-
       - name: Scaffold a project from the tarballs
         env:
           CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
         run: node scripts/release-install-test.mjs out
+      # test.yml saves it only on a dispatch, which a release does not follow.
+      - if: ${{ steps.release-npm-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb-release-npm
+          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
       - name: Dry-run the publication
         run: |
           # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
@@ -385,7 +546,7 @@ jobs:
           retention-days: 7
 
   tag:
-    needs: [plan, verify, linux, macos]
+    needs: [plan, verify, suites, linux, projects, macos]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -425,12 +586,12 @@ jobs:
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
-      - name: Install npm with trusted publishing support
-        run: npm install --global npm@11.17.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: out
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@11.17.0
       # Before the first publish: a package npm lacks cannot have a trusted publisher, so its
       # publish would fail after curb.js went out, leaving half a release.
       - name: Refuse half a release
@@ -446,37 +607,51 @@ jobs:
           # scaffolder that is public before its curb.js sets up projects that cannot install.
           tag_of() { if [[ "$1" == create-kugelaudio ]]; then echo "$KUGELAUDIO_TAG"; else echo "$DIST_TAG"; fi; }
           send() {
-            local name=$1 tag
+            local name=$1 tag err="publish-$1.err"
             tag=$(tag_of "$name")
             if [[ -z "$tag" ]]; then
               echo "$name is not published: CREATE_KUGELAUDIO is not set"
             elif npm view "$name@$VERSION" version >/dev/null 2>&1; then
               echo "$name@$VERSION is already on npm"
-            elif npm publish --access public --tag "$tag" "./out/$name-$VERSION.tgz" 2> publish.err; then
-              cat publish.err >&2
+            elif npm publish --access public --tag "$tag" "./out/$name-$VERSION.tgz" 2> "$err"; then
+              cat "$err" >&2
             else
-              cat publish.err >&2
+              cat "$err" >&2
               # A rerun finds what an earlier attempt sent and npm has not released yet.
-              grep -q "previously staged version" publish.err || exit 1
+              grep -q "previously staged version" "$err" || return 1
               echo "npm already holds $name@$VERSION and has not released it yet"
             fi
           }
           served() {
-            local name=$1 expected found attempt
+            local name=$1 expected found attempt start=$SECONDS
             [[ -n "$(tag_of "$name")" ]] || return 0
             expected="sha512-$(openssl dgst -sha512 -binary "out/$name-$VERSION.tgz" | openssl base64 -A)"
-            for attempt in $(seq 1 90); do
+            for attempt in $(seq 1 300); do
               found=$(npm view "$name@$VERSION" dist.integrity 2>/dev/null) || found=""
-              if [[ "$found" == "$expected" ]]; then echo "$name@$VERSION is on npm"; return 0; fi
-              sleep 10
+              if [[ "$found" == "$expected" ]]; then
+                echo "$name@$VERSION is on npm"
+                echo "- npm served $name@$VERSION after a wait of $((SECONDS - start)) s" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+                return 0
+              fi
+              sleep 3
             done
             echo "::error::npm took $name@$VERSION and serves ${found:-nothing} for it, expected $expected. It is still processing it, or it holds it as a staged version: then a maintainer approves it with 2FA on npmjs.com, under the package's Staged Packages. Once npm serves it, Re-run failed jobs finishes the release." >&2
             return 1
           }
           send curb.js
           served curb.js || { echo "Nothing that pins curb.js@$VERSION was published." >&2; exit 1; }
-          for name in create-curb.js create-curb create-kugelaudio; do send "$name"; done
-          for name in create-curb.js create-curb create-kugelaudio; do served "$name"; done
+          # Nothing pins a scaffolder, so they do not wait for each other. create-kugelaudio is sent
+          # once npm has taken the other two, so a publisher npm refuses cannot hold those back.
+          together() {
+            local command=$1 name pids=() pid failed=0
+            shift
+            for name in "$@"; do "$command" "$name" & pids+=($!); done
+            for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+            return "$failed"
+          }
+          together send create-curb.js create-curb
+          send create-kugelaudio
+          together served create-curb.js create-curb create-kugelaudio
 
   installed:
     name: installed (Node ${{ matrix.node }})

@@ -23,7 +23,13 @@ function job(name) {
 }
 
 test("every package publish.yml sends is waited for", () => {
-  assert.ok(publishYml.includes(`for name in ${PACKAGES.join(" ")}; do`));
+  const step = publishYml.slice(publishYml.indexOf("- name: Publish what npm lacks"));
+  const named = (command) =>
+    [...step.matchAll(new RegExp(`^ {10}(?:together )?${command} ([^|\\n]+)`, "gm"))]
+      .flatMap((match) => match[1].trim().split(" "))
+      .sort();
+  assert.deepEqual(named("send"), [...PACKAGES].sort());
+  assert.deepEqual(named("served"), [...PACKAGES].sort());
 });
 
 /** A clock that only moves when the code under test sleeps, so a ten-minute wait takes no time. */

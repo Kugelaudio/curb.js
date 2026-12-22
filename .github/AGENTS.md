@@ -14,5 +14,8 @@ For anything under `.github/workflows/`:
   job for a fork instead: gate passes a skipped job. `scripts/workflow-safety.test.mjs` enforces this.
 - **Set `persist-credentials: false` on every checkout.** Only a step that runs `git push` needs the
   token left behind; the tag and release jobs call the API and do not check out.
+- **Run `setup-node` before a `parallel:` group, never inside one.** The runner writes the event file
+  for each action it starts, and `setup-node` fails when it reads a half-written one.
+  `scripts/workflow-safety.test.mjs` enforces this.
 - **Add `concurrency` where runs supersede each other,** and cancel only what a newer run replaces.
   A push to `main` and a release must always finish.
