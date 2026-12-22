@@ -235,9 +235,8 @@ jobs:
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
         env:
-          # Two builds at a time beside compat and package; a pull request that asks for examples
-          # alone gets a build per core.
-          CURB_EXAMPLES_CONCURRENCY: ${{ (contains(steps.decide.outputs.checks, ' compat ') || contains(steps.decide.outputs.checks, ' package ')) && '2' || '4' }}
+          # A build per core: compat ends early, and at this priority the builds only take idle time.
+          CURB_EXAMPLES_CONCURRENCY: '4'
           GOGC: 'off'
         run: nice -n 19 npm run check:examples
       - wait-all:
