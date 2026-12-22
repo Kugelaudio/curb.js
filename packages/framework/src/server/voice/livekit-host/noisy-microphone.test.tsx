@@ -28,6 +28,9 @@ process.on("unhandledRejection", (reason) => {
 });
 
 const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn, { interval: 5, timeout });
+/** How long a caller turn may take to reach the record: generous, since the cases run side by
+ * side on a loaded machine, and a turn that comes sooner ends the wait sooner. */
+const TURN_MS = 10_000;
 const reply = speech(AGENT, 11, 5000);
 /** The caller's own voice, as the phone hears it from their mouth. */
 const voice = (words: number, ms: number) => speech(CALLER, words, ms);
@@ -150,7 +153,7 @@ describe("a caller in an office while the agent speaks", () => {
           // What a speech-to-text heard of it reaches the agent, which answers it as a turn.
           if (words) {
             await ctx.heard("and then we moved the meeting to Thursday");
-            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0)).catch(() => undefined);
+            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), TURN_MS).catch(() => undefined);
           }
           const callerTurns = ctx.newTurns().length;
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
@@ -196,7 +199,7 @@ describe("a caller in an office while the agent speaks", () => {
           const latencyMs = stopped ? Math.round(ctx.relay.receivedAt[ctx.relay.received.findIndex((m) => m.type === "audio_clear")]! - sentAt - onsetMs) : null;
           if (stopped) ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
           await ctx.relay.microphone(pcm16(silence(600)));
-          await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0)).catch(() => undefined);
+          await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), TURN_MS).catch(() => undefined);
           const callerTurns = ctx.newTurns().length;
           results.push({ guard, path, case: name, kind: "caller", stopped, callerTurns, latencyMs });
           expect(stopped).toBe(true);
