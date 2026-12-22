@@ -473,6 +473,15 @@ async function mastraBrainFailures() {
         { model, messages: [user], tools: [{ type: "function", function: { name: "end_call", parameters: "none" } }] },
         { model, messages: [user], tools: [{ type: "function", function: { name: "end_call", parameters: { type: "object", properties: 5 } } }] },
         { model, messages: [user], stream: "yes" },
+        { model, messages: [{ role: "user" }] },
+        { model, messages: [{ role: "user", content: null }] },
+        { model, messages: [{ role: "system" }, user] },
+        { model, messages: [{ role: "user", content: [] }] },
+        { model, messages: [{ role: "user", content: [{ type: "text" }] }] },
+        { model, messages: [{ role: "user", content: [{ text: "hello" }] }] },
+        { model, messages: [user, { role: "assistant" }] },
+        { model, messages: [user, { role: "assistant", content: null, tool_calls: [] }] },
+        { model, messages: [user, { role: "assistant", content: null, tool_calls: [{ id: "call_1", function: { name: "end_call", arguments: "{}" } }] }, { role: "tool", tool_call_id: "call_1" }] },
       ];
       const sent = llm.requests.length;
       for (const body of bad) {
@@ -485,6 +494,20 @@ async function mastraBrainFailures() {
         }
       }
       if (llm.requests.length !== sent) fail(`malformed requests reached the model ${llm.requests.length - sent} time(s)`);
+      // A turn that called a tool may leave its words out; that history still runs.
+      const history = [
+        user,
+        { role: "assistant", content: null, tool_calls: [{ id: "call_1", function: { name: "lookup", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call_1", content: "found" },
+        { role: "assistant", tool_calls: [{ id: "call_2", function: { name: "lookup", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "call_2", content: [{ type: "text", text: "found again" }] },
+        user,
+      ];
+      for (const stream of [true, false]) {
+        const response = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: history, stream }) });
+        const text = await response.text();
+        if (!response.ok) fail(`a history with tool calls and no assistant words answered ${response.status} (stream ${stream}): ${text.slice(0, 300)}`);
+      }
       const unknown = await fetch(`${brain.url}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "no-such-brain", messages: [user] }) });
       if (unknown.status !== 404) fail(`an unknown model answered ${unknown.status}, expected 404`);
     });

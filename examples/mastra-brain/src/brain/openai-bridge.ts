@@ -14,7 +14,7 @@ type Json = Record<string, unknown>;
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content?: string | Array<{ type?: string; text?: string }> | null;
+  content?: string | Array<{ type: "text"; text: string }> | null;
   tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
   tool_call_id?: string;
 }
@@ -27,7 +27,8 @@ export interface ChatRequest {
   stream_options?: { include_usage?: boolean };
 }
 
-const content = z.union([z.string(), z.array(z.looseObject({ type: z.string().optional(), text: z.string().optional() })), z.null()]).optional();
+// A message's words: a string, or text parts that each carry their text.
+const content = z.union([z.string(), z.array(z.looseObject({ type: z.literal("text"), text: z.string() })).min(1)]);
 const toolCall = z.looseObject({ id: z.string(), function: z.looseObject({ name: z.string().min(1), arguments: z.string() }) });
 const chatRequest = z.looseObject({
   model: z.string().min(1),
@@ -35,7 +36,13 @@ const chatRequest = z.looseObject({
     .array(
       z.discriminatedUnion("role", [
         z.looseObject({ role: z.enum(["system", "user"]), content }),
-        z.looseObject({ role: z.literal("assistant"), content, tool_calls: z.array(toolCall).optional() }),
+        z
+          .looseObject({ role: z.literal("assistant"), content: content.nullable().optional(), tool_calls: z.array(toolCall).optional() })
+          // Only a turn that calls tools may leave its words out.
+          .refine((message) => message.content != null || (message.tool_calls?.length ?? 0) > 0, {
+            message: "an assistant message needs content or at least one tool call",
+            path: ["content"],
+          }),
         z.looseObject({ role: z.literal("tool"), content, tool_call_id: z.string() }),
       ]),
     )
