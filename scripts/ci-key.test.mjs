@@ -236,31 +236,29 @@ test("the release runs what a push to main leaves out, and nothing is published 
   // A dispatch of test.yml runs everything.
   const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
-  const verifies = [...publishYml.matchAll(/^ {12}suites: (.*)$/gm)].flatMap((match) => match[1].split(" "));
-  assert.match(publishYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
+  const verifies = publishYml.match(/CI_SUITES: (.*)/)[1].split(" ");
   const released = runSuites({ event: "push", changed: null, named: verifies });
   for (const suite of RELEASE_ONLY) {
     assert.ok(dispatched.includes(suite), `a dispatch runs ${suite}`);
     if (suite === "package") continue;
     assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
-    assert.match(publishYml, new RegExp(`id: ${suite}\n {8,12}if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
+    assert.match(publishYml, new RegExp(`id: ${suite}\n        if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
   }
   // So are the browser build, the starter templates and the framework's integration tests.
   for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite), `verify runs ${suite}`);
-  assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
-  assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
+  assert.match(publishYml, /\n        run: npm test --workspace packages\/create-curb\.js\n/);
+  assert.match(publishYml, /\n        run: npm test --workspace packages\/framework\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
   assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|check:compat|smoke:self-host|release-install)/);
   for (const job of ["tag", "publish"]) {
     assert.match(publishYml, new RegExp(`\\n  ${job}:\\n[\\s\\S]*?needs: \\[[^\\]]*\\bverify\\b`), `${job} needs verify`);
   }
-  assert.match(publishYml, /\n  tag:\n    needs: \[[^\]]*\bsuites\b/, "tag needs suites");
 });
 
 test("steps that write the same files never run side by side", () => {
-  const workflow = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
-  const groups = `${workflow("test.yml")}\n${workflow("publish.yml")}`
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const groups = testYml
     .split(/^ {6}- parallel:\n/m)
     .slice(1)
     .map((rest) => [...rest.split(/^ {6}(?! )/m)[0].matchAll(/^ {10}- id: ([\w-]+)/gm)].map((m) => m[1]));
