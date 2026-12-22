@@ -62,7 +62,7 @@ import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
-import { bothGuards, createNoiseGuard } from "./noise-guard.js";
+import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
@@ -154,6 +154,9 @@ export type LivekitVoiceStartOptions = VoiceSessionStartOptions & {
   /** Called once, on the monotonic clock, when the first agent audio frame is published
    * (`first-audio.ts`, which also writes `curb.agent_audio_started` to the call's record). */
   onFirstAudio?: (monotonicMs: number) => void;
+  /** Keeps quieter speech further from the microphone from stopping the agent (noise-guard.ts),
+   * with its defaults when `true`. Off unless set here or by `VOICE_NOISE_GUARD=1`. */
+  noiseGuard?: boolean | NoiseGuardOptions;
 };
 
 /** Loads the VAD model. The expensive step a warm runner moves before `ready`. */
@@ -414,22 +417,15 @@ async function startCascadedCall(
   }
 
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
-  // moment; they are not the caller (echo-guard.ts). Neither are people further away from the
-  // caller's microphone, on any call (noise-guard.ts).
-  const echo = bothGuards(
-    createEchoGuard({
-      onPhone: () =>
-        isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
-    }),
-    createNoiseGuard({
-      // A reply that does not allow interruptions, such as the greeting, plays on.
-      interrupt: () => {
-        try {
-          void session?.interrupt().await.catch(() => undefined);
-        } catch {}
-      },
-    }),
-  );
+  // moment; they are not the caller. See echo-guard.ts.
+  const echoGuard = createEchoGuard({
+    onPhone: () =>
+      isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
+  });
+  // Nor, on a call that turns it on, are people further away from the caller's microphone
+  // (noise-guard.ts).
+  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
+  const echo = noiseGuard ? bothGuards(echoGuard, createNoiseGuard(noiseGuard === true ? {} : noiseGuard)) : echoGuard;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);

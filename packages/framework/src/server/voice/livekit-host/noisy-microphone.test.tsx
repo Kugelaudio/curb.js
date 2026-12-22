@@ -13,7 +13,7 @@ import { loadSileroVad, startVoiceAgent } from "./host.js";
 
 /**
  * A caller in an office, on LiveKit's real `AgentSession` with the real Silero detector the
- * framework loads: while the agent speaks, what the microphone also picks up (ventilation,
+ * framework loads, with the noise guard turned on (`VOICE_NOISE_GUARD=1`) and unset: while the agent speaks, what the microphone also picks up (ventilation,
  * keyboards, a knock on the desk, colleagues talking further away, a room of them) must not stop
  * the reply, and the caller must still stop it, with a short word or a sentence, at a normal
  * level or a quieter one, over the same noise. Whatever a speech-to-text writes down still
@@ -38,12 +38,19 @@ const silence = (ms: number) => new Float32Array((ms * VOICE_RATE) / 1000);
 const echoOf = (seed: number) => returned(reply, 0.5, (ms) => (ms < 1000 + seed * 500 ? 110 : 580)).subarray(0, 4 * VOICE_RATE);
 const scaled = (signal: Float32Array, gain: number) => signal.map((sample) => sample * gain);
 
-type Result = { path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null; stoppedByFinal?: boolean };
+type Result = { guard: string; path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null; stoppedByFinal?: boolean };
 const results: Result[] = [];
 
 const PATHS = [
   ["browser", BROWSER],
   ["phone", PHONE],
+] as const;
+
+/** Each case runs with the noise guard turned on, and unset: a call that does not turn it on
+ * interrupts as it did before there was one. */
+const GUARDS = [
+  ["on", { VOICE_NOISE_GUARD: "1" }],
+  ["unset", {}],
 ] as const;
 
 describe("a caller in an office while the agent speaks", () => {
@@ -55,13 +62,13 @@ describe("a caller in an office while the agent speaks", () => {
   afterAll(() => {
     for (const spy of spies) spy.mockRestore();
     if (!process.env.BARGE_IN_REPORT) return;
-    const rows = [...results].sort((a, b) => a.kind.localeCompare(b.kind) || a.case.localeCompare(b.case) || a.path.localeCompare(b.path));
+    const rows = [...results].sort((a, b) => a.guard.localeCompare(b.guard) || a.kind.localeCompare(b.kind) || a.case.localeCompare(b.case) || a.path.localeCompare(b.path));
     process.stdout.write(`\nBARGE_IN_REPORT ${JSON.stringify(rows)}\n`);
   });
 
   /** A call from `participant` whose caller has spoken at `level`, and whose agent is in the
    * middle of its first reply. */
-  async function setupReply(participant: typeof BROWSER | typeof PHONE, level: number) {
+  async function setupReply(participant: typeof BROWSER | typeof PHONE, level: number, guardEnv: Record<string, string>) {
     const relay = new FakeRelay();
     const runtime = new AgentSiteRuntime(
       (
@@ -99,7 +106,7 @@ describe("a caller in an office while the agent speaks", () => {
         descriptors: runtime.settings.current(),
       } as unknown as VoiceProviders,
       vad: await loadSileroVad(),
-      env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100" },
+      env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100", ...guardEnv },
       pipeline: { session: (current) => ({ ...current, aecWarmupDuration: null }) },
       reporter: { event: () => {}, turn: (turn) => void turns.push(turn), finish: async () => {}, undelivered: 0 },
     });
@@ -119,7 +126,7 @@ describe("a caller in an office while the agent speaks", () => {
     return { relay, heard, newTurns, cleanup };
   }
 
-  describe.each(PATHS)("on a %s call", (path, participant) => {
+  describe.each(GUARDS.flatMap(([guard, guardEnv]) => PATHS.map(([path, participant]) => [`${path} call, noise guard ${guard}`, guard, guardEnv, path, participant] as const)))("on a %s", (_label, guard, guardEnv, path, participant) => {
     /** What the microphone picks up while nobody near it speaks, for about four seconds, and
      * whether a speech-to-text would find words in it. */
     const backgrounds: [string, boolean, (seed: number) => Float32Array][] = [
@@ -134,7 +141,7 @@ describe("a caller in an office while the agent speaks", () => {
     it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
       "plays on through %s, and still hears what a speech-to-text wrote down of it",
       async (_name, words, make, seed) => {
-        const ctx = await setupReply(participant, 1);
+        const ctx = await setupReply(participant, 1, guardEnv);
         try {
           await ctx.relay.microphone(pcm16(make(seed)));
           await ctx.relay.microphone(pcm16(silence(600)));
@@ -147,7 +154,7 @@ describe("a caller in an office while the agent speaks", () => {
           }
           const callerTurns = ctx.newTurns().length;
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
-          results.push({ path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
+          results.push({ guard, path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
           expect(stopped).toBe(false);
           expect(callerTurns).toBe(words ? 1 : 0);
         } finally {
@@ -174,7 +181,7 @@ describe("a caller in an office while the agent speaks", () => {
     it.concurrent.each(interruptions)(
       "stops for %s, and answers it",
       async (name, level, words, background, drop) => {
-        const ctx = await setupReply(participant, level);
+        const ctx = await setupReply(participant, level, guardEnv);
         try {
           const onsetMs = 400;
           const said = scaled(words, level * drop);
@@ -191,7 +198,7 @@ describe("a caller in an office while the agent speaks", () => {
           await ctx.relay.microphone(pcm16(silence(600)));
           await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0)).catch(() => undefined);
           const callerTurns = ctx.newTurns().length;
-          results.push({ path, case: name, kind: "caller", stopped, callerTurns, latencyMs });
+          results.push({ guard, path, case: name, kind: "caller", stopped, callerTurns, latencyMs });
           expect(stopped).toBe(true);
           expect(callerTurns).toBe(1);
         } finally {

@@ -29,6 +29,7 @@ naming it.
 | `VOICE_ENDPOINTING_MIN_MS` | `300` | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs`. With `kugelaudio.stt()` KugelTurn ends the turn, so this is only a lower bound unless the agent sets `turnTaking: { endOfTurn: "pause" }` ([Turn-taking](./voice.md#turn-taking)) |
 | `VOICE_ENDPOINTING_MAX_MS` | `3000` | How long a turn stays open when a LiveKit turn-detection model expects the caller to go on. Without one it is not used |
 | `VOICE_SILENCE_FOLLOWUP_MS` | `6000` | Silence before the agent checks in |
+| `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (at least -21 dBFS for 128 ms), so quieter office noise and colleagues further away do not. Transcripts still reach the agent. Experimental: a caller below that level stops the agent only by what speech-to-text writes down |
 
 ## LiveKit
 
