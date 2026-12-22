@@ -53,6 +53,12 @@ export interface VoiceCallRoom {
    * track (a LiveKit room) implements it.
    */
   agentAudioTrackSid?(): string | undefined;
+  /**
+   * Resolves with that sid once the track is published and its audio goes out, at once when it
+   * already is; with undefined when it never will be (the publish failed or the call closed
+   * first). Never rejects. Implemented together with `agentAudioTrackSid`.
+   */
+  agentAudioTrackPublished?(): Promise<string | undefined>;
   /** The track a phone caller hears a transfer's announcement and ringback on. */
   publishTransferTrack(): Promise<TransferAudioSink>;
   disconnect(): Promise<void>;

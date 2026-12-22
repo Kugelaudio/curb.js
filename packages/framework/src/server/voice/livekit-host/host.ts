@@ -559,6 +559,29 @@ async function startCascadedCall(
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
+  // On LiveKit every reply plays on the same track: `voice_reply_track` names it, and
+  // `voice_reply_audio_started` is where on it each reply begins. A reply can start before the
+  // track is published (the opening, right after the session starts): its binding, and every
+  // later one, waits in reply order until the track is named, and is dropped if it never is.
+  let pendingTrackBindings: Promise<void> | undefined;
+  const bindReplyTrack = (replyId: string) => {
+    if (!room.agentAudioTrackSid) return;
+    const sid = pendingTrackBindings ? undefined : room.agentAudioTrackSid();
+    if (sid) return void options.reporter?.event("voice_reply_track", { replyId, trackSid: sid });
+    if (!room.agentAudioTrackPublished) return;
+    const published = room.agentAudioTrackPublished.bind(room);
+    const binding = (pendingTrackBindings ?? Promise.resolve())
+      .then(published)
+      .then((trackSid) => {
+        if (trackSid) options.reporter?.event("voice_reply_track", { replyId, trackSid });
+      })
+      .catch((error) => logError("voice", `${options.roomName}: reply ${replyId} not bound to its track: ${String(error)}`));
+    pendingTrackBindings = binding;
+    void binding.finally(() => {
+      if (pendingTrackBindings === binding) pendingTrackBindings = undefined;
+    });
+  };
+
   // Each segment of the agent's voice named as its first frame goes out, so whoever scores the
   // call binds the interruptions below to the audio they heard (`reply-audio.ts`).
   const replyAudio = createReplyAudio({
@@ -566,10 +589,7 @@ async function startCascadedCall(
     currentSpeech: () => (session as unknown as { _activity?: { currentSpeech?: { id: string } } })._activity?.currentSpeech?.id,
     started: ({ replyId, speechId }) => {
       options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
-      // On LiveKit every reply plays on the same track: this names it, and the event above
-      // is where on it this reply begins.
-      const trackSid = room.agentAudioTrackSid?.();
-      if (trackSid) options.reporter?.event("voice_reply_track", { replyId, trackSid });
+      bindReplyTrack(replyId);
       room.replyAudioStarting?.(replyId);
     },
   });
