@@ -401,7 +401,7 @@ test("npm gets ten minutes per package to serve a publication, inside the job's 
 // rerun does not clear that. A publish before the tag once left a version on npm that no rerun could
 // finish, so the tag has to exist before npm can hear of the version.
 test("npm hears of a version only after its tag exists", () => {
-  assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "projects", "macos"]);
+  assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "projects", "macos", "windows"]);
   assert.ok(needs("publish").includes("tag"));
   assert.ok(needs("release").includes("publish"));
   assert.doesNotMatch(job("tag"), /npm publish/);
@@ -418,7 +418,7 @@ test("a dry run neither tags nor publishes", () => {
 });
 
 test("only tag and release can write to the repository, and neither can reach npm", () => {
-  const writers = ["plan", "linux", "projects", "macos", "suites", "verify", "tag", "publish", "installed", "release"].filter((name) =>
+  const writers = ["plan", "linux", "projects", "macos", "windows", "suites", "verify", "tag", "publish", "installed", "release"].filter((name) =>
     /contents: write/.test(job(name)),
   );
   assert.deepEqual(writers, ["tag", "release"]);
@@ -517,7 +517,8 @@ test("a release runs the nightly compatibility commands itself", () => {
   const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8");
   const commands = (text) =>
     [...text.matchAll(/^ *(?:- )?(?:run: )?((?:npm test|npm run|node --test).*)$/gm)].map((match) => match[1].replace(SHARD, "")).sort();
-  const [nightlyLinux, nightlyMacos] = nightly.split("\n  macos-node22:\n");
+  const [nightlyLinux, rest] = nightly.split("\n  macos-node22:\n");
+  const [nightlyMacos] = rest.split("\n  windows-node22:\n");
   assert.ok(commands(nightlyLinux).length >= 9 && commands(nightlyMacos).length >= 2, "the nightly's commands were found");
   assert.deepEqual([...commands(job("linux")), ...commands(job("projects"))].sort(), commands(nightlyLinux));
   assert.deepEqual(commands(job("macos")), commands(nightlyMacos));
@@ -533,6 +534,9 @@ test("the suites test.yml proves on main wait for its run of this commit, and no
   const suites = job("suites");
   assert.match(suites, /workflows\/test\.yml\/runs\?event=push&head_sha=\$GITHUB_SHA/);
   assert.match(suites, /\n {8}if: \$\{\{ matrix\.wait \}\}\n/);
+  // It looks the Linux job up by name, and would wait the whole 15 minutes for one test.yml lacks.
+  const waitsFor = /select\(\.name == "([^"]+)"\)/.exec(suites)?.[1];
+  assert.equal(waitsFor, /\n {2}test:\n {4}name: (.+)\n/.exec(testYml)[1]);
   const groups = [...suites.matchAll(/ suites: (.+)\n( {12}wait: true\n)?/g)].map(([, names, wait]) => [names, Boolean(wait)]);
   assert.deepEqual(groups, [
     ["framework", false],
