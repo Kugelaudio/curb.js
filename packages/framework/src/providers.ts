@@ -132,6 +132,11 @@ export type KugelaudioSttOptions = {
    * the agent answers from the first pass. Default 2000. Lower answers sooner, but a turn whose
    * second pass comes later is taken as first heard: long turns, names and numbers most. */
   revisionWaitMs?: number;
+  /** Tell apart the people on the caller's side, as S1, S2, ... in the order they are first
+   * heard. Each caller turn's speakers follow it in the call's record, a few seconds later, as
+   * the event `curb.speakers`; the agent never waits for them. Default false. Not with
+   * `defineAgent({ turnTaking: { endOfTurn: "pause" } })`. */
+  speakerLabels?: boolean;
 };
 /** Options of `azure.stt()`, all optional. Key: `AZURE_SPEECH_KEY`. */
 export type AzureSttOptions = {

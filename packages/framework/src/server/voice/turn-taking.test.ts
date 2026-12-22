@@ -52,6 +52,13 @@ describe("turnTakingIssue", () => {
     );
   });
 
+  it("refuses speaker labels beside a pause, and takes them with a turn the service ends", () => {
+    const stt = kugelaudio.stt({ speakerLabels: true });
+    expect(turnTakingIssue(stt, "pause")).toContain("drop speakerLabels, or use endOfTurn");
+    for (const endOfTurn of [undefined, "auto", kugelaudio.turn()] as const) expect(turnTakingIssue(stt, endOfTurn)).toBeNull();
+    expect(turnTakingIssue(kugelaudio.stt({ speakerLabels: false }), "pause")).toBeNull();
+  });
+
   it("refuses a Kugel turn setting beside a pause, which would do nothing, naming the one to drop", () => {
     expect(turnTakingIssue(kugelaudio.stt({ turnDetection: "kugelturn" }), "pause")).toBe(
       'defineAgent({ turnTaking: { endOfTurn: "pause" } }) ends the caller\'s turn in Curb, so kugelaudio.stt({ turnDetection }) ' +

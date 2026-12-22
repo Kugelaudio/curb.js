@@ -25,6 +25,12 @@ export function resolveTurnTaking(
   };
 }
 
+/** Why `kugelaudio.stt({ speakerLabels: true })` cannot run with `endOfTurn: "pause"`. */
+export const SPEAKER_LABELS_NEED_SERVICE_TURNS =
+  'defineAgent({ turnTaking: { endOfTurn: "pause" } }) opens a new speech-to-text stream for every turn, and ' +
+  "kugelaudio.stt({ speakerLabels: true }) only tells people apart within one stream; drop speakerLabels, or use " +
+  'endOfTurn "auto" or kugelaudio.turn() to let the service end the turn.';
+
 /**
  * Why this speech-to-text cannot run with the agent's `endOfTurn`, or null when it can.
  * `kugelaudio.turn()` names KugelTurn, which runs inside `kugelaudio.stt()`: another
@@ -43,6 +49,7 @@ export function turnTakingIssue(stt: SttDescriptor, endOfTurn: EndOfTurn | undef
       `pause with ${stt.provider}.stt(), or switch to kugelaudio.stt().`
     );
   }
+  if (!kugelTurn && stt.options.speakerLabels) return SPEAKER_LABELS_NEED_SERVICE_TURNS;
   const option =
     stt.options.turnDetection !== undefined
       ? "turnDetection"
