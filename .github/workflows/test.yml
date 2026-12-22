@@ -145,35 +145,102 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      # What most pull requests run, side by side, so the job takes about as long as its slowest one.
-      # Not with them: package, which builds packages/framework/dist while the scripts suite reads it.
-      - parallel:
-          - id: framework
-            name: npm test --workspace packages/framework
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
-            # On a pull request, runs the unit test files its change reaches; on main, every unit
-            # test file; on a dispatch, all files. vitest.config.ts runs shared files with isolate:false and
-            # stateful files with isolate:true in one slowest-first pass across all cores.
-            env:
-              FILES: ${{ steps.decide.outputs.files_framework }}
-              ALL: ${{ steps.decide.outputs.files_framework == '' }}
-            run: |
-              if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
-              exec npm test --workspace packages/framework -- $FILES
-          - id: types
-            name: npm run build
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
-            run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
-          - id: scaffolders
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
-            run: npm test --workspace packages/create-curb.js
-          # A test that hangs fails with its name after two minutes instead of using up the job.
-          - id: scripts
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
-            run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-          - id: browser
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
-            run: npm run check:browser
+      # Every check runs in the background and starts as soon as nothing it shares files with is running,
+      # so the job takes about as long as its cores need for the work. What must not overlap:
+      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it;
+      #   - smoke and examples: both build examples/insurance-agent.
+      # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
+      #
+      # compat, smoke, examples and package do nothing but compute, so they run at the lowest priority:
+      # the framework suite plays voice calls in real time and gets a core whenever it asks for one.
+      # GOGC=off keeps esbuild, a Go program that lives for one build here, from collecting garbage: a
+      # third less CPU per bundle for about 200 MB more memory. Not for the framework suite, whose
+      # esbuild lives as long as the suite.
+      - id: framework
+        name: npm test --workspace packages/framework
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
+        # On a pull request, runs the unit test files its change reaches; on main, every unit
+        # test file; on a dispatch, all files. vitest.config.ts runs shared files with isolate:false and
+        # stateful files with isolate:true in one slowest-first pass across all cores.
+        env:
+          FILES: ${{ steps.decide.outputs.files_framework }}
+          ALL: ${{ steps.decide.outputs.files_framework == '' }}
+        run: |
+          if [ "$ALL" = true ]; then exec npm test --workspace packages/framework; fi
+          exec npm test --workspace packages/framework -- $FILES
+      - id: types
+        name: npm run build
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
+        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+      - id: scaffolders
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
+        run: npm test --workspace packages/create-curb.js
+      # A test that hangs fails with its name after two minutes instead of using up the job.
+      - id: scripts
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
+        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+      - id: browser
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
+        run: npm run check:browser
+      - id: smoke
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
+        env:
+          GOGC: 'off'
+        run: |
+          failed=0
+          nice -n 19 npm run smoke:self-host &
+          self_host=$!
+          nice -n 19 npm run smoke:examples || failed=1
+          wait "$self_host" || failed=1
+          exit "$failed"
+      - id: compat
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
+        env:
+          CURB_EXAMPLES_CONCURRENCY: '2'
+          GOGC: 'off'
+        run: nice -n 19 npm run check:compat
+      - wait: scripts
+      # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
+      # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
+      # a preview so that the channel's own paths run.
+      - id: package
+        name: Pack, install and dry-run the tarballs
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
+        env:
+          VERSION: 0.0.0-preview.0
+          CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
+          GOGC: 'off'
+        run: |
+          renice -n 19 $$ > /dev/null
+          mkdir out
+          node scripts/npm-package.mjs "$VERSION" out
+          node scripts/release-install-test.mjs out
+          # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
+          pids=()
+          for name in curb.js create-curb.js create-curb create-kugelaudio; do
+            npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+      - wait: smoke
+      - id: examples
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
+        env:
+          # A build per core: compat ends early, and at this priority the builds only take idle time.
+          CURB_EXAMPLES_CONCURRENCY: '4'
+          GOGC: 'off'
+        run: nice -n 19 npm run check:examples
+      - wait-all:
+      # GitHub runs at most ten steps at once, which is what this group holds.
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -218,6 +285,34 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
+          - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_smoke }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_compat }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_package }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
+          - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.decide.outputs.key_examples }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
       - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -230,79 +325,12 @@ jobs:
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      # The long ones, side by side. Not with them: smoke (it builds the same example as examples).
-      - parallel:
-          - id: examples
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
-            env:
-              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner;
-              # a pull request that asks for examples alone gets a build per core.
-              CURB_EXAMPLES_CONCURRENCY: ${{ (contains(steps.decide.outputs.checks, ' compat ') || contains(steps.decide.outputs.checks, ' package ')) && '2' || '4' }}
-            run: npm run check:examples
-          - id: compat
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
-            env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-            run: npm run check:compat
-          # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
-          # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
-          # a preview so that the channel's own paths run.
-          - id: package
-            name: Pack, install and dry-run the tarballs
-            if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
-            env:
-              VERSION: 0.0.0-preview.0
-              CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
-            run: |
-              mkdir out
-              node scripts/npm-package.mjs "$VERSION" out
-              node scripts/release-install-test.mjs out
-              # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
-              pids=()
-              for name in curb.js create-curb.js create-curb create-kugelaudio; do
-                npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
-                pids+=($!)
-              done
-              for pid in "${pids[@]}"; do wait "$pid"; done
       - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.package.outcome == 'success' && steps.release-npm-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-release-npm
           key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-      - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_examples }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_compat }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_package }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
-      - id: smoke
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
-        run: |
-          npm run smoke:self-host
-          npm run smoke:examples
-      - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_smoke }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
 
   # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
   # the website suite is affected and unproven.
