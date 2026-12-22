@@ -167,12 +167,25 @@ const STOPWORDS: Record<string, string[]> = {
   Dutch: "de het een en ik je u jij wij we zijn is niet met voor op van dat dit wat hoe graag dank bedankt ja nee goed heeft hebben kan kunt wilt er ook nog maar dan uw mijn".split(" "),
   Portuguese: "o os as um uma você obrigado obrigada para com não sim seu sua está tem posso quero olá do da dos das que de em é".split(" "),
 };
-/** Short words that are also words of another common language, listed or not ("o" is "or" in
- * Spanish and Italian; "i", "er", "der", "et", "for", "kan", "op" and "dit" are Danish, "nog" is
- * Swedish): they count for none. */
-const COMMON_ELSEWHERE = new Set(
-  "i for to my me at on do just is we be so man an mit gerne den dem es hier ja die du bien se lo e ha per dit kan er o as da em van der et en de op nog".split(" "),
-);
+/**
+ * Common words of languages without a list of their own. A listed word that is also one of these
+ * counts for no language ("have" and "for" are Danish, "os" is Danish for "us"), so a sentence in
+ * one of them is never read as a listed language because it shares a few words with it.
+ */
+const UNLISTED_WORDS: Record<string, string> = {
+  Danish:
+    "og i jeg det at en den til er som på de med han af for ikke der var mig sig men et har om vi min havde ham hun nu over da fra du ud sin dem os op man hans hvor eller hvad skal selv her alle vil blev kunne ind når være dog noget ville jo deres efter ned skulle denne end dette mit også under have dig anden hende mine alt meget sit sine vor mod disse hvis din nogle hos blive mange ad bliver hendes været jer sådan ja nej tak hej godt gerne kan",
+  Swedish:
+    "och det att i en jag hon som han på den med var sig för så till är men ett om hade de av inte mig du henne då sin nu har hans honom skulle hennes där min man vid kunde något från ut när efter upp vi dem vara vad över än dig kan sina här ha mot alla under någon eller allt mycket sedan ju denna själv detta utan varit hur ingen mitt ni bli blev oss din dessa några deras blir mina samma vilken er vår nog ja nej tack hej",
+  Norwegian:
+    "og i jeg det at en et den til er som på de med han av ikke der så var meg seg men ett har om vi min mitt ha hadde hun nå over da ved fra du ut sin dem oss opp man kan hans hvor eller hva skal selv her alle vil bli ble blitt kunne inn når være noen noe ville dere deres kun ja etter ned skulle denne for deg si sine sitt mot meget hvorfor dette disse uten hvordan ingen din ditt blir samme hvilken sånn mellom vår hver hvem hvis bare enn fordi før mange også slik vært nei takk hei",
+};
+/** Short words two listed languages use differently, or that another common language has too
+ * ("o" is "or" in Spanish and Italian): they count for none. */
+const COMMON_ELSEWHERE = new Set([
+  ..."i for to my me at on do just is we be so man an mit gerne den dem es hier ja die du bien se lo e ha per dit kan er o as da em van der et en de op nog".split(" "),
+  ...Object.values(UNLISTED_WORDS).flatMap((words) => words.split(" ")),
+]);
 const MIN_HITS = 2;
 const MIN_SHARE = 0.2;
 const SHARED = (() => {
