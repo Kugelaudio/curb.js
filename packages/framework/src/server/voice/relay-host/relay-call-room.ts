@@ -234,6 +234,8 @@ export async function openRelayCall(
 
   let name = "";
   let features: ReadonlySet<string> = new Set();
+  /** The track the relay publishes the agent's voice on, if it said. */
+  let voiceTrackSid: string | undefined;
   let joining: { resolve: () => void; reject: (error: Error) => void } | null = null;
   const joined = new Promise<void>((resolve, reject) => {
     joining = { resolve, reject };
@@ -255,6 +257,7 @@ export async function openRelayCall(
     if (message.type !== "joined") return failJoin(new Error(`the media relay sent ${message.type} before it joined the room`));
     name = message.room;
     features = new Set(message.features ?? []);
+    voiceTrackSid = message.agentAudioTrackSid || undefined;
     for (const participant of message.participants) participants.set(participant.identity, asParticipant(participant));
     const pending = joining;
     joining = null;
@@ -350,6 +353,9 @@ export async function openRelayCall(
     replyAudioStarting: (replyId) => {
       if (features.has(RELAY_FEATURES.replyAudio)) sendMessage({ type: "reply_audio", replyId });
     },
+    // The relay publishes the track before it says it joined, so its name never comes later.
+    agentAudioTrackSid: () => voiceTrackSid,
+    agentAudioTrackPublished: async () => voiceTrackSid,
     publishTransferTrack: () => openTransferSink(),
     disconnect: () => disconnect(),
   };

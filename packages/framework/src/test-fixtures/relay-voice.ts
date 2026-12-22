@@ -16,6 +16,9 @@ export const PHONE = { identity: "phone", kind: ParticipantKind.SIP, attributes:
 export const BROWSER = { identity: "browser", kind: ParticipantKind.STANDARD, attributes: {} };
 export const FRAME_MS = 20;
 
+/** Where LiveKit keeps a frame's word timing (`USERDATA_TIMED_TRANSCRIPT`, which it does not export). */
+const TIMED_TRANSCRIPT = "lk.timed_transcripts";
+
 /** A relay on a real loopback socket. */
 export class FakeRelay {
   readonly received: Array<Record<string, unknown>> = [];
@@ -32,8 +35,9 @@ export class FakeRelay {
   private readonly server = createServer();
   private readonly wss = new WebSocketServer({ server: this.server });
 
-  /** `features`: what this relay says it understands when it joins. */
-  constructor(features?: string[]) {
+  /** `features`: what this relay says it understands when it joins; `agentAudioTrackSid`: the
+   * track it says it publishes the agent's voice on. */
+  constructor(features?: string[], agentAudioTrackSid?: string) {
     this.wss.on("connection", (socket) => {
       this.socket = socket;
       this.connected = true;
@@ -50,7 +54,13 @@ export class FakeRelay {
         }
         for (const wake of this.waiters.splice(0)) wake();
       });
-      this.say({ type: "joined", room: "consult-t-1", participants: [], ...(features ? { features } : {}) });
+      this.say({
+        type: "joined",
+        room: "consult-t-1",
+        participants: [],
+        ...(features ? { features } : {}),
+        ...(agentAudioTrackSid === undefined ? {} : { agentAudioTrackSid }),
+      });
     });
   }
   async listen(): Promise<string> {
@@ -167,6 +177,26 @@ export class SilentTTS extends tts.TTS {
   }
   stream(): tts.SynthesizeStream {
     throw new Error("SilentTTS does not stream");
+  }
+}
+
+/**
+ * Streams `line` as Kugel TTS does within a sentence: its audio plays, and the timing of its words
+ * (which comes only after all of the sentence's audio) has not arrived.
+ */
+export class UntimedTTS extends tts.StreamAdapter {
+  override stream(...args: Parameters<tts.StreamAdapter["stream"]>): ReturnType<tts.StreamAdapter["stream"]> {
+    const stream = super.stream(...args);
+    const next = stream.next.bind(stream);
+    stream.next = async () => {
+      const result = await next();
+      if (!result.done && typeof result.value !== "symbol") {
+        result.value.timedTranscripts = undefined;
+        delete result.value.frame.userdata[TIMED_TRANSCRIPT];
+      }
+      return result;
+    };
+    return stream;
   }
 }
 

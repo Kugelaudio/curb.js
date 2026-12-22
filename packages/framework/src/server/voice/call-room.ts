@@ -49,8 +49,8 @@ export interface VoiceCallRoom {
   replyAudioStarting?(replyId: string): void;
   /**
    * The sid of the track the agent's voice is published on, the one the others on the call
-   * receive it as; undefined before it is published. Only a call that publishes the voice as a
-   * track (a LiveKit room) implements it.
+   * receive it as; undefined before it is published, and on a relay that did not name it. Only a
+   * call whose voice is published as a track (a LiveKit room, or a relay's) implements it.
    */
   agentAudioTrackSid?(): string | undefined;
   /**

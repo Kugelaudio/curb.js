@@ -559,8 +559,9 @@ async function startCascadedCall(
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
-  // On LiveKit every reply plays on the same track: `voice_reply_track` names it, and
-  // `voice_reply_audio_started` is where on it each reply begins. A reply can start before the
+  // On LiveKit, directly or through a relay that names its track, every reply plays on the same
+  // track: `voice_reply_track` names it, and `voice_reply_audio_started` is where on it each reply
+  // begins. A reply can start before the
   // track is published (the opening, right after the session starts): its binding, and every
   // later one, waits in reply order until the track is named, and is dropped if it never is.
   let pendingTrackBindings: Promise<void> | undefined;
@@ -593,6 +594,16 @@ async function startCascadedCall(
       room.replyAudioStarting?.(replyId);
     },
   });
+
+  /** Replies whose cut is in the call's record. */
+  const cutsReported = new Set<string>();
+  const reportCut = (replyId: string | null) => {
+    if (replyId !== null) {
+      if (cutsReported.has(replyId)) return;
+      cutsReported.add(replyId);
+    }
+    options.reporter?.event("voice_reply_interrupted", { replyId });
+  };
 
   session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
     options.reporter?.event("voice_false_interruption", { resumed, replyId: replyAudio.pausedReply() });
@@ -635,7 +646,7 @@ async function startCascadedCall(
       bundle.session.replyPlayed();
       return;
     }
-    options.reporter?.event("voice_reply_interrupted", { replyId: replyAudio.interruptedReply(item.id) });
+    reportCut(replyAudio.interruptedReply(item.id));
     const spoken = ("textContent" in item ? item.textContent : undefined) ?? "";
     // The LENGTH is the diagnosis. If it matches the generated reply, LiveKit
     // did not cut anything — the aligned-transcript path was off, or the TTS
@@ -656,6 +667,13 @@ async function startCascadedCall(
   session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
     currentReply = event.speechHandle;
     replyAudio.speechCreated(event.speechHandle);
+    // LiveKit commits an interrupted reply only when it knows a word of it was heard. Kugel TTS
+    // times a sentence's words after all of its audio, so a reply cut in its first sentence can
+    // have played and leave no item: its cut is reported once the speech is over.
+    event.speechHandle.addDoneCallback((speech) => {
+      const replyId = replyAudio.interruptedSpeech(speech.id);
+      if (replyId !== null) reportCut(replyId);
+    });
   });
 
   await room.startSession({
