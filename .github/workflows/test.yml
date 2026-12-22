@@ -233,11 +233,13 @@ jobs:
           - id: examples
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
             env:
-              # Keep CPU contention bounded when compat and package run alongside examples.
-              CURB_EXAMPLES_CONCURRENCY: '3'
+              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner.
+              CURB_EXAMPLES_CONCURRENCY: '2'
             run: npm run check:examples
           - id: compat
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
+            env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
             run: npm run check:compat
           # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
           # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
@@ -355,8 +357,11 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' website ') }}
         working-directory: website
         run: |
-          npm test
+          set -euo pipefail
+          npm test &
+          test_pid=$!
           npm run build
+          wait "$test_pid"
       - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
