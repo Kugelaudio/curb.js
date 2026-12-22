@@ -1,6 +1,6 @@
 # Example projects
 
-Five complete projects show the larger patterns, each with scenarios you can run:
+Seven complete projects show the larger patterns, each with scenarios you can run:
 
 | Project | What it shows | Guide |
 |---|---|---|
@@ -9,6 +9,12 @@ Five complete projects show the larger patterns, each with scenarios you can run
 | `orchestration` | Steps, confirmations and what runs next | [Step-by-step procedures](./procedures.md) |
 | `pipeline` | Change language, voice or model during a call | [Mid-call changes](./mid-call-changes.md) |
 | `livekit-pipeline` | Edit the LiveKit pipeline or write your own | [Override the LiveKit pipeline](./livekit-pipeline.md) |
+| [`self-host-sip`](https://github.com/Kugelaudio/curb.js/tree/main/examples/self-host-sip) | Take calls to your own numbers on self-hosted LiveKit, with a settings check and the trunk set up in code | [Phone calls over SIP](./sip-trunking.md) |
+| [`mastra-brain`](https://github.com/Kugelaudio/curb.js/tree/main/examples/mastra-brain) | A Mastra agent as the model, with Curb running the call and its own tools | [Mastra as the agent's brain](./mastra.md) |
+
+CI runs `self-host-sip` and `mastra-brain` with no provider key: it checks and builds both, and
+plays a scripted call through each on a stand-in model (`npm run smoke:examples` in the
+repository).
 
 ## Where they are
 

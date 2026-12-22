@@ -50,7 +50,9 @@ jobs:
       - parallel:
           - run: npm run check:examples
           - run: npm run check:compat
-      - run: npm run smoke:self-host
+      - run: |
+          npm run smoke:self-host
+          npm run smoke:examples
 
   macos-node22:
     name: compat (macOS, Node 22.12)
