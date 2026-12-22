@@ -421,7 +421,14 @@ async function startCascadedCall(
       onPhone: () =>
         isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
     }),
-    createNoiseGuard(),
+    createNoiseGuard({
+      // A reply that does not allow interruptions, such as the greeting, plays on.
+      interrupt: () => {
+        try {
+          void session?.interrupt().await.catch(() => undefined);
+        } catch {}
+      },
+    }),
   );
 
   // Every agent of this call is built here: the first one, and one per provider swap.

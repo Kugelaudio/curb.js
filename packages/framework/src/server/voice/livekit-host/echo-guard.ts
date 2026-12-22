@@ -30,6 +30,9 @@ const QUIET_SPEECH_MS = 100;
  * began to speak is about what was heard before that. */
 const LATE_FINAL_MS = 1000;
 
+/** What speech synthesis is given of a reply. */
+export type ReplyText = Parameters<voice.Agent["ttsNode"]>[0];
+
 export type EchoGuard = {
   /** `vad`, whose speech does not count towards an interruption while it is the agent's own. */
   vad(vad: VAD): VAD;
@@ -37,6 +40,8 @@ export type EchoGuard = {
   output(output: voice.AudioOutput): voice.AudioOutput;
   /** The transcript events to go on with: none for the agent's own words. */
   transcript(event: stt.SpeechEvent): stt.SpeechEvent[];
+  /** The text of a reply as it goes to speech synthesis, passed through unchanged. */
+  reply?(text: ReplyText): ReplyText;
   /** The call is over. */
   close(): void;
 };

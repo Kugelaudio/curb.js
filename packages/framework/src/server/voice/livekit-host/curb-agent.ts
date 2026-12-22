@@ -213,7 +213,7 @@ export class CurbVoiceAgent extends voice.Agent {
     text: Parameters<voice.Agent["ttsNode"]>[0],
     modelSettings: voice.ModelSettings,
   ): Promise<Awaited<ReturnType<voice.Agent["ttsNode"]>>> {
-    const output = await super.ttsNode(text, modelSettings);
+    const output = await super.ttsNode(this.echo?.reply?.(text) ?? text, modelSettings);
     const clips = this.clips;
     if (!output || !clips) return output;
     return (output as ReadableStream<AudioFrame>).pipeThrough(

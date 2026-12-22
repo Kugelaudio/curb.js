@@ -8,11 +8,13 @@
 // detector windows in that time, so one knock or keystroke does not lift it. Until then the detector's events say no speech has lasted, and LiveKit lets the reply
 // play on. The rule is fixed: nothing about the call is learned.
 //
-// The guard decides only that. It never holds back or delays a transcript: every final reaches
-// the agent as it would without the guard. No audio is muted, buffered or delayed either, so
-// speech-to-text still hears everything.
+// Words interrupt at any level: an interim transcript of two words or more, while the reply
+// plays, stops it, so a caller too quiet for the level still can. Except an interim whose words
+// are the start of the reply being spoken: that is the agent's own voice coming back, and it is
+// dropped. Nothing else is held back: every final reaches the agent as it would without the
+// guard, and no audio is muted, buffered or delayed, so speech-to-text still hears everything.
 
-import { VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
+import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { EchoGuard } from "./echo-guard.js";
 
@@ -25,6 +27,8 @@ export const MIN_SPEECH_MS = 128;
  * -14 dBFS, and 5 or 6 dB quieter), colleagues 12 dB and more below them -22.6 dBFS at most,
  * office noise -32.8 dBFS. */
 export const MIN_LEVEL_DB = -21;
+/** How many words an interim transcript needs to interrupt the reply at any level. */
+export const MIN_INTERRUPT_WORDS = 2;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
 
@@ -33,6 +37,22 @@ export type NoiseGuardOptions = {
   minSpeechMs?: number;
   /** Default `MIN_LEVEL_DB`. */
   minLevelDb?: number;
+  /** Stops the reply playing now: what an interim of `MIN_INTERRUPT_WORDS` words or more does. */
+  interrupt?: () => void;
+};
+
+/** The words of `text`, lower case and without punctuation. */
+const wordsOf = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}']+/u)
+    .map((word) => word.replace(/^'+|'+$/g, ""))
+    .filter((word) => word.length > 0);
+
+/** `words` are the first words of `reply`. */
+const startsReply = (words: string[], reply: string) => {
+  const spoken = wordsOf(reply);
+  return words.length <= spoken.length && words.every((word, at) => word === spoken[at]);
 };
 
 type Window = { ms: number; db: number };
@@ -74,6 +94,8 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   /** The speech going on now, from the detector's start to its end, and whether it has lasted
    * `minSpeechMs` at `minLevelDb`. */
   let current: { windows: Window[]; loud: boolean } | null = null;
+  /** The text of the reply being spoken, as far as it went to speech synthesis. */
+  let replyText = "";
 
   const check = () => {
     if (current === null || current.loud) return;
@@ -174,8 +196,25 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   return {
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
-    // Transcripts are never held back: the guard decides only whether speech interrupts a reply.
-    transcript: (event) => [event],
+    reply(text) {
+      replyText = "";
+      return (async function* () {
+        for await (const chunk of text) {
+          replyText += chunk;
+          yield chunk;
+        }
+      })();
+    },
+    transcript(event) {
+      const interim = event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT;
+      if (!interim || !speaking) return [event];
+      const words = wordsOf(event.alternatives?.[0]?.text ?? "");
+      if (words.length < MIN_INTERRUPT_WORDS) return [event];
+      if (startsReply(words, replyText)) return [];
+      if (current !== null) current.loud = true;
+      options.interrupt?.();
+      return [event];
+    },
     close() {
       for (const close of closers.splice(0)) close();
     },
@@ -183,16 +222,17 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
 }
 
 /** Both guards on one call: a detector event or a transcript either holds back stays back.
- * Each sees every transcript, since each keeps track of the finals. */
+ * `first` sees every transcript, since it keeps track of the finals; `second` sees what `first`
+ * kept, so it never acts on words `first` dropped. */
 export function bothGuards(first: EchoGuard, second: EchoGuard): EchoGuard {
   return {
     vad: (vad) => first.vad(second.vad(vad)),
     output: (output) => first.output(second.output(output)),
-    transcript(event) {
-      const a = first.transcript(event);
-      const b = second.transcript(event);
-      return a.length === 1 && a[0] === event ? b : a;
+    reply: (text) => {
+      const inner = second.reply?.(text) ?? text;
+      return first.reply?.(inner) ?? inner;
     },
+    transcript: (event) => first.transcript(event).flatMap((kept) => second.transcript(kept)),
     close() {
       first.close();
       second.close();
