@@ -235,8 +235,9 @@ jobs:
           - id: examples
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
             env:
-              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner.
-              CURB_EXAMPLES_CONCURRENCY: '2'
+              # Keep CPU contention bounded when examples, compat, and package share a 4-core runner;
+              # a pull request that asks for examples alone gets a build per core.
+              CURB_EXAMPLES_CONCURRENCY: ${{ (contains(steps.decide.outputs.checks, ' compat ') || contains(steps.decide.outputs.checks, ' package ')) && '2' || '4' }}
             run: npm run check:examples
           - id: compat
             if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
