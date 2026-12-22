@@ -59,7 +59,6 @@ export function createReplyAudio(options: {
   const bySpeech = new Map<string, Segment[]>();
   /** Segments sent whose playout the output below has not reported yet, oldest first. */
   const unfinished: Segment[] = [];
-  let open: Segment | null = null;
   let anonymous = 0;
   /** What a pause stopped: a segment, or (paused before any audio) the next one to open. */
   let paused: Segment | "next" | null = null;
@@ -88,21 +87,21 @@ export function createReplyAudio(options: {
       super(next.sampleRate, next, { pause: true });
     }
     override async captureFrame(frame: AudioFrame): Promise<void> {
+      // A segment is what the output counts as one: from a frame after a flush to the next flush.
+      // A clear does not end it, so a frame between a clear and its flush is still the cut one.
+      const before = this.capturedPlayoutSegments;
       await super.captureFrame(frame);
-      open ??= openSegment();
+      if (this.capturedPlayoutSegments > before) openSegment();
       await this.next.captureFrame(frame);
     }
     override flush(): void {
       super.flush();
-      open = null;
       this.next.flush();
     }
     override abandonOpenSegment(): void {
       super.abandonOpenSegment();
-      open = null;
     }
     clearBuffer(): void {
-      open = null;
       this.next.clearBuffer();
     }
     override onPlaybackFinished(event: voice.PlaybackFinishedEvent): void {
