@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -39,6 +39,17 @@ describe('the guide table', () => {
         .map((href) => `${name}: ${href}`),
     )
     expect(broken).toEqual([])
+  })
+
+  it('links into the repository only at paths it has, so a link to an example cannot go stale', () => {
+    const repository = fileURLToPath(new URL('../..', import.meta.url))
+    const missing = guideFiles().flatMap((name) =>
+      [...readFileSync(`${guide}/${name}`, 'utf8').matchAll(/https:\/\/github\.com\/Kugelaudio\/curb\.js\/(?:tree|blob)\/main\/([^)#\s]+)/g)]
+        .map((match) => match[1])
+        .filter((path) => !existsSync(`${repository}/${path}`))
+        .map((path) => `${name}: ${path}`),
+    )
+    expect(missing).toEqual([])
   })
 
   // The docs server pairs llms-full.txt's sections with llms.txt's entries by position.

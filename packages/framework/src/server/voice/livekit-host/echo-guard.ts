@@ -1,6 +1,6 @@
 // Keeps the agent from taking its own returning voice for the caller, on a browser or app call.
 //
-// Two things let a caller in: a voice detector that hears half a second of speech, which stops
+// Two things let a caller in: a voice detector that confirms sustained speech, which stops
 // the reply, and a transcript, which stops it too and is answered as a turn. Both are asked
 // here whether the audio behind them was the agent (`echo-matcher.ts`), and are held back only
 // when all of it was. No audio is muted, buffered or delayed, so speech-to-text still hears
@@ -15,8 +15,10 @@ import { logInfo } from "../../log.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 import { EchoMatcher, type EchoVerdict } from "./echo-matcher.js";
 
-/** Shorter speech is not asked about: LiveKit interrupts from 500 ms on. */
+/** Start classifying a possible echo before the first frame that can stop playout. */
 const CHECK_FROM_MS = 250;
+/** Nine 32 ms Silero frames. Leave time for echo classification and for RTP playout. */
+export const VAD_INTERRUPTION_MS = 288;
 /** The detector reports speech this long after it began, on top of the duration it states. */
 const ONSET_MS = 64;
 /** Speech-to-text may split what it heard into several finals. One with no audio of its own

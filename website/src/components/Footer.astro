@@ -51,6 +51,9 @@ const columns = [
                 <span class="footer-address">{link.label}</span>
               ),
             )}
+            {column.title === 'Project' && (
+              <button type="button" class="footer-consent" data-consent-open hidden>Cookie settings</button>
+            )}
           </div>
         ))}
       </nav>

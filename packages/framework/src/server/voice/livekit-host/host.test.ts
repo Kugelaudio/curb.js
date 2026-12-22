@@ -1,5 +1,21 @@
+import * as silero from "@livekit/agents-plugin-silero";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { waitForCurrentReply, type PlayingReply } from "./host.js";
+import { loadSileroVad, waitForCurrentReply, type PlayingReply } from "./host.js";
+
+describe("loadSileroVad", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // The Node plugin takes milliseconds, where the Python one takes seconds: 0.15 here is a
+  // fraction of one frame, and any click opens a turn.
+  it("asks the detector for 150 ms of speech to open a turn and 200 ms of silence to close it, in milliseconds", async () => {
+    const vad = {} as silero.VAD;
+    const load = vi.spyOn(silero.VAD, "load").mockResolvedValue(vad);
+    await expect(loadSileroVad()).resolves.toBe(vad);
+    expect(load).toHaveBeenCalledWith({ minSpeechDuration: 150, minSilenceDuration: 200, activationThreshold: 0.55 });
+  });
+});
 
 /**
  * A host's stop with a grace: the agent finishes the reply it is speaking, then leaves.
