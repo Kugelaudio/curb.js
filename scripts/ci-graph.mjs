@@ -8,7 +8,8 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+// join is for files on disk. A path in the repository has forward slashes on Windows too, as git lists it.
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -84,7 +85,7 @@ export function resolve(from, specifier, exists = (path) => existsSync(join(ROOT
   if (self) return self;
   let base;
   if (bare.startsWith("@/")) base = `${PACKAGE}src/${bare.slice(2)}`;
-  else if (bare.startsWith(".")) base = normalize(join(dirname(from), bare));
+  else if (bare.startsWith(".")) base = posix.join(posix.dirname(from), bare);
   else return null;
   const stem = base.replace(/\.(js|jsx|mjs)$/, "");
   for (const candidate of [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.js`, `${stem}.mjs`, `${stem}.json`, `${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`]) {
@@ -193,7 +194,7 @@ function closureOf(testFile, { read = readCached, exists, tracked = trackedFiles
   // (bundled, imported by path), so what that code imports counts too.
   for (const [, literal] of testText.matchAll(/["'`](\.\.?\/[^"'`\n]*?)(?:\$\{|["'`])/g)) {
     const named = literal.includes("/") && /\$\{/.test(literal) ? literal.slice(0, literal.lastIndexOf("/")) : literal;
-    const target = normalize(join(dirname(testFile), named)).replace(/\/$/, "");
+    const target = posix.join(posix.dirname(testFile), named).replace(/\/$/, "");
     for (const path of tracked) if (path === target || path.startsWith(`${target}/`)) add(path);
   }
   if (SPAWNS.test(testText)) for (const root of roots) add(root);
