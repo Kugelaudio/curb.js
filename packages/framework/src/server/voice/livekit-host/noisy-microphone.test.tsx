@@ -14,9 +14,10 @@ import { loadSileroVad, startVoiceAgent } from "./host.js";
 /**
  * A caller in an office, on LiveKit's real `AgentSession` with the real Silero detector the
  * framework loads: while the agent speaks, what the microphone also picks up (ventilation,
- * keyboards, a knock on the desk, colleagues talking further away, a room of them) must neither
- * stop the reply nor be answered as the caller, and the caller must still stop it, with a short
- * word or a sentence, at a normal level or a quiet one, over the same noise.
+ * keyboards, a knock on the desk, colleagues talking further away, a room of them) must not stop
+ * the reply, and the caller must still stop it, with a short word or a sentence, at a normal
+ * level or a quieter one, over the same noise. Whatever a speech-to-text writes down still
+ * reaches the agent: the noise guard decides only what interrupts.
  *
  * Every sound is made from numbers (`noisy-microphone.ts`, `synthetic-voice.ts`), so each run
  * hears the same room. With `BARGE_IN_REPORT=1` the file prints what each case did.
@@ -37,7 +38,7 @@ const silence = (ms: number) => new Float32Array((ms * VOICE_RATE) / 1000);
 const echoOf = (seed: number) => returned(reply, 0.5, (ms) => (ms < 1000 + seed * 500 ? 110 : 580)).subarray(0, 4 * VOICE_RATE);
 const scaled = (signal: Float32Array, gain: number) => signal.map((sample) => sample * gain);
 
-type Result = { path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null };
+type Result = { path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null; stoppedByFinal?: boolean };
 const results: Result[] = [];
 
 const PATHS = [
@@ -131,19 +132,24 @@ describe("a caller in an office while the agent speaks", () => {
     ];
 
     it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
-      "plays on through %s, and answers none of it",
+      "plays on through %s, and still hears what a speech-to-text wrote down of it",
       async (_name, words, make, seed) => {
         const ctx = await setupReply(participant, 1);
         try {
           await ctx.relay.microphone(pcm16(make(seed)));
-          // What a speech-to-text heard of it.
-          if (words) await ctx.heard("and then we moved the meeting to Thursday");
           await ctx.relay.microphone(pcm16(silence(600)));
+          // The sound alone.
           const stopped = ctx.relay.count("audio_clear") > 0;
+          // What a speech-to-text heard of it reaches the agent, which answers it as a turn.
+          if (words) {
+            await ctx.heard("and then we moved the meeting to Thursday");
+            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0)).catch(() => undefined);
+          }
           const callerTurns = ctx.newTurns().length;
-          results.push({ path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null });
+          const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
+          results.push({ path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
           expect(stopped).toBe(false);
-          expect(callerTurns).toBe(0);
+          expect(callerTurns).toBe(words ? 1 : 0);
         } finally {
           await ctx.cleanup();
         }

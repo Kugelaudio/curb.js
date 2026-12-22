@@ -152,7 +152,9 @@ describe("a reply that comes back through the caller's microphone", () => {
   ] as const)("treats a phone call as it always did when %s", async (_, participant, info) => {
     const ctx = await setupReply(participant, info);
     try {
-      await ctx.relay.microphone(pcm16(echo, 0, 2600));
+      // 10 dB louder than above: the echo guard leaves a phone call alone, and below the noise
+      // guard's level the reply would play on for that reason instead (noise-guard.ts).
+      await ctx.relay.microphone(pcm16(echo.map((sample) => sample * 3), 0, 2600));
       expect(ctx.relay.count("audio_clear")).toBe(1);
       ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
       await ctx.heard("step by step");
