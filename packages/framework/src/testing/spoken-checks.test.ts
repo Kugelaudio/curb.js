@@ -160,6 +160,9 @@ describe("claims that an action went through", () => {
       "That one is already booked.",
       "Dieser Termin ist schon gebucht.",
       "Zehn Uhr ist bereits gebucht.",
+      "I'm sorry, that time is already booked.",
+      "I'm afraid that one is already booked.",
+      "Ich sehe, zehn Uhr ist bereits gebucht.",
     ];
     const found = spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [failed] }))).falseSuccess;
     expect(found).toEqual([]);
@@ -262,6 +265,10 @@ describe("language", () => {
         ["Jeg vil gerne ændre min booking.", "Er der noget andet, der skal ændres?"],
         ["Ja, vi vil gerne sidde ude.", "Vi har et bord ude og et inde."],
       ],
+      "Danish, a repeated shared word": [
+        ["Jeg vil gerne bestille.", "Vil du have morgen, eller vil du have aften?"],
+        ["Hvordan kontakter jeg jer?", "Ring til os, eller skriv til os."],
+      ],
     };
     for (const [language, lines] of Object.entries(conversations)) {
       const found = spokenFindings(lines.map(([caller, reply], index) => turn({ turn: index + 1, caller, reply }))).language;
@@ -272,6 +279,8 @@ describe("language", () => {
     expect(languageOf("¿Martes o miércoles, o prefiere otro día?")).toBeNull();
     expect(languageOf("Er der noget andet, der skal ændres?")).toBeNull();
     expect(languageOf("Vi har et bord ude og et inde.")).toBeNull();
+    expect(languageOf("Vil du have morgen, eller vil du have aften?")).toBeNull();
+    expect(languageOf("Ring til os, eller skriv til os.")).toBeNull();
   });
 
   it("passes an agent that follows a caller who switched", () => {

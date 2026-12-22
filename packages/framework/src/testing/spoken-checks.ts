@@ -83,12 +83,14 @@ const CONDITIONAL = /\b(?:once|when|whenever|as soon as|if|before|after|until|un
  * "That slot is already booked." "Friday at ten is already booked." "Der Termin ist leider schon
  * vergeben." */
 const TAKEN = /\b(?:taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
-/** "Already": with nothing of the caller's and no one who acted in the sentence ("That one is
- * already booked.", "Dieser Termin ist schon gebucht."), it says the time was taken before, not
- * that the agent booked it. "Your appointment is already booked." and "I've already booked it."
- * still claim. */
+/** "Already": with nothing of the caller's and no first person who did the action in the sentence
+ * ("That one is already booked.", "I'm sorry, that time is already booked.", "Dieser Termin ist
+ * schon gebucht."), it says the time was taken before, not that the agent booked it. "Your
+ * appointment is already booked." and "I've already booked it." still claim. */
 const ALREADY = /\b(?:already|bereits|schon)\b/iu;
-const ACTORS = /\b(?:i|i've|i'm|we|we've|we're|ich|wir)\b/iu;
+const ACTED_EN = new RegExp(`\\b(?:i|we)(?:'ve| have)(?: now| just| already| successfully)* (?:${DONE_PARTICIPLES_EN})\\b`, "i");
+const ACTOR_DE = /\b(?:ich (?:habe|hab)|(?:habe|hab) ich|wir haben|haben wir)\b/iu;
+const acted = (sentence: string) => ACTED_EN.test(sentence) || (ACTOR_DE.test(sentence) && DONE_DE_PARTICIPLE.test(sentence));
 const CALLERS = /\b(?:you|your|you're|you've|yours|ihr|ihre|ihren|ihrem|ihrer|ihnen|sie sind|haben sie|sind sie)\b/iu;
 
 /** Where `sentence` says an action went through, or -1. */
@@ -101,7 +103,7 @@ function claimAt(sentence: string): number {
 
 function claimsDone(sentence: string): boolean {
   if (asks(sentence) || NEGATED.test(sentence) || TAKEN.test(sentence)) return false;
-  if (ALREADY.test(sentence) && !CALLERS.test(sentence) && !ACTORS.test(sentence)) return false;
+  if (ALREADY.test(sentence) && !CALLERS.test(sentence) && !acted(sentence)) return false;
   const at = claimAt(sentence);
   return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
 }
@@ -150,7 +152,8 @@ function markupIn(turn: ScenarioTurn): string | null {
 
 /**
  * Small words of a language, for telling a sentence's language. A sentence counts as a language
- * when at least {@link MIN_HITS} of its words are that language's, they are at least a
+ * when at least {@link MIN_HITS} of its distinct words are that language's (a repeated word counts
+ * once, so one word another language shares never decides a sentence alone), they are at least a
  * {@link MIN_SHARE} of its words and at least twice as many as any other's; otherwise it is left
  * alone. A word in two lists belongs to neither ("la", "que", "is", "we"), so a word common to
  * several languages never counts for one of them, and a language without a list matches none.
@@ -185,7 +188,7 @@ const LANGUAGE_OF_WORD = new Map(
 export function languageOf(text: string): string | null {
   const counts = new Map<string, number>();
   const words = text.toLowerCase().match(/[\p{L}']+/gu) ?? [];
-  for (const word of words) {
+  for (const word of new Set(words)) {
     const language = LANGUAGE_OF_WORD.get(word);
     if (language) counts.set(language, (counts.get(language) ?? 0) + 1);
   }
