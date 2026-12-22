@@ -39,7 +39,7 @@ describe("a reply that comes back through the caller's microphone", () => {
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
-  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[]) {
+  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], trackSid?: string) {
     const relay = new FakeRelay(features);
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
@@ -70,6 +70,8 @@ describe("a reply that comes back through the caller's microphone", () => {
     const turn = vi.fn<CallReporter["turn"]>();
     const { room } = await openRelayCall(await relay.listen(), "secret-token");
     if (failStart) vi.spyOn(room, "startSession").mockRejectedValue(failStart);
+    // A LiveKit room names the track it publishes the agent's voice on; a relay has none.
+    if (trackSid) room.agentAudioTrackSid = () => trackSid;
     const event = vi.fn<CallReporter["event"]>();
     let voiceSession: livekitVoice.AgentSession | null = null;
     const started = startVoiceAgent({
@@ -92,12 +94,18 @@ describe("a reply that comes back through the caller's microphone", () => {
       reporter: { event, turn, finish: async () => {}, undelivered: 0 },
     });
     const events = (name: string) => event.mock.calls.filter(([kind]) => kind === name).map(([, payload]) => payload);
-    return { relay, requests, heard, turn, started, events, session: () => voiceSession! };
+    const order = () => event.mock.calls.map(([kind]) => kind);
+    return { relay, requests, heard, turn, started, events, order, session: () => voiceSession! };
   }
 
   /** A call from `participant` whose agent is in the middle of its first reply. */
-  async function setupReply(participant: typeof BROWSER | typeof PHONE, info: Record<string, unknown> = {}, features?: string[]) {
-    const call = await startCall(info, undefined, features);
+  async function setupReply(
+    participant: typeof BROWSER | typeof PHONE,
+    info: Record<string, unknown> = {},
+    features?: string[],
+    trackSid?: string,
+  ) {
+    const call = await startCall(info, undefined, features, trackSid);
     const { relay, heard, turn } = call;
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
@@ -113,7 +121,7 @@ describe("a reply that comes back through the caller's microphone", () => {
       await handle.close();
       await relay.close();
     };
-    return { relay, requests: call.requests, heard, callerTurns, events: call.events, session: call.session, cleanup };
+    return { relay, requests: call.requests, heard, callerTurns, events: call.events, order: call.order, session: call.session, cleanup };
   }
 
   it.concurrent("plays on, and the echo is not a turn", async () => {
@@ -249,6 +257,41 @@ describe("a reply that comes back through the caller's microphone", () => {
         const ids = (ctx.events("voice_reply_audio_started") as { replyId: string }[]).map((s) => s.replyId);
         expect(new Set(ids).size).toBe(2);
         expect(ctx.relay.count("reply_audio")).toBe(0);
+        // A relay publishes no LiveKit track to name.
+        expect(ctx.events("voice_reply_track")).toEqual([]);
+      } finally {
+        await ctx.cleanup();
+      }
+    });
+
+    it.concurrent("binds each reply to the track its audio plays on, and the cut one's interruption to it", async () => {
+      const ctx = await setupReply(PHONE, {}, undefined, "TR_agent_voice");
+      try {
+        // The first reply plays to its end; the caller speaks over the second.
+        ctx.relay.say({ type: "playout_done", playedMs: 5000 });
+        await waitFor(() => expect(ctx.requests).toHaveLength(1));
+        await ctx.heard("And then?");
+        await ctx.relay.microphone(loud(300));
+        await waitFor(() => expect(ctx.events("voice_reply_audio_started")).toHaveLength(2));
+        const [first, second] = (ctx.events("voice_reply_audio_started") as { replyId: string }[]).map((s) => s.replyId);
+        expect(first).not.toBe(second);
+        expect(ctx.events("voice_reply_track")).toEqual([
+          { replyId: first, trackSid: "TR_agent_voice" },
+          { replyId: second, trackSid: "TR_agent_voice" },
+        ]);
+        // Each binding follows its reply's start at once, before any other event.
+        const order = ctx.order();
+        const starts = order.flatMap((kind, i) => (kind === "voice_reply_audio_started" ? [i] : []));
+        for (const at of starts) expect(order[at + 1]).toBe("voice_reply_track");
+        // The caller's next turn ends the first reply's turn after all of its audio played.
+        await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null }]));
+        // The second reply is still playing: the relay has not reported its playout.
+        await ctx.relay.microphone(loud(400));
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(2));
+        ctx.relay.say({ type: "playout_cleared", playedMs: 1200 });
+        await waitFor(() =>
+          expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null }, { replyId: second }]),
+        );
       } finally {
         await ctx.cleanup();
       }

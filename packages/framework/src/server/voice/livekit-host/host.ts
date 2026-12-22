@@ -566,6 +566,10 @@ async function startCascadedCall(
     currentSpeech: () => (session as unknown as { _activity?: { currentSpeech?: { id: string } } })._activity?.currentSpeech?.id,
     started: ({ replyId, speechId }) => {
       options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
+      // On LiveKit every reply plays on the same track: this names it, and the event above
+      // is where on it this reply begins.
+      const trackSid = room.agentAudioTrackSid?.();
+      if (trackSid) options.reporter?.event("voice_reply_track", { replyId, trackSid });
       room.replyAudioStarting?.(replyId);
     },
   });

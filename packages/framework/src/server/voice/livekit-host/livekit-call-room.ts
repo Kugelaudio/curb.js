@@ -24,13 +24,22 @@ const LIVEKIT_INPUT_SAMPLE_RATE = 16000;
 
 /** `room`, already connected as the agent participant, as a voice call. */
 export function livekitCallRoom(room: Room, name: string): VoiceCallRoom {
+  let started: { _roomIO?: unknown } | undefined;
   return {
+    // The track LiveKit's room output published the agent's voice on (agents-js keeps it
+    // private): the transfer track this room also publishes is a microphone too, so the
+    // room's own list of tracks cannot tell them apart.
+    agentAudioTrackSid: () => {
+      const io = started?._roomIO as { participantAudioOutput?: { publication?: { sid?: string } } } | undefined;
+      return io?.participantAudioOutput?.publication?.sid || undefined;
+    },
     name,
     participants: () => room.remoteParticipants.values(),
     onParticipantConnected: (listener) => void room.on(RoomEvent.ParticipantConnected, listener),
     onParticipantDisconnected: (listener) => void room.on(RoomEvent.ParticipantDisconnected, listener),
     onDisconnected: (listener) => void room.on(RoomEvent.Disconnected, (reason) => listener(String(reason))),
     startSession: async ({ session, agent, onTypedText }) => {
+      started = session;
       await session.start({
         agent,
         room,

@@ -122,3 +122,26 @@ describe("a caller who drops and comes back within the platform's grace", () => 
     expect(session._roomIO?.linkedParticipant).toBeUndefined();
   });
 });
+
+describe("the track a LiveKit call's replies play on", () => {
+  beforeAll(() => initializeLogger({ pretty: false, level: "silent" }));
+
+  it("is the one LiveKit's room output published the agent's voice on", async () => {
+    const call = fakeRoom();
+    call.join(caller("caller"));
+    const session = new voice.AgentSession({ llm: new CurbLLMStub() });
+    try {
+      const room = livekitCallRoom(call.room as unknown as Room, "room-1");
+      expect(room.agentAudioTrackSid?.()).toBeUndefined();
+      await room.startSession({
+        session,
+        agent: new CurbVoiceAgent({ instructions: "Test agent", async *runTurn() {} }),
+        onTypedText: async () => {},
+      });
+      // What the fake room's `publishTrack` answered when agents-js published the voice.
+      expect(room.agentAudioTrackSid?.()).toBe("TR_agent");
+    } finally {
+      await session.close();
+    }
+  });
+});
