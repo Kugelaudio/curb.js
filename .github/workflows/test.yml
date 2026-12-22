@@ -159,7 +159,6 @@ jobs:
       - id: framework
         name: npm test --workspace packages/framework
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' framework ') }}
         # On a pull request, runs the unit test files its change reaches; on main, every unit
         # test file; on a dispatch, all files. vitest.config.ts runs shared files with isolate:false and
@@ -173,28 +172,23 @@ jobs:
       - id: types
         name: npm run build
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
         run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
       - id: scaffolders
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
         run: npm test --workspace packages/create-curb.js
       # A test that hangs fails with its name after two minutes instead of using up the job.
       - id: scripts
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
         run: node --test --test-timeout=120000 "scripts/*.test.mjs"
       - id: browser
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
         run: npm run check:browser
       - id: smoke
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
         env:
           GOGC: 'off'
@@ -207,7 +201,6 @@ jobs:
           exit "$failed"
       - id: compat
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
         env:
           CURB_EXAMPLES_CONCURRENCY: '2'
@@ -220,7 +213,6 @@ jobs:
       - id: package
         name: Pack, install and dry-run the tarballs
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
         env:
           VERSION: 0.0.0-preview.0
@@ -241,7 +233,6 @@ jobs:
       - wait: smoke
       - id: examples
         background: true
-        shell: python3 scripts/cpu-meter-tmp.py {0}
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
         env:
           # A build per core: compat ends early, and at this priority the builds only take idle time.
