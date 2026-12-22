@@ -83,9 +83,15 @@ test("a scaffolder runs the scaffolder tests and packs what it ships", () => {
   ]);
 });
 
-test("an example runs the examples, and the one the smoke test builds runs that too", () => {
+test("an example runs the examples, and the ones the smoke tests use run those too", () => {
   assert.deepEqual(affectedSuites(["examples/pipeline/src/agent/agent.tsx"]), ["examples"]);
   assert.deepEqual(affectedSuites(["examples/insurance-agent/package.json"]), ["examples", "smoke"]);
+  for (const example of ["self-host-sip", "mastra-brain"]) {
+    assert.deepEqual(affectedSuites([`examples/${example}/src/agent/agent.tsx`]), ["examples", "smoke"]);
+  }
+  for (const file of ["self-host-smoke.mjs", "reference-examples-smoke.mjs", "lib/mock-llm.mjs"]) {
+    assert.deepEqual(affectedSuites([`scripts/${file}`]), ["smoke"]);
+  }
 });
 
 test("a script runs what depends on it", () => {

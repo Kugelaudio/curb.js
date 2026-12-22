@@ -1,10 +1,11 @@
-import { constants as fsConstants, copyFile, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants, copyFile, cp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import * as esbuild from "esbuild";
 import { generateAgentModulesCode } from "./agent-modules.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { curbVersion } from "../version.js";
 import { frameworkModule, moduleDir } from "../layout.js";
 import { describeExternals, externalPackages, NATIVE_PACKAGES, RUNTIME_REQUIRED_PACKAGES } from "./externals.js";
@@ -119,35 +120,6 @@ export type BuildOptions = {
 };
 
 const GENERATED_DIR = ".curb/build";
-
-let atomicWriteCounter = 0;
-
-/**
- * Write a generated build file atomically (temp file + rename in the same directory) so
- * concurrent `runCurbBuild` calls against one project never observe a half-written file.
- */
-async function writeFileAtomic(path: string, content: string): Promise<void> {
-  const tmp = `${path}.${process.pid}.${++atomicWriteCounter}.tmp`;
-  await writeFile(tmp, content, "utf8");
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(tmp, path);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (
-        process.platform === "win32" &&
-        (code === "EPERM" || code === "EBUSY" || code === "EACCES") &&
-        attempt < 8
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
-        continue;
-      }
-      await rm(tmp, { force: true }).catch(() => {});
-      throw err;
-    }
-  }
-}
 
 /**
  * Default output root, mirroring Next's `.next/standalone`.

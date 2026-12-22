@@ -81,7 +81,9 @@ jobs:
           - env:
               CURB_EXAMPLES_CONCURRENCY: '2'
             run: npm run check:compat
-      - run: npm run smoke:self-host
+      - run: |
+          npm run smoke:self-host
+          npm run smoke:examples
 
   macos-node22:
     name: compat (macOS, Node 22.12)

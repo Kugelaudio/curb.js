@@ -287,6 +287,66 @@ describe("startConsultLeg", () => {
         vi.useRealTimers();
       }
     });
+
+    describe("is when the speech began, not when the detector confirmed it", () => {
+      /** The detector reports a start once 150 ms of speech are confirmed, a frame later. */
+      const CONFIRMED_AFTER_MS = 160;
+      /** The agent's line ended here; the transfer's overlap margin is 300 ms (`warm.ts`). */
+      const lineEndedAt = Date.parse("2026-01-01T10:00:10.000Z");
+      const OVERLAP_MS = 300;
+      const backdated = (newState: "speaking" | "listening", speechTimestamp: number) => ({
+        ...state(newState),
+        speechTimestamp,
+        createdAt: Date.now(),
+      });
+
+      it.each([
+        ["just before the overlap limit, and is taken as spoken over the line", 290, true],
+        ["just after the overlap limit, and is taken as an answer to it", 310, false],
+      ])("a reply begun %s", async (_, beganAfterLineMs, overlapped) => {
+        vi.useFakeTimers();
+        try {
+          const consult = await leg();
+          consult.listen();
+          consult.fake.join("sip_consult-1");
+          const began = lineEndedAt + beganAfterLineMs;
+          vi.setSystemTime(began + CONFIRMED_AFTER_MS);
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("speaking", began));
+          vi.setSystemTime(began + 900);
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("listening", began + 600));
+          await turn(consult, "Yes.");
+          const { beganAt } = consult.events.at(-1) as { beganAt?: number };
+          expect(beganAt).toBe(began);
+          expect(beganAt! < lineEndedAt + OVERLAP_MS).toBe(overlapped);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("forgets a wordless burst from when it ended, not from when its end was reported", async () => {
+        vi.useFakeTimers();
+        try {
+          const consult = await leg();
+          consult.listen();
+          consult.fake.join("sip_consult-1");
+          // A cough from :09.600 to :09.800, its end reported after the detector's silence.
+          at("2026-01-01T10:00:09.760Z");
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("speaking", Date.parse("2026-01-01T10:00:09.600Z")));
+          at("2026-01-01T10:00:10.050Z");
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("listening", Date.parse("2026-01-01T10:00:09.800Z")));
+          // The answer begins 850 ms after the cough's sound ended (a turn of its own would have
+          // ended 800 ms after it), but 760 ms after both were reported.
+          at("2026-01-01T10:00:10.810Z");
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("speaking", Date.parse("2026-01-01T10:00:10.650Z")));
+          at("2026-01-01T10:00:11.500Z");
+          consult.voiceSession.emit(voice.AgentSessionEventTypes.UserStateChanged, backdated("listening", Date.parse("2026-01-01T10:00:11.300Z")));
+          await turn(consult, "Yes.");
+          expect(consult.events.at(-1)).toEqual({ type: "turn", text: "Yes.", beganAt: Date.parse("2026-01-01T10:00:10.650Z") });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
   });
 
   it("takes a person already in the room, and never an agent, as the person", async () => {

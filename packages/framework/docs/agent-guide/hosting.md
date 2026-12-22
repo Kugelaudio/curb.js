@@ -115,7 +115,8 @@ npm start
 
 The worker registers under `CURB_AGENT_NAME` when it is set, otherwise under the `name` in
 the project's `package.json`, otherwise as `curb-agent`. Configure a LiveKit dispatch rule
-(room or SIP) that targets that name. Provider keys (`KUGELAUDIO_API_KEY` and so on) come
+(room or SIP) that targets that name ([Phone calls over SIP](./sip-trunking.md) sets one up for
+your numbers). Provider keys (`KUGELAUDIO_API_KEY` and so on) come
 from the project's `.env` or the process environment.
 
 ### Provider keys
@@ -383,8 +384,9 @@ registers under:
 
 A built artifact in worker mode registers under the same name: `curb build` bakes the
 package name in, and `CURB_AGENT_NAME` still overrides it. Configure room dispatch or a
-LiveKit SIP dispatch rule to target that exact name. For
-phone calls, LiveKit SIP and trunk setup remain infrastructure outside Curb. LiveKit runs
+LiveKit SIP dispatch rule to target that exact name. For phone calls,
+[Phone calls over SIP](./sip-trunking.md) runs LiveKit's SIP service and creates the trunk and
+the dispatch rule, with a runnable example. LiveKit runs
 each dispatched call in a job process of its own, which serves it as described above and
 ends when the call does.
 
@@ -443,5 +445,6 @@ working keys, as `curb build` does when it starts the artifact to confirm it boo
 ## Next steps
 
 - [Connecting to a running agent](./connecting.md): how your app and your backend reach it.
+- [Phone calls over SIP](./sip-trunking.md): your own numbers on self-hosted LiveKit.
 - [Host protocol](./host-protocol.md): how a host talks to a runner.
 - [Architecture](./architecture.md): what Curb does and what a host does.

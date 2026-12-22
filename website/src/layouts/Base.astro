@@ -29,7 +29,7 @@ const image = new URL(OG_IMAGE_PATH, Astro.site)
     {import.meta.env.PROD && (
       <meta
         http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; base-uri 'none'; form-action 'none'"
       />
     )}
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -69,7 +69,15 @@ const image = new URL(OG_IMAGE_PATH, Astro.site)
     <Header />
     <slot />
     <Footer />
+    <aside class="consent" data-consent aria-label="Cookies" hidden>
+      <p>We count visits to this site. May we keep a cookie so your pages count as one visit?</p>
+      <div class="consent-actions">
+        <button type="button" class="button button-small" data-consent-accept>Allow</button>
+        <button type="button" class="button button-small button-quiet" data-consent-decline>No cookie</button>
+      </div>
+    </aside>
     <script src="../scripts/site.ts"></script>
+    <script src="../scripts/analytics.ts"></script>
     <script src="../scripts/search.ts"></script>
     <dialog class="search" data-search aria-label="Search the docs">
       <input type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off" />
