@@ -9,7 +9,7 @@
 // What a pull request asks for: the suites its changes can affect, except that a framework source
 // change never asks for the ones that build or pack whole projects (examples, compat, smoke,
 // package), and one inside the framework (not its public surface) does not ask for the browser build
-// either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
+// either. Main runs all Linux suites on Node 22.12, and publish.yml's verify job needs a green result
 // for each of them before anything is tagged; Node 24 Linux and macOS run in
 // compat-nightly.yml on a nightly schedule and on workflow_dispatch.
 //
@@ -17,7 +17,7 @@
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
 // succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, main reuses what the pull request proved for the same inputs, and publish.yml's suites
+// proved, main reuses what the pull request proved for the same inputs, and publish.yml's verify
 // job reuses the full-suite proofs from main before packing and dry-running the release tarballs.
 // Anyone who can push a branch here could write a proof by editing the workflow: the same trust as
 // merging.
