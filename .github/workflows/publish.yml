@@ -374,7 +374,8 @@ jobs:
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CI_NODE: '22.12'
-              CI_SUITES: framework scaffolders scripts types examples smoke browser
+              # examples and smoke run in the linux job, on the same commit.
+              CI_SUITES: framework scaffolders scripts types browser
             run: node scripts/ci-key.mjs
           - id: modules
             continue-on-error: true
@@ -392,6 +393,14 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+          # test.yml saves it: tsgo checks again only what changed since.
+          - continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-tsc
+              key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
+              restore-keys: |
+                curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
         run: |
@@ -411,7 +420,7 @@ jobs:
           - id: types
             if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
             # Not into dist/, which the scripts suite reads.
-            run: npm run build --workspace packages/framework -- --outDir "$RUNNER_TEMP/types"
+            run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
           - id: scaffolders
             if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
             run: npm test --workspace packages/create-curb.js
@@ -421,23 +430,6 @@ jobs:
           - id: browser
             if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
             run: npm run check:browser
-          - id: examples
-            if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
-            env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-              GOGC: 'off'
-            run: nice -n 19 npm run check:examples
-          - id: smoke
-            if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
-            env:
-              GOGC: 'off'
-            run: |
-              failed=0
-              nice -n 19 npm run smoke:self-host &
-              self_host=$!
-              nice -n 19 npm run smoke:examples || failed=1
-              wait "$self_host" || failed=1
-              exit "$failed"
       # A proof only saves a later run time, so one that does not upload holds no release back.
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
@@ -477,22 +469,6 @@ jobs:
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_browser }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-          - if: ${{ !cancelled() && steps.examples.outcome == 'success' }}
-            continue-on-error: true
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_examples }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-          - if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
-            continue-on-error: true
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_smoke }}
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
@@ -552,7 +528,7 @@ jobs:
         env:
           CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
         run: node scripts/release-install-test.mjs out
-      # test.yml saves it only on a dispatch, which a release does not follow.
+      # test.yml restores it for a pull request that changes how the tarballs are made.
       - if: ${{ steps.release-npm-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

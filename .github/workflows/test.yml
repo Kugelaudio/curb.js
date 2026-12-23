@@ -6,11 +6,12 @@ name: test
 # framework and scaffolder suites; publish.yml's windows job runs the rest of the two before a release.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
-# affect (scripts/affected.mjs), except that framework source never asks for examples, smoke
-# or package, and a change inside the framework, not its public surface, not for browser either. A
+# affect (scripts/affected.mjs), except that examples, smoke and package run only for a change to what
+# they alone run on: framework source and changes that ask for everything (the lockfile, this file) leave
+# them to publish.yml. A change inside the framework, not its public surface, skips browser too. A
 # push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
 # framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
-# fails; a dispatch runs everything. Of what a run asks for,
+# fails; a dispatch runs everything but examples, smoke and package. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
 # uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
 # proofs, and publish.yml's suites job reuses the proofs of both.
@@ -111,8 +112,8 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-          - id: release-npm-cache
-            continue-on-error: true
+          # publish.yml's verify job saves it.
+          - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-release-npm
@@ -309,12 +310,6 @@ jobs:
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.package.outcome == 'success' && steps.release-npm-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
 
   # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
   # the website suite is affected and unproven.

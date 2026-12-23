@@ -36,7 +36,7 @@ import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
  * - Without the guard each file plays one room with words in it, whose words must reach the agent
  *   there, and one interruption: a call without it takes the same path for every room.
  * That is twelve cases a file, what vitest.config.ts lets one worker run together (maxConcurrency),
- * so a file takes as long as one call. CI runs both on one platform (SOUND_TESTS in
+ * so a file takes as long as one call. CI runs both on one platform (LINUX_TESTS in
  * scripts/ci-graph.mjs).
  */
 

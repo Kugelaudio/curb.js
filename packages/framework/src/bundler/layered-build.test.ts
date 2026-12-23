@@ -82,6 +82,11 @@ const hasStandIns = "registerHooks" in nodeModule;
  * Linux, so CI's macOS and Windows runs stop at the full build, its manifest and its runner. */
 const buildsOnLayer = !process.env.GITHUB_ACTIONS || process.platform === "linux";
 
+/** Whether to repeat the full build from the pruned project. With stand-ins, the materialized build
+ * is held to the full build's manifest instead, and the release and the nightly run that on Node 24,
+ * so CI's Node floor leaves the repeat out. */
+const repeatsBuild = buildsOnLayer && !hasStandIns && !process.env.GITHUB_ACTIONS;
+
 /** The one JSON line an escape prints on stderr. */
 const escapeLines = (stderr: string): unknown[] =>
   stderr
@@ -351,7 +356,7 @@ beforeAll(async () => {
     materializedPromise.catch(() => {});
   }
   // Prune projectRoot's node_modules to the recorded build inputs, for the hit build below.
-  if (buildsOnLayer && !hasStandIns) {
+  if (repeatsBuild) {
     const keep = new Set(descriptor.buildInputs.inputs);
     for (const file of listFiles(join(projectRoot, "node_modules"))) {
       if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
@@ -597,7 +602,7 @@ describe.runIf(buildsOnLayer)("curb build --dependency-layer", () => {
 
   // `emitted` traced and copied everything itself, so equal bytes here prove both that a build
   // repeats and that a build on a dependency layer changes nothing.
-  it.runIf(!hasStandIns).concurrent("produces the same bundle bytes and treeDigest from the pruned project as the build that emitted the layer", async () => {
+  it.runIf(repeatsBuild).concurrent("produces the same bundle bytes and treeDigest from the pruned project as the build that emitted the layer", async () => {
     expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
     expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
     expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);

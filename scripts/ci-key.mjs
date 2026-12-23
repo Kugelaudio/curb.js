@@ -6,11 +6,12 @@
 // this script and affected.mjs themselves, the runner label, the Node version and the image of the
 // runner deciding.
 //
-// What a pull request asks for: the suites its changes can affect, except that a framework source
-// change never asks for the ones that build or pack whole projects (examples, smoke,
-// package), and one inside the framework (not its public surface) does not ask for the browser build
-// either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
-// for each of them before anything is tagged; Node 24 Linux and macOS run in
+// What a pull request asks for: the suites its changes can affect. The ones that build or pack whole
+// projects (examples, smoke, package) it asks for only when it changes what they alone run on, such as
+// an example or the pack script: not for framework source, and not for a change that asks for
+// everything, such as the lockfile. A change inside the framework (not its public surface) does not
+// ask for the browser build either. publish.yml runs every suite on the commit it tags, and
+// compat-nightly.yml runs examples and smoke every night; Node 24 Linux and macOS run in
 // compat-nightly.yml on a nightly schedule and on workflow_dispatch. Windows asks for the same of its
 // two suites, framework and scaffolders, as Linux does: unit tests here, and the integration tests and
 // the scaffolder's in publish.yml's windows job and compat-nightly.yml.
@@ -123,9 +124,11 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/vite\//,
 ];
 
-/** The suites that build or pack whole projects, about 100 s together. A push to main does not run
- * them, and a pull request does not ask for them because of framework source: publish.yml runs each of
- * them on the commit it publishes, and a failure blocks the publish. */
+/** The suites that build or pack whole projects: beside everything else they take a job past 90 s. A
+ * push to main and a dispatch of test.yml do not run them, and a pull request does not ask for them
+ * because of framework source or a change that asks for every suite. publish.yml runs each of them on
+ * the commit it publishes (examples and smoke in its linux job, package as verify), and a failure
+ * blocks the publish; compat-nightly.yml runs examples and smoke every night. */
 export const RELEASE_ONLY = ["examples", "smoke", "package"];
 
 /** The framework files whose changes wait for the release for those suites. What builds the tarball
@@ -137,16 +140,18 @@ const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join("
 
 /** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
  * framework rule covers asks for no RELEASE_ONLY suite when it is source, and for the framework's own
- * suites only when it is not public surface. A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
+ * suites only when it is not public surface. A file that asks for every suite (the lockfile, a
+ * manifest, test.yml, a file no rule knows) asks for no RELEASE_ONLY suite. Any other file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
   for (const file of files) {
     const generic = file.startsWith("packages/framework/") && affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT;
     const internal = generic && !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
     const source = generic && FRAMEWORK_SOURCE.test(file);
+    const everything = affectedSuites([file]).length === SUITES.length;
     for (const suite of affectedSuites([file])) {
       if (internal && DEPENDENTS.includes(suite)) continue;
-      if (source && RELEASE_ONLY.includes(suite)) continue;
+      if ((source || everything) && RELEASE_ONLY.includes(suite)) continue;
       suites.add(suite);
     }
   }
@@ -193,11 +198,12 @@ function mainPush({ event, changed, named }) {
 const NOT_ON_MAIN = [...RELEASE_ONLY, "browser", "scaffolders"];
 
 /** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but
- * NOT_ON_MAIN, which publish.yml runs. */
+ * NOT_ON_MAIN, which publish.yml runs. A dispatch: all but RELEASE_ONLY. A job that names its suites
+ * chooses among all of them. */
 export function runSuites({ event, changed, named }) {
   if (changed) return pullRequestSuites(changed);
   if (mainPush({ event, changed, named })) return SUITES.filter((suite) => !NOT_ON_MAIN.includes(suite));
-  return SUITES;
+  return named ? SUITES : SUITES.filter((suite) => !RELEASE_ONLY.includes(suite));
 }
 
 /** The framework test files a push to main runs: the unit tests, since the integration tests run in

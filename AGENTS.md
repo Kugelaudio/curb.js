@@ -238,6 +238,9 @@ edit a frozen project to make it pass.
   What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, and the scaffolder's tests of what its files say
   (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux too.
+  `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
+  when it changes what they alone run on, so a lockfile or workflow change can break them after the
+  merge: `publish.yml` runs all three before it tags, and `compat-nightly.yml` the first two.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3

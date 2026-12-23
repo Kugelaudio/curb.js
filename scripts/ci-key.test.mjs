@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME, LINUX_TESTS, skipsLinuxTests } from "./ci-graph.mjs";
 import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { SUITES } from "./affected.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -306,7 +307,8 @@ test("a framework-internal change asks a pull request for the framework's own su
     }
     // Source waits for the release for the suites that build or pack whole projects; what builds or ships
     // the tarball beside it does not.
-    const waits = /^packages\/framework\/(src|bin)\//.test(file);
+    // So does the manifest, which asks for every suite, as the lockfile does.
+    const waits = /^packages\/framework\/((src|bin)\/|package\.json$)/.test(file);
     for (const suite of RELEASE_ONLY) {
       assert.equal(pullRequestSuites([file]).includes(suite), !waits, `${file} and ${suite}`);
     }
@@ -318,9 +320,13 @@ test("a framework-internal change asks a pull request for the framework's own su
   assert.ok(pullRequestSuites(["compat/projects/a/package.json"]).includes("examples"));
   assert.ok(pullRequestSuites(["packages/create-curb.js/templates/default/package.json"]).includes("browser"));
   assert.ok(pullRequestSuites(["scripts/npm-package.mjs"]).includes("package"));
-  // The lockfile and the workflow still ask for everything.
-  assert.ok(pullRequestSuites(["package-lock.json"]).includes("examples"));
-  assert.ok(pullRequestSuites([".github/workflows/test.yml"]).includes("package"));
+  // What asks for everything leaves only the release's suites to the release, unless the same pull
+  // request changes what one of them runs on.
+  for (const file of ["package-lock.json", "package.json", ".github/workflows/test.yml", "scripts/ci-key.mjs", "something/new.txt"]) {
+    assert.deepEqual(pullRequestSuites([file]), SUITES.filter((suite) => !RELEASE_ONLY.includes(suite)), file);
+  }
+  assert.ok(pullRequestSuites(["package-lock.json", "examples/ops-agent/package.json"]).includes("examples"));
+  assert.ok(pullRequestSuites(["package-lock.json", "scripts/npm-package.mjs"]).includes("package"));
 });
 
 test("the release runs what a push to main leaves out, and nothing is published without it", () => {
@@ -336,19 +342,22 @@ test("the release runs what a push to main leaves out, and nothing is published 
   assert.deepEqual(pushedFrameworkFiles({ event: "push", changed: null, unit }), unit);
   assert.equal(pushedFrameworkFiles({ event: "push", changed: null, named: ["framework"], unit }), null);
   assert.equal(pushedFrameworkFiles({ event: "workflow_dispatch", changed: null, unit }), null);
-  // A dispatch of test.yml runs everything.
+  // A dispatch of test.yml runs everything else, the framework's integration tests included.
   const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
   const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
-  for (const suite of RELEASE_ONLY) {
-    assert.ok(dispatched.includes(suite), `a dispatch runs ${suite}`);
-    if (suite === "package") continue;
-    assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
-    assert.match(publishYml, new RegExp(`id: ${suite}\n {8,12}if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
+  assert.deepEqual(dispatched, SUITES.filter((suite) => !RELEASE_ONLY.includes(suite)));
+  // examples and smoke run without a condition in the release's linux job, and every night.
+  const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
+  const linuxJob = publishYml.slice(publishYml.indexOf("\n  linux:\n"), publishYml.indexOf("\n  macos:\n"));
+  for (const command of ["check:examples", "smoke:self-host", "smoke:examples"]) {
+    for (const yml of [linuxJob, nightlyYml]) assert.match(yml, new RegExp(`npm run ${command}\\b`), command);
   }
+  assert.doesNotMatch(linuxJob, /^ {10,12}(?:- )?if:/m, "no check of the linux job has a condition");
+  assert.match(publishYml, /\n  tag:\n {4}needs: \[[^\]]*\blinux\b/, "tag needs linux");
   // So are the browser build, the starter templates and the framework's integration tests.
-  for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite), `verify runs ${suite}`);
+  for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
