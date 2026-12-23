@@ -5,7 +5,7 @@ const DEFAULT_HOST = "https://eu.i.posthog.com";
 
 // Keep release-owned frame locations. A user's file path, function name and error text can
 // contain arbitrary account data or credentials, so do not put those strings on the wire.
-const PACKAGE_FRAME = /[/\\]curb\.js[/\\](?:dist|src)[/\\]((?:cli|server)[/\\][a-z\d_./\\-]+|cli\.js):([1-9]\d*):([1-9]\d*)\)?$/i;
+const PACKAGE_FRAME = /[/\\]curb\.js[/\\](?:dist|src)[/\\]((?:cli|server)[/\\][a-z\d_./\\-]+|cli\.js|chunk-[a-z\d]+\.js):([1-9]\d*):([1-9]\d*)\)?$/i;
 
 export async function reportCliException(
   error: unknown,

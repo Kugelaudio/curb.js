@@ -32,6 +32,21 @@ describe("optional CLI exception reporting", () => {
     });
   });
 
+  it("keeps the frames in the published package's shared chunks, and no project frame", async () => {
+    const error = new Error("synthetic");
+    error.stack = [
+      "Error: synthetic",
+      "    at listVoices (file:///home/person/app/node_modules/curb.js/dist/chunk-BV6ESPOE.js:48:22)",
+      "    at loadAgent (file:///home/person/app/src/agent/chunk-SECRET.js:1:2)",
+      "    at async file:///home/person/app/node_modules/curb.js/dist/cli.js:458:3",
+    ].join("\n");
+    const send = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    await reportCliException(error, "voices", { CURB_POSTHOG_KEY: "synthetic" }, send);
+    const [exception] = JSON.parse(String(send.mock.calls[0]![1]?.body)).properties.$exception_list;
+    expect(exception.stacktrace.frames.map((frame: { filename: string }) => frame.filename))
+      .toEqual(["cli.js", "chunk-BV6ESPOE.js"]);
+  });
+
   it("keeps transport failures out of the CLI error path", async () => {
     const send = vi.fn<typeof fetch>().mockRejectedValue(new Error("unreachable"));
     await expect(reportCliException(new Error("synthetic"), "check", {
