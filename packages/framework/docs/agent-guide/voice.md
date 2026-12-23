@@ -201,6 +201,20 @@ Three settings in `.env` change how Curb listens:
 | `VOICE_SILENCE_FOLLOWUP_MS` | 6000 | How long the agent waits in silence before it checks in |
 | `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (128 ms at the caller's own level less 7 dB, never above -21 dBFS), so quieter office noise and colleagues further away do not, and drops what speech-to-text writes down of speech heard only over the agent below that level. Experimental: a caller much quieter than before is taken for someone further away |
 
+## Talking over the agent
+
+A caller who speaks over a reply stops it. On a `curb dev` call without LiveKit and on a call
+over a host's media relay, Curb does two more things, with nothing to set:
+
+- The reply goes quiet at the first sound that may be the caller's voice, before it is clear that
+  it is. If nothing follows, it plays on from where it stopped, so a cough or a clatter can be
+  heard as a short gap. After two such gaps in one reply, the reply is no longer quieted early.
+- The agent's own voice, coming back through the caller's speaker, is taken out of what speech
+  recognition hears. It takes a few seconds of a call to learn the echo.
+
+Neither happens on a phone call, or in a LiveKit room. A reply that cannot be interrupted is not
+quieted.
+
 ## Next steps
 
 - [Testing](./testing.md): check the agent from the terminal.

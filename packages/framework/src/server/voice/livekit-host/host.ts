@@ -420,6 +420,11 @@ async function startCascadedCall(
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
   const echoGuard = createEchoGuard({
+    playout: {
+      // Not what may not be interrupted, the greeting above all.
+      hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
+      release: () => room.releaseReply?.(),
+    },
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
@@ -701,6 +706,7 @@ async function startCascadedCall(
   });
   // The room set its output above, and nothing has been said yet.
   if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
+  room.filterMicrophone?.((frame) => echoGuard.microphone(frame));
   // From here on the caller's voice can stop a reply: the session hears them and its output is
   // wired. The threshold is the session's own, after the project's pipeline had its say.
   const interruption = sessionOptions.turnHandling?.interruption;

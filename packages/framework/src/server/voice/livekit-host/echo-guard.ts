@@ -3,16 +3,23 @@
 // Two things let a caller in: a voice detector that confirms sustained speech, which stops
 // the reply, and a transcript, which stops it too and is answered as a turn. Both are asked
 // here whether the audio behind them was the agent (`echo-matcher.ts`), and are held back only
-// when all of it was. No audio is muted, buffered or delayed, so speech-to-text still hears
-// everything, and a caller who starts talking over an echo counts from the moment they do.
+// when all of it was. A caller who starts talking over an echo counts from the moment they do.
+//
+// On a call whose audio passes through this process (`microphone`), two more things happen.
+// The agent's voice is taken out of what the detector and speech-to-text hear
+// (`echo-canceller.ts`), while the matcher goes on hearing the microphone as it came: it can
+// no longer place an echo once most of it is gone. And the reply is held at the first sign of
+// speech, so that it is silent long before the detector is sure; if no speech follows, it plays
+// on from the same sample.
 //
 // A phone line cancels its own echo and is left alone.
 
 import { performance } from "node:perf_hooks";
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
-import type { AudioFrame } from "@livekit/rtc-node";
+import { AudioFrame } from "@livekit/rtc-node";
 import { logInfo } from "../../log.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
+import { EchoCanceller } from "./echo-canceller.js";
 import { EchoMatcher, type EchoVerdict } from "./echo-matcher.js";
 
 /** Start classifying a possible echo before the first frame that can stop playout. */
@@ -33,6 +40,25 @@ const QUIET_SPEECH_MS = 100;
  * began to speak is about what was heard before that. */
 const LATE_FINAL_MS = 1000;
 
+/** The detector's probability from which a reply is held: its own threshold for speech. */
+const HOLD_PROBABILITY = 0.55;
+/** ... and no hold where cancellation took more than this much of the window's energy away: what
+ * the detector hears there is what is left of the agent. */
+const HOLD_SHARE = 0.25;
+/** A held reply plays on after this long without another such window. Short: the caller hears a
+ * gap this long, and the way there and back of an echo on top of it. */
+const RELEASE_AFTER_MS = 96;
+/** ... and at the latest after this long, when nothing has interrupted it: what keeps the
+ * detector up then is not somebody stopping the agent. */
+const MAX_HOLD_MS = 1000;
+/** A reply held this often for speech that stopped nothing is held no more: an echo cancellation
+ * cannot reach would otherwise break it up to its end. */
+const MAX_EMPTY_HOLDS = 2;
+/** Raw microphone samples kept for the matcher while the detector is behind. */
+const MAX_RAW = 2 * 16_000;
+
+const energy = (data: Int16Array) => data.reduce((sum, sample) => sum + sample ** 2, 0);
+
 export type EchoGuard = {
   /** `vad`, whose speech does not count towards an interruption while it is the agent's own. */
   vad(vad: VAD): VAD;
@@ -49,9 +75,27 @@ export function createEchoGuard(options: {
   onPhone: () => boolean;
   /** The call's clock in milliseconds. */
   now?: () => number;
-}): EchoGuard {
+  /** Holds the reply playing now, and lets it go on. `hold` is false when it did not. */
+  playout?: { hold(): boolean; release(): void };
+}): EchoGuard & {
+  /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
+   * frame the session hears must come through here once this is used. */
+  microphone(frame: AudioFrame): AudioFrame;
+} {
   const now = options.now ?? (() => performance.now());
   const matcher = new EchoMatcher(now);
+  let canceller: EchoCanceller | null = null;
+  /** The microphone before cancellation, not yet heard by the matcher. */
+  const raw: Int16Array[] = [];
+  let rawLength = 0;
+  /** When the reply was held and the detector last heard speech; null while it plays. */
+  let hold: { since: number; heardAt: number } | null = null;
+  /** A hold ran out: no other until the detector has been quiet since this. */
+  let holdSpent: number | null = null;
+  /** Ends a hold when no window of audio does: a muted or departed caller sends none. */
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Holds of the reply playing now that ended without cutting it. */
+  let emptyHolds = 0;
   const closers: (() => void)[] = [];
   /** The detector streams of this call. Speech-to-text without streaming runs a second one on
    * the same audio, which must not be heard twice: the oldest one is the microphone. */
@@ -68,6 +112,58 @@ export function createEchoGuard(options: {
   /** An interim transcript is on screen that no final has settled. */
   let interimShown = false;
 
+  const freeze = () => {
+    matcher.pause();
+    canceller?.pause();
+  };
+  const unfreeze = () => {
+    matcher.resume();
+    canceller?.resume();
+  };
+  const release = () => {
+    if (!hold) return;
+    clearTimeout(holdTimer);
+    hold = null;
+    emptyHolds += 1;
+    unfreeze();
+    options.playout?.release();
+  };
+  const holdOnSpeech = (probability: number) => {
+    const at = now();
+    if (probability >= HOLD_PROBABILITY) {
+      if (holdSpent !== null) holdSpent = at;
+      else if (hold) hold.heardAt = at;
+      else if (emptyHolds < MAX_EMPTY_HOLDS && options.playout?.hold()) {
+        hold = { since: at, heardAt: at };
+        freeze();
+        holdTimer = setTimeout(() => {
+          holdSpent = now();
+          release();
+        }, MAX_HOLD_MS);
+        holdTimer.unref?.();
+      }
+    } else if (holdSpent !== null && at - holdSpent >= RELEASE_AFTER_MS) holdSpent = null;
+    if (hold && at - hold.since >= MAX_HOLD_MS) {
+      holdSpent = at;
+      release();
+    } else if (hold && at - hold.heardAt >= RELEASE_AFTER_MS) release();
+  };
+
+  /** The oldest `length` raw samples, as far as there are that many. */
+  const takeRaw = (length: number): Int16Array => {
+    const out = new Int16Array(Math.min(length, rawLength));
+    for (let at = 0; at < out.length; ) {
+      const head = raw[0]!;
+      const part = head.subarray(0, out.length - at);
+      out.set(part, at);
+      at += part.length;
+      if (part.length === head.length) raw.shift();
+      else raw[0] = head.subarray(part.length);
+    }
+    rawLength -= out.length;
+    return out;
+  };
+
   const listen = (stream: VADStream, event: VADEvent): VADEvent => {
     if (options.onPhone()) return event;
     const microphone = streams[0] === stream;
@@ -77,7 +173,15 @@ export function createEchoGuard(options: {
       if (microphone) speechSince = null;
     } else {
       if (microphone) {
-        for (const frame of event.frames) matcher.heard(frame.data, frame.sampleRate, frame.channels, event.probability);
+        let came = 0;
+        let kept = 0;
+        for (const frame of event.frames) {
+          const data = canceller ? takeRaw(frame.data.length) : frame.data;
+          matcher.heard(data, frame.sampleRate, frame.channels, event.probability);
+          came += energy(data);
+          kept += energy(frame.data);
+        }
+        holdOnSpeech(kept > HOLD_SHARE * came ? event.probability : 0);
       }
       if (speechSince !== null && event.speechDuration >= CHECK_FROM_MS && matcher.evidence(speechSince).verdict === "echo") {
         return { ...event, speechDuration: 0 };
@@ -106,7 +210,11 @@ export function createEchoGuard(options: {
         const at = streams.indexOf(stream);
         if (at < 0) return;
         streams.splice(at, 1);
-        if (at === 0) speechSince = null;
+        if (at === 0) {
+          speechSince = null;
+          release();
+          takeRaw(rawLength);
+        }
       };
       const next = stream.next.bind(stream);
       const close = stream.close.bind(stream);
@@ -135,8 +243,12 @@ export function createEchoGuard(options: {
         undecidedSince = now();
         finalMidSpeech = false;
       }
+      if (replyEnded) emptyHolds = 0;
       replyEnded = false;
-      if (!options.onPhone()) matcher.played(frame.data, frame.sampleRate, frame.channels);
+      if (!options.onPhone()) {
+        matcher.played(frame.data, frame.sampleRate, frame.channels);
+        canceller?.played(frame.data, frame.sampleRate, frame.channels);
+      }
       await this.next.captureFrame(frame);
     }
     override flush(): void {
@@ -146,20 +258,36 @@ export function createEchoGuard(options: {
     }
     clearBuffer(): void {
       matcher.cut();
+      canceller?.cut();
+      // A held reply that is cut stays where it was held.
+      if (hold) {
+        clearTimeout(holdTimer);
+        hold = null;
+        unfreeze();
+      }
       replyEnded = true;
       this.next.clearBuffer();
     }
     override pause(): void {
-      matcher.pause();
+      freeze();
       super.pause();
     }
     override resume(): void {
-      matcher.resume();
+      unfreeze();
       super.resume();
     }
   }
 
   return {
+    microphone(frame) {
+      // A phone line cancels its own echo.
+      if (options.onPhone()) return frame;
+      canceller ??= new EchoCanceller(now);
+      raw.push(frame.data.slice());
+      rawLength += frame.data.length;
+      if (rawLength > MAX_RAW) takeRaw(rawLength - MAX_RAW);
+      return new AudioFrame(canceller.process(frame.data), frame.sampleRate, frame.channels, frame.samplesPerChannel);
+    },
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
     transcript(event) {
@@ -206,6 +334,7 @@ export function createEchoGuard(options: {
       return [{ ...event, type: stt.SpeechEventType.INTERIM_TRANSCRIPT, alternatives: [{ ...event.alternatives![0], text: "" }] }];
     },
     close() {
+      release();
       for (const close of closers.splice(0)) close();
     },
   };

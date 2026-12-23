@@ -328,6 +328,7 @@ export async function openRelayCall(
         else sendMessage(message);
       });
       const synchronizer = await createSynchronizer(output, agentTranscriptSink(session, sendMessage));
+      output.pacing = synchronizer.audioOutput;
       session.input.audio = input;
       session.output.audio = synchronizer.audioOutput;
       session.output.transcription = synchronizer.textOutput;
@@ -351,8 +352,16 @@ export async function openRelayCall(
     // Sent right before the segment's first frame: every frame before it went out already, and
     // the frames of this segment follow it on the same socket.
     replyAudioStarting: (replyId) => {
-      if (features.has(RELAY_FEATURES.replyAudio)) sendMessage({ type: "reply_audio", replyId });
+      if (!features.has(RELAY_FEATURES.replyAudio)) return;
+      const mark = () => sendMessage({ type: "reply_audio", replyId });
+      if (output) output.mark(mark);
+      else mark();
     },
+    filterMicrophone: (filter) => {
+      if (input) input.filter = filter;
+    },
+    holdReply: () => output?.hold() ?? false,
+    releaseReply: () => output?.release(),
     // The relay publishes the track before it says it joined, so its name never comes later.
     agentAudioTrackSid: () => voiceTrackSid,
     agentAudioTrackPublished: async () => voiceTrackSid,

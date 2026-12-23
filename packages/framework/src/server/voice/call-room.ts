@@ -18,6 +18,7 @@
  */
 
 import type { voice } from "@livekit/agents";
+import type { AudioFrame } from "@livekit/rtc-node";
 import type { CallParticipant } from "./livekit-host/call-opening.js";
 import type { TransferAudioSink } from "./livekit-host/transfer-audio.js";
 
@@ -47,6 +48,16 @@ export interface VoiceCallRoom {
    * before the frame; the others need not implement it.
    */
   replyAudioStarting?(replyId: string): void;
+  /**
+   * For a call whose audio passes through this process, the relay's and the page's own. Every
+   * frame of the caller's microphone goes through `filter` before the session hears it. Called
+   * once the session has started.
+   */
+  filterMicrophone?(filter: (frame: AudioFrame) => AudioFrame): void;
+  /** Stops the caller's speaker without ending the reply; `releaseReply` plays on from the same
+   * sample. False when nothing is playing. */
+  holdReply?(): boolean;
+  releaseReply?(): void;
   /**
    * The sid of the track the agent's voice is published on, the one the others on the call
    * receive it as; undefined before it is published, and on a relay that did not name it. Only a

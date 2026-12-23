@@ -320,3 +320,84 @@ describe("the echo guard", () => {
     expect(detector.listenerCount("metrics_collected")).toBe(0);
   });
 });
+
+describe("the echo guard holding a reply for a sound that may be the caller", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  /** A guard fed one detector window at a time, and when it held and released the reply. */
+  function listening(onPhone = false) {
+    let clock = 0;
+    const calls: string[] = [];
+    const guard = createEchoGuard({
+      onPhone: () => onPhone,
+      now: () => clock,
+      playout: {
+        hold: () => (calls.push(`hold ${clock}`), true),
+        release: () => void calls.push(`release ${clock}`),
+      },
+    });
+    const detector = new ScriptedVAD();
+    const stream = guard.vad(detector).stream();
+    const frame = () => new AudioFrame(new Int16Array(512).fill(1000), VOICE_RATE, 1, 512);
+    const windows = async (count: number, probability: number) => {
+      for (let i = 0; i < count; i++) {
+        clock += STEP_MS;
+        detector.events.push({
+          type: VADEventType.INFERENCE_DONE, samplesIndex: 0, timestamp: 0, speechDuration: 0, silenceDuration: 0, frames: [frame()], probability,
+          inferenceDuration: 0, speaking: false, rawAccumulatedSilence: 0, rawAccumulatedSpeech: 0,
+        });
+        await stream.next();
+      }
+    };
+    return { calls, windows, guard };
+  }
+
+  it("holds at the first window that may be speech, and releases once it has passed", async () => {
+    const { calls, windows } = listening();
+    await windows(3, 0.1);
+    expect(calls).toEqual([]);
+    await windows(2, 0.6);
+    expect(calls).toEqual(["hold 128"]);
+    await windows(10, 0.1);
+    expect(calls).toEqual(["hold 128", expect.stringMatching(/^release /)]);
+  });
+
+  it("stops holding after two sounds that stopped nothing", async () => {
+    const { calls, windows } = listening();
+    for (let i = 0; i < 3; i++) {
+      await windows(2, 0.9);
+      await windows(12, 0.1);
+    }
+    expect(calls.filter((call) => call.startsWith("hold"))).toHaveLength(2);
+  });
+
+  it("lets a sound that goes on forever go after a second", async () => {
+    const { calls, windows } = listening();
+    await windows(60, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(Number(calls[1]!.split(" ")[1]) - Number(calls[0]!.split(" ")[1])).toBeLessThanOrEqual(1024);
+  });
+
+  it.each([
+    ["no more audio arrives", async () => undefined],
+    ["the call closes", async (guard: { close(): void }) => guard.close()],
+  ])("ends a hold when %s", async (_, then) => {
+    vi.useFakeTimers();
+    try {
+      const { calls, windows, guard } = listening();
+      await windows(2, 0.9);
+      await then(guard);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(calls.filter((call) => call.startsWith("release"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a phone call alone", async () => {
+    const { calls, windows } = listening(true);
+    await windows(5, 0.9);
+    expect(calls).toEqual([]);
+  });
+});
