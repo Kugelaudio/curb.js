@@ -16,9 +16,12 @@ import { finalBoundaryMs } from "./turn-boundary.js";
 import { EchoMatcher, type EchoVerdict } from "./echo-matcher.js";
 
 /** Start classifying a possible echo before the first frame that can stop playout. */
-const CHECK_FROM_MS = 250;
-/** Nine 32 ms Silero frames. Leave time for echo classification and for RTP playout. */
-export const VAD_INTERRUPTION_MS = 288;
+const CHECK_FROM_MS = 192;
+/** Seven 32 ms Silero frames. The detector notices a word like "Stopp" only 150 ms in, and the
+ * cut still has to reach the caller's speaker: at nine frames that took over 400 ms. Recorded
+ * office and road noise is no speech to the detector at all, and talk in a café goes on for more
+ * than nine frames, so the two frames fewer let no more of it through. */
+export const VAD_INTERRUPTION_MS = 224;
 /** The detector reports speech this long after it began, on top of the duration it states. */
 const ONSET_MS = 64;
 /** Speech-to-text may split what it heard into several finals. One with no audio of its own

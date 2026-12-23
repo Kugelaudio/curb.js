@@ -235,6 +235,8 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       ? everyInterruption.filter((_, index) => [0, 3].includes(index % 4) === (path === "browser"))
       : everyInterruption.slice(0, 1);
 
+    const DETECTED = ["a stop word 5 dB quieter than the caller opened with", "a stop word over keyboards and a colleague 15 dB below"];
+
     const onsetMs = 400;
     const interruption = (...[name, level, words, background, drop]: (typeof interruptions)[number]) =>
       roomSound(name, () => {
@@ -258,6 +260,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           const sentAt = performance.now();
           // Either the detector stops the reply while the caller speaks, or the final does.
           await ctx.relay.microphone(spoken);
+          const stoppedByDetector = ctx.relay.count("audio_clear") > 0;
           await ctx.heard("stop, wait a moment");
           await waitFor(() => expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0), 2000).catch(() => undefined);
           const stopped = ctx.relay.count("audio_clear") > 0;
@@ -268,6 +271,8 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           const callerTurns = ctx.newTurns().length;
           results.push({ guard, path, case: name, kind: "caller", stopped, callerTurns, latencyMs });
           expect(stopped).toBe(true);
+          // The same short word in a quiet room and in a noisy one: neither waits for the transcript.
+          if (DETECTED.includes(name)) expect(stoppedByDetector).toBe(true);
           expect(callerTurns).toBe(1);
         } finally {
           await ctx.cleanup();

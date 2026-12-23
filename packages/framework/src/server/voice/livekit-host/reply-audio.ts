@@ -34,11 +34,13 @@ export type ReplyAudioStart = {
   speechId: string | null;
 };
 
-export type ReplyAudio = {
+export type ReplyAudio<Speech extends ReplySpeech = ReplySpeech> = {
   /** Wrap the session's audio output; the outermost wrapper sees what LiveKit sends. */
   output(next: voice.AudioOutput): voice.AudioOutput;
   /** A speech LiveKit created, to find the reply of its chat items later. */
-  speechCreated(speech: ReplySpeech): void;
+  speechCreated(speech: Speech): void;
+  /** The speech `itemId` is an item of, or undefined when LiveKit did not say. */
+  speechOf(itemId: string): Speech | undefined;
   /** The reply whose cut audio `itemId` is, or null when none of its audio was cut playing. */
   interruptedReply(itemId: string): string | null;
   /** The reply of `speechId` whose audio was cut, or null when none of it was cut playing. */
@@ -50,13 +52,17 @@ export type ReplyAudio = {
 /** How many speeches stay findable: an interrupted reply is reported right after it is cut. */
 const SPEECHES_KEPT = 32;
 
-export function createReplyAudio(options: {
+export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(options: {
   /** The speech LiveKit is playing now (`session._activity.currentSpeech`). */
   currentSpeech: () => string | undefined;
   /** A segment's first frame is about to go out. */
   started: (start: ReplyAudioStart) => void;
-}): ReplyAudio {
-  const speeches: ReplySpeech[] = [];
+  /** LiveKit paused the output, which it does for the caller's voice only. */
+  paused?: () => void;
+  /** LiveKit let the output play again. */
+  resumed?: () => void;
+}): ReplyAudio<Speech> {
+  const speeches: Speech[] = [];
   /** Every segment of a speech, oldest first. */
   const bySpeech = new Map<string, Segment[]>();
   /** Segments sent whose playout the output below has not reported yet, oldest first. */
@@ -113,7 +119,12 @@ export function createReplyAudio(options: {
     }
     override pause(): void {
       paused = unfinished[0] ?? "next";
+      options.paused?.();
       super.pause();
+    }
+    override resume(): void {
+      options.resumed?.();
+      super.resume();
     }
   }
 
@@ -124,6 +135,8 @@ export function createReplyAudio(options: {
     return last?.interrupted === true ? last.replyId : null;
   };
 
+  const speechOf = (itemId: string) => speeches.findLast((s) => s.chatItems.some((item) => item.id === itemId));
+
   return {
     output: (next) => new ReplyAudioOutput(next),
     speechCreated(speech) {
@@ -131,8 +144,9 @@ export function createReplyAudio(options: {
       const dropped = speeches.splice(0, Math.max(0, speeches.length - SPEECHES_KEPT));
       for (const old of dropped) bySpeech.delete(old.id);
     },
+    speechOf,
     interruptedReply(itemId) {
-      const speech = speeches.findLast((s) => s.chatItems.some((item) => item.id === itemId));
+      const speech = speechOf(itemId);
       return speech ? interruptedSpeech(speech.id) : null;
     },
     interruptedSpeech,
