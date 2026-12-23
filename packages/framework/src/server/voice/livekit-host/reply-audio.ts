@@ -12,6 +12,7 @@
 
 import type { AudioFrame } from "@livekit/rtc-node";
 import { voice } from "@livekit/agents";
+import type { ReplyLevel } from "./noise-guard.js";
 
 /** A speech LiveKit created, as far as this module reads it. */
 export type ReplySpeech = {
@@ -25,6 +26,8 @@ type Segment = {
   readonly speechId: string | null;
   /** Set once the output below reports its playout: whether it was cut. */
   interrupted?: boolean;
+  /** The loudest speech heard while it played, on a call that measures it. */
+  level?: ReplyLevel;
 };
 
 export type ReplyAudioStart = {
@@ -47,6 +50,12 @@ export type ReplyAudio<Speech extends ReplySpeech = ReplySpeech> = {
   interruptedSpeech(speechId: string): string | null;
   /** The reply that was playing when LiveKit paused the output, or null when none was. */
   pausedReply(): string | null;
+  /** Speech heard over the segment playing now. */
+  heard(level: ReplyLevel): void;
+  /** The loudest speech heard over the segment `replyId`, or with no `replyId`, over the segment
+   * of `speechId` whose playout is not reported yet. Undefined when none was heard, or there is no
+   * such segment: a reply, or the step after a tool call, that was stopped before it spoke. */
+  levelOf(replyId: string | null, speechId: string | undefined): ReplyLevel | undefined;
 };
 
 /** How many speeches stay findable: an interrupted reply is reported right after it is cut. */
@@ -154,6 +163,18 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
       const reply = paused === null || paused === "next" ? null : paused.replyId;
       paused = null;
       return reply;
+    },
+    heard(level) {
+      const playing = unfinished[0];
+      if (playing && (!playing.level || level.speechDbfs > playing.level.speechDbfs)) playing.level = level;
+    },
+    levelOf(replyId, speechId) {
+      if (replyId === null) return unfinished.find((segment) => segment.speechId === speechId && speechId !== undefined)?.level;
+      for (const segments of bySpeech.values()) {
+        const segment = segments.find((candidate) => candidate.replyId === replyId);
+        if (segment) return segment.level;
+      }
+      return undefined;
     },
   };
 }

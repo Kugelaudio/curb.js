@@ -135,6 +135,29 @@ describe("which reply the agent's audio is", () => {
     expect(t.replies.interruptedReply("step_2")).toBeNull();
   });
 
+  it("keeps each segment's loudest level apart, also once the next reply plays", async () => {
+    const t = setup();
+    const level = (speechDbfs: number) => ({ speechDbfs, thresholdDbfs: -21 });
+    t.speech("speech_a");
+    await t.segment();
+    t.replies.heard(level(-30));
+    t.replies.heard(level(-12));
+    t.replies.heard(level(-25));
+    // Still playing: a cut with no ID yet is this segment's.
+    expect(t.replies.levelOf(null, "speech_a")).toEqual(level(-12));
+    t.sink.played(false);
+    // The step after its tool call has not spoken: the earlier one's level is not it.
+    expect(t.replies.levelOf(null, "speech_a")).toBeUndefined();
+    t.speech("speech_b");
+    await t.segment();
+    t.replies.heard(level(-15));
+    expect(t.replies.levelOf("speech_a", "speech_a")).toEqual(level(-12));
+    expect(t.replies.levelOf("speech_b", "speech_b")).toEqual(level(-15));
+    // Stopped before it spoke, or no speech known.
+    expect(t.replies.levelOf(null, "speech_c")).toBeUndefined();
+    expect(t.replies.levelOf(null, undefined)).toBeUndefined();
+  });
+
   it("names the reply a pause stopped, once", async () => {
     const t = setup();
     t.speech("speech_a");

@@ -61,15 +61,16 @@ export type NoiseGuardOptions = {
   marginDb?: number;
 };
 
-/** The loudest speech level the guard measured over a reply, over `minSpeechMs`, and the
+/** A speech level the guard measured while the agent's voice played, over `minSpeechMs`, and the
  * threshold it had to reach then, in dBFS. */
-export type ReplyLevel = { speechDbfs: number | null; thresholdDbfs: number };
+export type ReplyLevel = { speechDbfs: number; thresholdDbfs: number };
 
 export type NoiseGuard = EchoGuard & {
-  /** What the guard measured over the latest reply, for the call's record: with it, a reply that
-   * quiet speech stopped tells loud audio from a final the guard let through. */
-  replyLevel(): ReplyLevel;
+  /** The level speech over the agent's voice has to reach now, in dBFS. */
+  thresholdDbfs(): number;
 };
+
+const round = (db: number) => Math.round(db * 10) / 10;
 
 type Window = { ms: number; db: number };
 /** A detector window since the last final, and whether the detector called it speech. */
@@ -100,7 +101,12 @@ function levelOver(windows: readonly Window[], ms: number): number | null {
   return levels.sort((a, b) => a - b)[Math.floor((levels.length - 1) / 2)]!;
 }
 
-export function createNoiseGuard(options: NoiseGuardOptions = {}): NoiseGuard {
+export function createNoiseGuard(
+  options: NoiseGuardOptions = {},
+  /** Told the level of each window the detector calls speech while the agent's voice plays, for
+   * the call's record. The guard does not know which reply is playing: the listener does. */
+  overReplyLevel?: (level: ReplyLevel) => void,
+): NoiseGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
   const marginDb = options.marginDb ?? CALLER_MARGIN_DB;
@@ -124,8 +130,6 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): NoiseGuard {
   let spanSpeechOffReply = false;
   /** The last windows heard while the reply has been playing without a break. */
   let overReply: Window[] = [];
-  /** The loudest of those over the latest reply, among windows the detector called speech. */
-  let loudest: { level: number; threshold: number } | null = null;
 
   const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
@@ -181,8 +185,8 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): NoiseGuard {
       if (overReply.length > RECENT_WINDOWS) overReply.shift();
       const level = levelOver(overReply, minSpeechMs);
       if (level !== null && level >= threshold()) spanLoud = true;
-      if (current !== null && level !== null && Number.isFinite(level) && (loudest === null || level > loudest.level)) {
-        loudest = { level, threshold: threshold() };
+      if (current !== null && level !== null && Number.isFinite(level)) {
+        overReplyLevel?.({ speechDbfs: round(level), thresholdDbfs: round(threshold()) });
       }
     } else overReply = [];
     if (current === null) return held(event);
@@ -237,7 +241,6 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): NoiseGuard {
     }
     override async captureFrame(frame: AudioFrame): Promise<void> {
       await super.captureFrame(frame);
-      if (!speaking) loudest = null;
       speaking = true;
       await this.next.captureFrame(frame);
     }
@@ -255,12 +258,8 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): NoiseGuard {
     }
   }
 
-  const round = (db: number) => Math.round(db * 10) / 10;
   return {
-    replyLevel: () => ({
-      speechDbfs: loudest === null ? null : round(loudest.level),
-      thresholdDbfs: round(loudest?.threshold ?? threshold()),
-    }),
+    thresholdDbfs: () => round(threshold()),
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
     transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),
