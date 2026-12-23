@@ -478,8 +478,8 @@ darwin-arm64, two clean selective builds produced the same tree digest with 901 
 207,371,679 bytes. These are isolated packaging measurements, not end-to-end call latency.
 
 Implementation: `src/bundler/layers.ts` and `src/bundler/layer-escape.ts`. Suite:
-`layers.test.ts` and `layer-escape.test.ts` (pure), `layered-build.test.ts` (`--emit-layers`) and
-`layered-build.dependency-layer.test.ts` (`--dependency-layer`), which together cover:
+`layers.test.ts` and `layer-escape.test.ts` (pure), `layered-build.test.ts` (`--emit-layers` and
+`--dependency-layer`) and `layer-escape-exit.test.ts` (the CLI's exit 75), which together cover:
 
 - both modes over a real project;
 - a CLI hit build from a tree materialized from exactly the recorded inputs, whose agent

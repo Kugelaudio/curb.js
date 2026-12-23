@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { createRequire } from "node:module";
@@ -9,7 +9,6 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, collectBundleFiles, treeDigest } from "./bundle-digest.js";
-import { runCurbBuild } from "./index.js";
 import { generateAgentModulesCode } from "./agent-modules.js";
 import { writeBundleAssets } from "./assets.js";
 import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
@@ -78,21 +77,10 @@ register(new URL("./hooks.mjs", import.meta.url));
 /** Whether this Node can stand in for a package a dependency layer lacks (22.15 and later). */
 const hasStandIns = "registerHooks" in nodeModule;
 
-/** Whether to build on a dependency layer as well. Only a hosted builder does that, and it runs
- * Linux, so CI's macOS and Windows runs stop at the full build, its manifest and its runner. */
-const buildsOnLayer = !process.env.GITHUB_ACTIONS || process.platform === "linux";
-
-/** Whether to repeat the full build from the pruned project. With stand-ins, the materialized build
- * is held to the full build's manifest instead, and the release and the nightly run that on Node 24,
- * so CI's Node floor leaves the repeat out. */
-const repeatsBuild = buildsOnLayer && !hasStandIns && !process.env.GITHUB_ACTIONS;
-
-/** The one JSON line an escape prints on stderr. */
-const escapeLines = (stderr: string): unknown[] =>
-  stderr
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line) as unknown);
+/** Whether to build on a dependency layer as well. Without stand-ins that build escapes, which
+ * layer-escape-exit.test.ts covers. Only a hosted builder does it, and it runs Linux, so CI's macOS and
+ * Windows runs stop at the full build, its manifest and its runner. */
+const buildsOnLayer = hasStandIns && (!process.env.GITHUB_ACTIONS || process.platform === "linux");
 
 function runNodeAsync(
   args: string[],
@@ -265,12 +253,6 @@ async function runMaterializedBuild(): Promise<void> {
     const control = join(probe, "control.txt");
     const loads = join(probe, "hit.txt");
     const outDir = join(outRoot, "materialized-hit");
-    if (!hasStandIns) {
-      // On Node < 22.15 (no stand-ins), this CLI build escapes on `sharp`; pre-seed a sentinel file
-      // so this one CLI run also verifies `--out` is left untouched on exit 75.
-      mkdirSync(outDir, { recursive: true });
-      writeFileSync(join(outDir, "sentinel"), "left alone\n");
-    }
     // Also mutate mcp.servers.json in the materialized project so one --dependency-layer CLI build
     // proves strict materialization, changed mcp.servers.json as app content (not a layer escape),
     // exact updated manifest/treeDigest with unchanged entryDigest, no @vercel/nft load, and clean timer exit.
@@ -297,19 +279,8 @@ async function runMaterializedBuild(): Promise<void> {
     expect(Date.now() - started).toBeLessThan(60_000);
     expect(existsSync(loads) ? readFileSync(loads, "utf8") : "").toBe("");
 
-    if (!hasStandIns) {
-      // Nothing stands in for the natives, so this is the escape, and the build the builder
-      // falls back to is the full one beforeAll ran, which holds the declarations.
-      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-      expect(lines).toHaveLength(1);
-      expect(escapeLines(child.stderr)).toEqual([{ code: "layer_escape", reason: "unresolved_import", path: "sharp" }]);
-      expect(readdirSync(outDir)).toEqual(["sentinel"]);
-      expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
-      return;
-    }
     // 0, not 75: the declarations were read without a fallback to a full install.
-    // (Stand-in link-error escapes are covered by declarations.test.ts, exit 75 by the Node floor.)
+    // (Stand-in link-error escapes are covered by declarations.test.ts, exit 75 by layer-escape-exit.test.ts.)
     expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(0);
     const written = listFiles(outDir).map((file) => toPosix(relative(outDir, file)));
     expect(written).toContain(MANIFEST_FILENAME);
@@ -350,19 +321,11 @@ beforeAll(async () => {
   descriptorPath = join(outRoot, "descriptor.json");
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
-  // Copies its fixture synchronously, before projectRoot's node_modules is pruned below.
   if (buildsOnLayer) {
     materializedPromise = runMaterializedBuild();
     materializedPromise.catch(() => {});
   }
-  // Prune projectRoot's node_modules to the recorded build inputs, for the hit build below.
-  if (repeatsBuild) {
-    const keep = new Set(descriptor.buildInputs.inputs);
-    for (const file of listFiles(join(projectRoot, "node_modules"))) {
-      if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
-    }
-  }
-  // Start the deadline after the synchronous fixture copies and pruning so the
+  // Start the deadline after the synchronous fixture copies so the
   // parent's event loop is free to receive the child process's readiness output.
   managedRunnerOutput = runManagedVoiceRunner().then((out) => {
     // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
@@ -587,31 +550,10 @@ describe("curb build --emit-layers", () => {
   });
 });
 
-// The CLI build from the recorded inputs alone ends one of two ways. With stand-ins it succeeds with
-// the manifest of the full build, byte for byte. Without them (the Node floor) it escapes, so there a
-// second build, on a tree that still holds the natives, compares the bytes. CI runs both Nodes.
+// `emitted` traced and copied everything itself, so an equal manifest here proves both that a build
+// repeats and that a build on a dependency layer changes nothing.
 describe.runIf(buildsOnLayer)("curb build --dependency-layer", () => {
-  // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; the Node floor verifies the
-  // CLI's exit-75 contract here, end to end.
-  const outcome = hasStandIns
-    ? "builds the full build's manifest, with a changed mcp.servers.json as app content,"
-    : "exits 75 with one stderr JSON line and leaves --out untouched";
-  it.concurrent(`${outcome} from a tree materialized from EXACTLY the recorded inputs`, async () => {
+  it("builds the full build's manifest, with a changed mcp.servers.json as app content, from a tree materialized from EXACTLY the recorded inputs", async () => {
     await materializedPromise;
   }, 300_000);
-
-  // `emitted` traced and copied everything itself, so equal bytes here prove both that a build
-  // repeats and that a build on a dependency layer changes nothing.
-  it.runIf(repeatsBuild).concurrent("produces the same bundle bytes and treeDigest from the pruned project as the build that emitted the layer", async () => {
-    expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
-    const out = join(outRoot, "repro-hit");
-    const build = await runCurbBuild({ projectRoot, outDir: out, dependencyLayer: descriptorPath });
-    expect(build.treeDigest).toBe(emitted.treeDigest);
-    expect(readFileSync(join(out, MANIFEST_FILENAME), "utf8")).toBe(
-      readFileSync(join(outRoot, "emit", MANIFEST_FILENAME), "utf8"),
-    );
-    expect(readFileSync(build.entry).equals(readFileSync(emitted.entry))).toBe(true);
-  }, 120_000);
 });

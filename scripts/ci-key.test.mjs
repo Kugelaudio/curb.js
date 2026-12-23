@@ -233,7 +233,7 @@ test("what does not depend on the system runs on Linux with the Node floor and n
   const onFloor = runsHere(all, { job: "linux" });
   assert.deepEqual(unit.filter((file) => !onFloor.includes(file)), []);
   assert.deepEqual(all.filter((file) => !onFloor.includes(file) && !onWindows.includes(file)), []);
-  assert.ok(onFloor.includes("src/bundler/layered-build.test.ts") && !onFloor.includes("src/cli/dev.test.ts"));
+  assert.ok(onFloor.includes("src/bundler/layer-escape-exit.test.ts") && !onFloor.includes("src/bundler/layered-build.test.ts"));
   // The other platforms keep the integration tests LINUX_TESTS does not name, and the tests of paths and files.
   assert.deepEqual(integration.filter((file) => !onWindows.includes(file) && !listed.includes(file)), []);
   for (const file of ["src/cli/args.test.ts", "src/cli/dev.test.ts", "src/cli/run.test.ts", "src/bundler/layered-build.test.ts"]) assert.ok(onWindows.includes(file), file);
