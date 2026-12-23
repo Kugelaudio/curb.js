@@ -403,6 +403,10 @@ test("npm gets ten minutes per package to serve a publication, inside the job's 
 test("npm hears of a version only after its tag exists", () => {
   assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "projects", "macos", "windows"]);
   assert.ok(needs("publish").includes("tag"));
+  // The checks run on any ref; plan refuses all but main, and verify, tag and publish wait for it.
+  assert.match(job("plan"), /if: github\.ref != 'refs\/heads\/main'\n[\s\S]*?exit 1\n/);
+  assert.match(job("verify"), /\n {4}needs: plan\n/);
+  for (const name of ["tag", "publish"]) assert.ok(needs(name).includes("plan"), name);
   assert.ok(needs("release").includes("publish"));
   assert.doesNotMatch(job("tag"), /npm publish/);
   assert.doesNotMatch(job("verify"), /git\/refs/);
@@ -540,7 +544,8 @@ test("the suites test.yml proves on main wait for its run of this commit, and no
   const groups = [...suites.matchAll(/ suites: (.+)\n( {12}wait: true\n)?/g)].map(([, names, wait]) => [names, Boolean(wait)]);
   assert.deepEqual(groups, [
     ["framework", false],
-    ["scaffolders examples compat smoke browser", false],
+    ["examples", false],
+    ["scaffolders compat smoke browser", false],
     ["scripts types", true],
   ]);
 });

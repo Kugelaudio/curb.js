@@ -241,11 +241,12 @@ export function checksFor({ event }) {
 }
 
 /** The checks the deciding job answers for. The Windows job decides its own; every other job decides
- * the rest, of the Linux ones only those CI_SUITES names. */
+ * the rest. Of the Windows and Linux ones, only those CI_SUITES names. */
 export function checksOf({ checks, job, named }) {
-  return checks.filter((check) =>
-    job === "windows" ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !named || named.includes(check.suite)),
-  );
+  return checks.filter((check) => {
+    if ((check.job === "windows") !== (job === "windows")) return false;
+    return check.job === "website" || !named || named.includes(check.suite);
+  });
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the

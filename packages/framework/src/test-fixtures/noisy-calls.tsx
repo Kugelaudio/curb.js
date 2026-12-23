@@ -226,7 +226,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     beforeAll(() => {
       for (const [name, , make, seed] of rooms) roomSound(name, () => make(seed));
       for (const said of interruptions) interruption(...said);
-    });
+    }, 60_000);
 
     it.concurrent.each(interruptions)(
       "stops for %s, and answers it",

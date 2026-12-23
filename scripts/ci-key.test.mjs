@@ -187,6 +187,10 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.doesNotMatch(released, /unit test files run here/, "the release runs every file");
   assert.match(released, /^run +windows framework /m);
   assert.match(released, /^run +windows scaffolders /m);
+  // publish.yml gives each suite its own machine, which must not run the other's.
+  const alone = decisions({ GITHUB_EVENT_NAME: "push", CI_JOB: "windows", CI_NODE: "22.12", CI_SUITES: "scaffolders" });
+  assert.match(alone, /^run +windows scaffolders /m);
+  assert.doesNotMatch(alone, / windows framework /);
   const all = checksFor({ event: "pull_request" });
   assert.ok(checksOf({ checks: all }).every(({ job }) => job !== "windows"));
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
@@ -197,7 +201,8 @@ test("the Windows tests a pull request leaves out run before every release and e
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
   const release = job(read("publish.yml"), "windows");
   assert.match(release, /runs-on: windows-latest/);
-  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
+  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: \$\{\{ matrix\.suites \}\}\n/);
+  assert.match(release, /\n {8}suites: \[framework, scaffolders\]\n/);
   assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
