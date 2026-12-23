@@ -106,12 +106,15 @@ function curb(cwd: string, args: string[], env: Record<string, string>, program 
   return new Promise((resolve) => child.on("close", (status) => resolve({ status, stdout, stderr })));
 }
 
+/** Whether to start `curb run` as a process. On Windows dev.test.ts starts the same bin on a project with
+ * TypeScript, JSX and an .env, so CI's Windows runs leave this one out. */
+const startsBin = !process.env.GITHUB_ACTIONS || process.platform !== "win32";
 /** CI runs a project's own vitest once, on Linux with Node 24: what it adds to `curb run` is
  * that startCall prepares the project, which no system does differently. */
 const runsVitest = !process.env.GITHUB_ACTIONS || (process.platform === "linux" && !process.versions.node.startsWith("22."));
 
 describe("curb run", () => {
-  it.concurrent("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
+  it.runIf(startsBin).concurrent("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
     const endpoint = await helloEndpoint();
     const root = createTestProject({
       "src/agent/agent.tsx": AGENT,

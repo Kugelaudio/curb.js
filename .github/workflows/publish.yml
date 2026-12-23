@@ -267,9 +267,16 @@ jobs:
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # git itself, not actions/checkout: on Windows that starts some 25 git processes to add and remove
+      # credentials, about 8 s of every run, and a public repository needs none.
+      - run: |
+          git init -q .
+          for try in 1 2 3; do
+            git fetch -q --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && break
+            sleep "$try"
+          done
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
           - id: decide

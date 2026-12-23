@@ -13,7 +13,8 @@ For anything under `.github/workflows/`:
   pull request then runs the same jobs on a fresh machine. Never skip a job for a fork: gate passes a
   skipped job. `scripts/workflow-safety.test.mjs` enforces this.
 - **Set `persist-credentials: false` on every checkout.** Only a step that runs `git push` needs the
-  token left behind; the tag and release jobs call the API and do not check out.
+  token left behind; the tag and release jobs call the API and do not check out. The Windows jobs fetch
+  the commit with `git` and no token, because the action spends about 8 s there on credentials.
 - **Steps that write the same files never overlap.** `test.yml` starts its Linux checks with
   `background: true` and holds one back with `wait: <id>` only where two share files. `wait-all:` comes
   before anything reads `steps.<id>.outcome`. At most ten steps run at once, and
