@@ -191,6 +191,19 @@ describe("the noise guard", () => {
     expect(after.guard.transcript(transcript("so what now"))).toHaveLength(1);
   });
 
+  it("reports the loudest speech over the latest reply and the level it had to reach", async () => {
+    const line = call();
+    await line.hear(640, at(MIN_LEVEL_DB - 15));
+    expect(line.guard.replyLevel()).toEqual({ speechDbfs: null, thresholdDbfs: MIN_LEVEL_DB });
+    await line.hear(640, at(MIN_LEVEL_DB - 10), { replying: true });
+    await line.hear(320, at(MIN_LEVEL_DB - 20), { replying: true });
+    line.stopReply();
+    expect(line.guard.replyLevel()).toEqual({ speechDbfs: MIN_LEVEL_DB - 10, thresholdDbfs: MIN_LEVEL_DB });
+    // The next reply is measured on its own.
+    await line.hear(320, at(MIN_LEVEL_DB - 20), { replying: true });
+    expect(line.guard.replyLevel().speechDbfs).toBe(MIN_LEVEL_DB - 20);
+  });
+
   it("gives the second guard of a call only the transcripts the first kept", () => {
     const seen: string[] = [];
     const recording = (name: string, keep: (text: string) => boolean): EchoGuard => ({

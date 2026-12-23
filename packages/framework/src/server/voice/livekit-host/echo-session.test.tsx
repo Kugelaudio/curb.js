@@ -307,7 +307,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     it.concurrent("says interruption is ready once the session runs, and nothing of an interrupted reply when it played to its end", async () => {
       const ctx = await setupReply(PHONE);
       try {
-        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224 }]);
+        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224, noiseGuard: false }]);
         ctx.relay.say({ type: "playout_done", playedMs: 5000 });
         await waitFor(() => expect(ctx.requests).toHaveLength(1));
         await waitFor(() =>
