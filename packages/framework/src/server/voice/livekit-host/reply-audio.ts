@@ -57,6 +57,10 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
   currentSpeech: () => string | undefined;
   /** A segment's first frame is about to go out. */
   started: (start: ReplyAudioStart) => void;
+  /** LiveKit paused the output, which it does for the caller's voice only. */
+  paused?: () => void;
+  /** LiveKit let the output play again. */
+  resumed?: () => void;
 }): ReplyAudio<Speech> {
   const speeches: Speech[] = [];
   /** Every segment of a speech, oldest first. */
@@ -115,7 +119,12 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
     }
     override pause(): void {
       paused = unfinished[0] ?? "next";
+      options.paused?.();
       super.pause();
+    }
+    override resume(): void {
+      options.resumed?.();
+      super.resume();
     }
   }
 

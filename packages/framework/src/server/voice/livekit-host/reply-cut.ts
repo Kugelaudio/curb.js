@@ -6,6 +6,10 @@
  * caller's voice, the caller's turn, and code. Curb is that code, so what it ends a reply for is
  * marked here before it does. The first cause stands: a caller who speaks over a reply and then
  * hangs up spoke over it.
+ *
+ * On an output that can pause (a LiveKit room's), the caller's voice only pauses the reply, and
+ * LiveKit names no cause until their words are transcribed. So a pause counts as the caller's from
+ * its start, until the reply is resumed.
  */
 
 import type { voice } from "@livekit/agents";
@@ -27,6 +31,10 @@ export type CuttableSpeech = {
 
 export type ReplyCuts = {
   speechCreated(speech: CuttableSpeech): void;
+  /** The caller's voice paused the output while `speech` was the one to play. */
+  paused(speech: CuttableSpeech | undefined): void;
+  /** The output may play again: the pause was a false interruption, or its reply is over. */
+  resumed(): void;
   /** Nobody hears the agent any more. Call it before stopping what still plays. */
   callEnding(): void;
   /** The caller is back within the grace: a reply that is still going may be cut by them again. */
@@ -40,12 +48,27 @@ export function createReplyCuts(): ReplyCuts {
   /** Speeches that were going, and not cut yet, when the call ended. */
   const ended = new WeakSet<CuttableSpeech>();
   let ending = false;
+  /** Speeches the caller's voice paused that never played on. */
+  const spokenOver = new WeakSet<CuttableSpeech>();
+  /** The speech the output is paused for. */
+  let held: CuttableSpeech | undefined;
 
   return {
     speechCreated(speech) {
       going.add(speech);
       if (ending) ended.add(speech);
       speech.addDoneCallback(() => going.delete(speech));
+    },
+    paused(speech) {
+      if (!speech || speech.interrupted || ended.has(speech)) return;
+      held = speech;
+      spokenOver.add(speech);
+    },
+    resumed() {
+      // LiveKit also resumes the output once a paused reply is over, for the next one. A reply that
+      // was cut, or that the call's end took the audio from, did not play on.
+      if (held && !held.interrupted && !ending) spokenOver.delete(held);
+      held = undefined;
     },
     callEnding() {
       ending = true;
@@ -58,6 +81,7 @@ export function createReplyCuts(): ReplyCuts {
     causeOf(speech) {
       const source = speech?._interruptSource;
       if (source === "audio_activity" || source === "user_turn") return "caller_speech";
+      if (speech && spokenOver.has(speech)) return "caller_speech";
       if (speech ? ended.has(speech) : ending) return "call_ended";
       return "other";
     },

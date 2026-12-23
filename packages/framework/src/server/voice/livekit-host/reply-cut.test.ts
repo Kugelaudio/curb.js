@@ -68,6 +68,75 @@ describe("why a reply was cut", () => {
     expect(cuts.causeOf(unheard)).toBe("other");
   });
 
+  describe("on an output the caller's voice pauses", () => {
+    const pausedReply = () => {
+      const cuts = createReplyCuts();
+      const reply = speech();
+      cuts.speechCreated(reply);
+      cuts.paused(reply);
+      return { cuts, reply };
+    };
+
+    it("is the caller when the call ends during the pause", () => {
+      const { cuts, reply } = pausedReply();
+      cuts.callEnding();
+      reply.interrupt("programmatic");
+      cuts.resumed();
+      reply.done();
+      expect(cuts.causeOf(reply)).toBe("caller_speech");
+    });
+
+    it("is the caller when the audio goes away during the pause and nobody interrupts the reply", () => {
+      const { cuts, reply } = pausedReply();
+      cuts.callEnding();
+      cuts.resumed();
+      reply.done();
+      expect(cuts.causeOf(reply)).toBe("caller_speech");
+    });
+
+    it("is the caller when code stops the reply during the pause", () => {
+      const { cuts, reply } = pausedReply();
+      reply.interrupt("programmatic");
+      cuts.resumed();
+      expect(cuts.causeOf(reply)).toBe("caller_speech");
+    });
+
+    it("is what stopped the reply later once it has played on", () => {
+      const hungUp = pausedReply();
+      hungUp.cuts.resumed();
+      hungUp.cuts.callEnding();
+      hungUp.reply.interrupt("programmatic");
+      expect(hungUp.cuts.causeOf(hungUp.reply)).toBe("call_ended");
+
+      const typed = pausedReply();
+      typed.cuts.resumed();
+      typed.reply.interrupt("programmatic");
+      expect(typed.cuts.causeOf(typed.reply)).toBe("other");
+    });
+
+    it("says nothing of the next reply", () => {
+      const { cuts, reply } = pausedReply();
+      reply.interrupt("user_turn");
+      const next = speech();
+      cuts.speechCreated(next);
+      cuts.resumed();
+      reply.done();
+      cuts.callEnding();
+      next.interrupt("programmatic");
+      expect(cuts.causeOf(reply)).toBe("caller_speech");
+      expect(cuts.causeOf(next)).toBe("call_ended");
+    });
+
+    it("is not the caller for a pause after the call had ended", () => {
+      const cuts = createReplyCuts();
+      const reply = speech();
+      cuts.speechCreated(reply);
+      cuts.callEnding();
+      cuts.paused(reply);
+      expect(cuts.causeOf(reply)).toBe("call_ended");
+    });
+  });
+
   it("goes by the call alone when no speech is known for the reply", () => {
     const cuts = createReplyCuts();
     expect(cuts.causeOf(undefined)).toBe("other");

@@ -586,9 +586,13 @@ async function startCascadedCall(
 
   // Each segment of the agent's voice named as its first frame goes out, so whoever scores the
   // call binds the interruptions below to the audio they heard (`reply-audio.ts`).
+  const cuts = createReplyCuts();
+  // LiveKit's internal accessor, as in `first-audio.ts`: only the current speech plays.
+  const currentSpeech = () => (session as unknown as { _activity?: { currentSpeech?: voice.SpeechHandle } })._activity?.currentSpeech;
   const replyAudio = createReplyAudio<voice.SpeechHandle>({
-    // LiveKit's internal accessor, as in `first-audio.ts`: only the current speech plays.
-    currentSpeech: () => (session as unknown as { _activity?: { currentSpeech?: { id: string } } })._activity?.currentSpeech?.id,
+    currentSpeech: () => currentSpeech()?.id,
+    paused: () => cuts.paused(currentSpeech()),
+    resumed: () => cuts.resumed(),
     started: ({ replyId, speechId }) => {
       options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
       bindReplyTrack(replyId);
@@ -598,7 +602,6 @@ async function startCascadedCall(
 
   /** Replies whose cut is in the call's record. */
   const cutsReported = new Set<string>();
-  const cuts = createReplyCuts();
   const reportCut = (replyId: string | null, speech: voice.SpeechHandle | undefined) => {
     if (replyId !== null) {
       if (cutsReported.has(replyId)) return;
