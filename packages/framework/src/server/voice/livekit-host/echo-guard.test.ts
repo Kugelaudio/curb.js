@@ -350,7 +350,7 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
         await stream.next();
       }
     };
-    return { calls, windows };
+    return { calls, windows, guard };
   }
 
   it("holds at the first window that may be speech, and releases once it has passed", async () => {
@@ -377,6 +377,22 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     await windows(60, 0.9);
     expect(calls).toHaveLength(2);
     expect(Number(calls[1]!.split(" ")[1]) - Number(calls[0]!.split(" ")[1])).toBeLessThanOrEqual(1024);
+  });
+
+  it.each([
+    ["no more audio arrives", async () => undefined],
+    ["the call closes", async (guard: { close(): void }) => guard.close()],
+  ])("ends a hold when %s", async (_, then) => {
+    vi.useFakeTimers();
+    try {
+      const { calls, windows, guard } = listening();
+      await windows(2, 0.9);
+      await then(guard);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(calls.filter((call) => call.startsWith("release"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves a phone call alone", async () => {

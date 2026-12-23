@@ -92,6 +92,8 @@ export function createEchoGuard(options: {
   let hold: { since: number; heardAt: number } | null = null;
   /** A hold ran out: no other until the detector has been quiet since this. */
   let holdSpent: number | null = null;
+  /** Ends a hold when no window of audio does: a muted or departed caller sends none. */
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
   /** Holds of the reply playing now that ended without cutting it. */
   let emptyHolds = 0;
   const closers: (() => void)[] = [];
@@ -120,6 +122,7 @@ export function createEchoGuard(options: {
   };
   const release = () => {
     if (!hold) return;
+    clearTimeout(holdTimer);
     hold = null;
     emptyHolds += 1;
     unfreeze();
@@ -133,6 +136,11 @@ export function createEchoGuard(options: {
       else if (emptyHolds < MAX_EMPTY_HOLDS && options.playout?.hold()) {
         hold = { since: at, heardAt: at };
         freeze();
+        holdTimer = setTimeout(() => {
+          holdSpent = now();
+          release();
+        }, MAX_HOLD_MS);
+        holdTimer.unref?.();
       }
     } else if (holdSpent !== null && at - holdSpent >= RELEASE_AFTER_MS) holdSpent = null;
     if (hold && at - hold.since >= MAX_HOLD_MS) {
@@ -253,6 +261,7 @@ export function createEchoGuard(options: {
       canceller?.cut();
       // A held reply that is cut stays where it was held.
       if (hold) {
+        clearTimeout(holdTimer);
         hold = null;
         unfreeze();
       }
@@ -325,6 +334,7 @@ export function createEchoGuard(options: {
       return [{ ...event, type: stt.SpeechEventType.INTERIM_TRANSCRIPT, alternatives: [{ ...event.alternatives![0], text: "" }] }];
     },
     close() {
+      release();
       for (const close of closers.splice(0)) close();
     },
   };

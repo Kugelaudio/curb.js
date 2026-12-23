@@ -34,6 +34,10 @@ import { createSynchronizer, type Synchronizer, type TranscriptSink } from "./sy
 /** The page's participant: one browser tab, never a phone line or a transfer target. */
 const PAGE_PARTICIPANT: CallParticipant = { identity: "browser" };
 
+/** How long a released hold waits to hear how much had played before it plays on by the clock. */
+const HOLD_ANSWER_MS = 500;
+/** The length of the silence that reopens a segment with nothing left to play. */
+const SILENCE_MS = 20;
 /**
  * How long past a segment's own length the page may take to say it played. A page that
  * never answers (a crashed tab whose socket is still open) would otherwise hold the reply,
@@ -108,9 +112,14 @@ export class PageAudioOutput extends voice.AudioOutput {
   private offsetMs = 0;
   /** The page was told to drop what it had not played, and may get it back. `playedMs` is null
    * until the page answers. */
-  private held: { playedMs: number | null; released: boolean } | null = null;
-  /** Answers to a hold whose segment had already played to its end. */
-  private staleCleared = 0;
+  private held: { playedMs: number | null; released: boolean; estimateMs: number } | null = null;
+  /** A hold ended without the answer to its clear, which may still come. */
+  private overtaken = false;
+  /** Plays a released hold on when the answer to its clear never comes. */
+  private unanswered: ReturnType<typeof setTimeout> | undefined;
+  /** What paces the reply's words to its audio, stopped while the audio is held. */
+  pacing: { pause(): void; resume(): void } | null = null;
+  private pacingPaused = false;
   /** The segment is complete, or is being cut. */
   private flushed = false;
   private cleared = false;
@@ -172,25 +181,49 @@ export class PageAudioOutput extends voice.AudioOutput {
       return true;
     }
     if (this.pushedMs === 0 || this.cleared || !this.listening()) return false;
-    this.held = { playedMs: null, released: false };
+    this.held = { playedMs: null, released: false, estimateMs: Math.min(Date.now() - this.startedAt, this.pushedMs) };
+    this.pacingPaused = true;
+    this.pacing?.pause();
     this.send({ type: "audio_clear" });
     return true;
   }
 
   release(): void {
     if (!this.held) return;
-    this.held.released = true;
-    if (this.held.playedMs !== null) this.playOn(this.held.playedMs);
+    const held = this.held;
+    held.released = true;
+    if (held.playedMs !== null) return this.playOn(held.playedMs);
+    clearTimeout(this.unanswered);
+    this.unanswered = setTimeout(() => {
+      if (this.held !== held || !held.released || held.playedMs !== null) return;
+      this.overtaken = true;
+      this.playOn(held.estimateMs);
+    }, HOLD_ANSWER_MS);
+    this.unanswered.unref?.();
+  }
+
+  private resumePacing(): void {
+    if (!this.pacingPaused) return;
+    this.pacingPaused = false;
+    this.pacing?.resume();
   }
 
   private playOn(playedMs: number): void {
+    clearTimeout(this.unanswered);
     this.held = null;
     this.offsetMs = playedMs;
+    this.resumePacing();
     const audio = Buffer.concat(this.sent);
     // 16-bit mono.
     const rest = audio.subarray(Math.min(audio.length, Math.round((playedMs * LOCAL_VOICE_OUTPUT_SAMPLE_RATE) / 1000) * 2));
     this.marker?.();
     const chunk = (LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50) * 2;
+    // With nothing left the page would have no segment open, and would answer neither the
+    // flush nor a clear: a moment of silence, not counted as played, opens one.
+    if (rest.length === 0) {
+      this.offsetMs -= SILENCE_MS;
+      this.send(Buffer.alloc(chunk));
+    }
     for (let at = 0; at < rest.length; at += chunk) this.send(rest.subarray(at, at + chunk));
     if (this.flushed) this.send({ type: "audio_flush" });
   }
@@ -218,8 +251,10 @@ export class PageAudioOutput extends voice.AudioOutput {
 
   /** The page's answer to the flush or clear of the current segment. */
   report(message: PlayoutReport): void {
-    if (message.type === "playout_cleared" && this.staleCleared > 0) {
-      this.staleCleared -= 1;
+    // A clear nobody is waiting for: a relay's answer to a hold that the segment's end overtook.
+    // The page sends none, so nothing here may count on it.
+    if (message.type === "playout_cleared" && this.overtaken && !this.held && !this.cleared) {
+      this.overtaken = false;
       return;
     }
     const total = { ...message, playedMs: this.offsetMs + message.playedMs };
@@ -231,7 +266,7 @@ export class PageAudioOutput extends voice.AudioOutput {
       }
       // It played to its end before the clear reached it.
       this.held = null;
-      this.staleCleared += 1;
+      this.overtaken = true;
     }
     this.deliver(total);
   }
@@ -252,7 +287,8 @@ export class PageAudioOutput extends voice.AudioOutput {
   pageLeft(): void {
     if (this.pushedMs > 0) this.split = true;
     this.held = null;
-    this.staleCleared = 0;
+    this.overtaken = false;
+    this.resumePacing();
     const waiting = this.waiting;
     this.waiting = null;
     waiting?.(null);
@@ -294,7 +330,10 @@ export class PageAudioOutput extends voice.AudioOutput {
       this.settling = null;
       this.confirmed = !this.split && report !== "timeout" && report !== null && report.type === "playout_done";
       this.split = false;
+      clearTimeout(this.unanswered);
       this.onPlaybackFinished({ playbackPosition: playedMs / 1000, interrupted });
+      // After, so that no word is paced out between the cut and the transcript being read.
+      this.resumePacing();
     })();
   }
 }
@@ -397,6 +436,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
       synchronizer = createSynchronizer(output, pageTranscriptSink(send));
       const sync = await synchronizer;
       if (disconnected) throw new Error("the local call has ended");
+      output.pacing = sync.audioOutput;
       session.input.audio = input;
       session.output.audio = sync.audioOutput;
       session.output.transcription = sync.textOutput;

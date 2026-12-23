@@ -1,3 +1,4 @@
+import { PlayoutQueue, type PlayoutEvent } from "../../../preview/voice/pcm.js";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -139,7 +140,9 @@ describe("PageAudioOutput, held for a sound that may be the caller", () => {
     output.release();
     expect(sent).toEqual([]);
     output.report({ type: "playout_cleared", playedMs: 200 });
-    expect(sent).toEqual([]);
+    // Nothing left to play: only the silence that keeps the page's segment open.
+    expect(kinds(sent)).toEqual(["pcm"]);
+    sent.length = 0;
     await output.captureFrame(outputFrame());
     expect(kinds(sent)).toEqual(["pcm"]);
   });
@@ -165,13 +168,120 @@ describe("PageAudioOutput, held for a sound that may be the caller", () => {
     expect(bytes(sent)).toBe(0);
   });
 
-  it("does not take the hold's answer for the answer to a later cut", async () => {
-    const { output } = await speaking();
+  /** An output and a page that answers as the real one does: from its `PlayoutQueue`, and not at
+   * all to a clear or a flush with no segment open. */
+  function withPage() {
+    const queue = new PlayoutQueue(LOCAL_VOICE_OUTPUT_SAMPLE_RATE);
+    const answers: PlayoutEvent[] = [];
+    const sent: Sent[] = [];
+    const output: PageAudioOutput = new PageAudioOutput((message) => {
+      sent.push(message);
+      if (Buffer.isBuffer(message)) return queue.enqueue(new Float32Array(message.byteLength / 2));
+      if (message.type === "audio_flush") queue.flush();
+      if (message.type === "audio_clear") {
+        const cleared = queue.clear();
+        if (cleared) answers.push(cleared);
+      }
+    });
+    /** The page plays `ms` of what it has, and everything it has to say reaches the server. */
+    const play = (ms: number) => {
+      const event = queue.render(new Float32Array((ms * LOCAL_VOICE_OUTPUT_SAMPLE_RATE) / 1000));
+      if (event) answers.push(event);
+      for (const { type, playedMs } of answers.splice(0))
+        output.report({ type: type === "drained" ? "playout_done" : "playout_cleared", playedMs });
+    };
+    const say = async (frames: number) => {
+      for (let i = 0; i < frames; i += 1) await output.captureFrame(outputFrame());
+    };
+    return { output, sent, play, say, queue };
+  }
+
+  it("is not thrown off by a reply that drained just before the hold's clear", async () => {
+    const { output, play, say, queue } = withPage();
+    await say(5);
+    const first = finished(output);
+    output.flush();
+    // The page drains; its report is still on the way when the hold goes out.
+    const drained = queue.render(new Float32Array(LOCAL_VOICE_OUTPUT_SAMPLE_RATE))!;
     output.hold();
+    output.report({ type: "playout_done", playedMs: drained.playedMs });
+    await expect(first).resolves.toMatchObject({ interrupted: false });
+
+    await say(10);
+    const second = finished(output);
+    play(60);
+    output.clearBuffer();
+    play(0);
+    await expect(second).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+  });
+
+  it.each(["flush", "clear", "hold"] as const)("still gets an answer to a %s after playing on with nothing left", async (next) => {
+    const { output, play, say } = withPage();
+    await say(5);
+    // Everything pushed has played; the segment stays open for a slow voice.
+    play(100);
+    output.hold();
+    output.release();
+    play(0);
+    const done = finished(output);
+    if (next === "flush") {
+      output.flush();
+      play(100);
+      await expect(done).resolves.toEqual({ playbackPosition: 0.1, interrupted: false });
+      return;
+    }
+    if (next === "hold") {
+      output.hold();
+      play(0);
+      output.release();
+      await say(1);
+    }
+    output.clearBuffer();
+    play(0);
+    await expect(done).resolves.toMatchObject({ interrupted: true });
+  });
+
+  it("plays on by the clock when the hold's clear is never answered", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sent, output } = await speaking();
+      output.hold();
+      sent.length = 0;
+      output.release();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(bytes(sent)).toBeGreaterThan(0);
+      // An answer that comes after all is not a barge-in.
+      const done = finished(output);
+      output.flush();
+      output.report({ type: "playout_cleared", playedMs: 0 });
+      output.report({ type: "playout_done", playedMs: 200 });
+      await expect(done).resolves.toMatchObject({ interrupted: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["cut while held", "cut after playing on"])("stops pacing the words while held: %s", async (when) => {
+    const { output, play, say } = withPage();
+    let pacing = true;
+    output.pacing = { pause: () => void (pacing = false), resume: () => void (pacing = true) };
+    let pacingAtCut: boolean | undefined;
+    output.once(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, () => void (pacingAtCut = pacing));
+    await say(10);
+    play(60);
+    output.hold();
+    expect(pacing).toBe(false);
+    play(0);
+    if (when === "cut after playing on") {
+      output.release();
+      expect(pacing).toBe(true);
+    }
     const done = finished(output);
     output.clearBuffer();
-    output.report({ type: "playout_cleared", playedMs: 60 });
-    await expect(done).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+    play(0);
+    await done;
+    expect(pacingAtCut).toBe(when === "cut after playing on");
+    expect(pacing).toBe(true);
   });
 
   it("has nothing to hold before and after a reply", async () => {

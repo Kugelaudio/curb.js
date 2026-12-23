@@ -328,6 +328,7 @@ export async function openRelayCall(
         else sendMessage(message);
       });
       const synchronizer = await createSynchronizer(output, agentTranscriptSink(session, sendMessage));
+      output.pacing = synchronizer.audioOutput;
       session.input.audio = input;
       session.output.audio = synchronizer.audioOutput;
       session.output.transcription = synchronizer.textOutput;
