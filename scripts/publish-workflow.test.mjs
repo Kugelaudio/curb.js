@@ -84,13 +84,18 @@ echo "$GET_REF"
  * from the start. A publish makes npm serve the name at once, except a name in `held`, which npm
  * takes and never serves, and a name in `staged`, which npm refuses as a version it already holds;
  * `refused` is refused for another reason. `late` maps a name to how many reads npm answers with
- * nothing after its publish before it serves it. Returns the npm commands in the order they ran, how
+ * nothing after its publish before it serves it. `polls` cuts the step's 300 reads to that many: each
+ * is a handful of processes here, and the ten-minute budget has a test of its own. Returns the npm commands in the order they ran, how
  * often it slept, and the step's result. */
-function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], staged = [], refused = [], late = {} }) {
+function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], staged = [], refused = [], late = {}, polls = null }) {
   const step = "Publish what npm lacks";
   const start = job("publish").indexOf(`- name: ${step}\n`);
   assert.notEqual(start, -1, `the publish job has no step named ${step}`);
-  const script = /run: \|\n((?: {10}.*\n)+)/.exec(job("publish").slice(start))?.[1].replace(/^ {10}/gm, "");
+  let script = /run: \|\n((?: {10}.*\n)+)/.exec(job("publish").slice(start))?.[1].replace(/^ {10}/gm, "");
+  if (polls) {
+    assert.match(script, /\$\(seq 1 \d+\)/, "the step reads npm a fixed number of times");
+    script = script.replace(/\$\(seq 1 \d+\)/, `$(seq 1 ${polls})`);
+  }
   const bin = mkdtempSync(join(tmpdir(), "curb-publish-step-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const cwd = join(bin, "work");
@@ -320,7 +325,7 @@ test("a scaffolder npm refuses fails the release and holds back only create-kuge
 });
 
 test("a curb.js npm took and does not serve stops the release before any scaffolder, and says what to do", (t) => {
-  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["curb.js"] });
+  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   assert.deepEqual(published, ['publish --access public --tag latest ./out/curb.js-9.9.9.tgz']);
   assert.match(stderr, /npm took curb\.js@9\.9\.9 and serves nothing for it, expected sha512-/);
@@ -328,11 +333,11 @@ test("a curb.js npm took and does not serve stops the release before any scaffol
   assert.match(stderr, /Staged Packages/);
   assert.match(stderr, /Re-run failed jobs/);
   assert.match(stderr, /Nothing that pins curb\.js@9\.9\.9 was published\./);
-  assert.ok(slept * 3 >= 600, `the wait gave up after ${slept} waits`);
+  assert.equal(slept, 3, "it waited after every read");
 });
 
 test("a rerun while npm still holds the version waits for it instead of failing on the refusal", (t) => {
-  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", staged: ["curb.js"] });
+  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", staged: ["curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   // npm's own refusal is shown, and it is read as "already sent", not as a failed publish.
   assert.match(stderr, /Cannot publish over previously staged version/);
@@ -363,10 +368,10 @@ test("a publish npm refuses for another reason stops at once", (t) => {
 });
 
 test("a scaffolder npm does not serve fails the release, after the wait", (t) => {
-  const { status, stderr, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["create-curb.js"] });
+  const { status, stderr, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["create-curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   assert.match(stderr, /npm took create-curb\.js@9\.9\.9 and serves nothing for it/);
-  assert.ok(slept * 3 >= 600, `the wait gave up after ${slept} waits`);
+  assert.equal(slept, 3, "it waited after every read");
 });
 
 test("the tag create-kugelaudio gets comes from plan, for every job that needs it", () => {
@@ -401,7 +406,7 @@ test("npm gets ten minutes per package to serve a publication, inside the job's 
 // rerun does not clear that. A publish before the tag once left a version on npm that no rerun could
 // finish, so the tag has to exist before npm can hear of the version.
 test("npm hears of a version only after its tag exists", () => {
-  assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "projects", "macos", "windows"]);
+  assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "macos", "windows"]);
   assert.ok(needs("publish").includes("tag"));
   // The checks run on any ref; plan refuses all but main, and verify, tag and publish wait for it.
   assert.match(job("plan"), /if: github\.ref != 'refs\/heads\/main'\n[\s\S]*?exit 1\n/);
@@ -413,7 +418,7 @@ test("npm hears of a version only after its tag exists", () => {
 });
 
 test("a release and a pull request both run the static browser build", () => {
-  assert.match(job("suites"), /run: npm run check:browser\n/);
+  assert.match(job("linux"), /run: nice -n 19 npm run check:browser\n/);
   assert.match(testYml, /run: npm run check:browser\n/);
 });
 
@@ -422,7 +427,7 @@ test("a dry run neither tags nor publishes", () => {
 });
 
 test("only tag and release can write to the repository, and neither can reach npm", () => {
-  const writers = ["plan", "linux", "projects", "macos", "windows", "suites", "verify", "tag", "publish", "installed", "release"].filter((name) =>
+  const writers = ["plan", "linux", "macos", "windows", "suites", "verify", "tag", "publish", "installed", "release"].filter((name) =>
     /contents: write/.test(job(name)),
   );
   assert.deepEqual(writers, ["tag", "release"]);
@@ -515,37 +520,27 @@ test("no shipped framework file imports a test file or a test fixture, so skippi
   assert.deepEqual(offenders, []);
 });
 
-const SHARD = / -- --shard=\$\{\{ matrix\.shard \}\}\/(\d+)/;
-
 test("a release runs the nightly compatibility commands itself", () => {
   const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8");
   const commands = (text) =>
-    [...text.matchAll(/^ *(?:- )?(?:run: )?((?:npm test|npm run|node --test).*)$/gm)].map((match) => match[1].replace(SHARD, "")).sort();
+    [...text.matchAll(/^ *(?:- )?(?:run: )?(?:exec )?(?:nice -n 19 )?((?:npm test|npm run|node --test).*?)(?: &| \|\| .*)?$/gm)].map((match) => match[1]).sort();
   const [nightlyLinux, rest] = nightly.split("\n  macos-node22:\n");
   const [nightlyMacos] = rest.split("\n  windows-node22:\n");
-  assert.ok(commands(nightlyLinux).length >= 9 && commands(nightlyMacos).length >= 2, "the nightly's commands were found");
-  assert.deepEqual([...commands(job("linux")), ...commands(job("projects"))].sort(), commands(nightlyLinux));
+  assert.deepEqual(commands(nightlyLinux), [
+    "npm run check:browser",
+    "npm run check:examples",
+    "npm run smoke:examples",
+    "npm run smoke:self-host",
+    "npm test --workspace packages/create-curb.js",
+    "npm test --workspace packages/framework",
+  ]);
+  assert.deepEqual(commands(nightlyMacos), ["npm test --workspace packages/create-curb.js", "npm test --workspace packages/framework"]);
+  assert.deepEqual(commands(job("linux")), commands(nightlyLinux));
   assert.deepEqual(commands(job("macos")), commands(nightlyMacos));
 });
 
-test("the macOS shards together are the whole framework suite", () => {
-  const shards = /shard: \[(.*)\]/.exec(job("macos"))[1].split(", ").map(Number);
-  const count = Number(SHARD.exec(job("macos"))[1]);
-  assert.deepEqual(shards, Array.from({ length: count }, (_, i) => i + 1));
-});
-
-test("the suites test.yml proves on main wait for its run of this commit, and no others do", () => {
-  const suites = job("suites");
-  assert.match(suites, /workflows\/test\.yml\/runs\?event=push&head_sha=\$GITHUB_SHA/);
-  assert.match(suites, /\n {8}if: \$\{\{ matrix\.wait \}\}\n/);
-  // It looks the Linux job up by name, and would wait the whole 15 minutes for one test.yml lacks.
-  const waitsFor = /select\(\.name == "([^"]+)"\)/.exec(suites)?.[1];
-  assert.equal(waitsFor, /\n {2}test:\n {4}name: (.+)\n/.exec(testYml)[1]);
-  const groups = [...suites.matchAll(/ suites: (.+)\n( {12}wait: true\n)?/g)].map(([, names, wait]) => [names, Boolean(wait)]);
-  assert.deepEqual(groups, [
-    ["framework", false],
-    ["examples", false],
-    ["scaffolders compat smoke browser", false],
-    ["scripts types", true],
-  ]);
+// A suite split over machines only looks fast. The one matrix installs a release on two Node versions.
+test("no check of a release is spread over machines", () => {
+  for (const name of ["linux", "macos", "windows", "suites", "verify"]) assert.doesNotMatch(job(name), /matrix|--shard/, name);
+  for (const file of ["test.yml", "compat-nightly.yml"]) assert.doesNotMatch(readFileSync(join(workflows, file), "utf8"), /^\s*matrix:|--shard/m, file);
 });

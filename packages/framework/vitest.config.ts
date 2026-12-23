@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
-import { needsIsolation } from "../../scripts/ci-graph.mjs";
+import { leftToOthers, needsIsolation } from "../../scripts/ci-graph.mjs";
 
 /** Schedule the heaviest integration/build/CLI/voice files first across both projects so all
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
@@ -13,6 +13,7 @@ const HEAVY_FILES = [
   "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
   "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
   "src/bundler/layered-build.test.ts",
+  "src/bundler/layer-escape-exit.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
   "src/cli/test-host.test.ts",
@@ -50,16 +51,6 @@ const rankOf = (spec: TestSpecification) =>
   HEAVY_RANK.get(relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/")) ?? HEAVY_FILES.length;
 
 class SlowestFirstSequencer extends BaseSequencer {
-  /** Deals the files out in one fixed order, slowest first, so no shard gets most of the slow ones.
-   * The order comes from the names alone: each shard is a machine of its own, and together they must
-   * run every file. */
-  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const { index, count } = this.ctx.config.shard!;
-    return [...files]
-      .sort((a, b) => rankOf(a) - rankOf(b) || (a.moduleId < b.moduleId ? -1 : a.moduleId > b.moduleId ? 1 : 0))
-      .filter((_, position) => position % count === index - 1);
-  }
-
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const base = await super.sort(files);
     // Longest-processing-time-first across both projects so the critical-path files start at t=0
@@ -87,6 +78,8 @@ function collectIsolatedTests(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** The tests another CI run answers for (leftToOthers says which and why). */
+const leftOut = leftToOthers().map((path: string) => path.slice("packages/framework/".length));
 const isolatedTests = collectIsolatedTests(resolve(import.meta.dirname, "src"));
 
 /** Files that change no shared state share one module cache per worker (`isolate: false`);
@@ -137,13 +130,13 @@ export default defineConfig({
         test: {
           name: "shared",
           include: [TESTS],
-          exclude: ["dist/**", "node_modules/**", ...isolatedTests],
+          exclude: ["dist/**", "node_modules/**", ...leftOut, ...isolatedTests],
           isolate: false,
         },
       },
       {
         extends: true,
-        test: { name: "isolated", include: isolatedTests, isolate: true },
+        test: { name: "isolated", include: isolatedTests, exclude: ["dist/**", "node_modules/**", ...leftOut], isolate: true },
       },
     ],
   },

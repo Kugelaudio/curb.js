@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { MANIFEST_FILENAME, type BundleFile } from "./bundle-digest.js";
@@ -204,4 +204,73 @@ export async function emitLayers(): Promise<BuildResult> {
 export function removeLayeredProject(): void {
   if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   if (outRoot) rmSync(outRoot, { recursive: true, force: true });
+}
+
+/** Hardlink when on the same filesystem, falling back to realpath + hardlink or cpSync otherwise. */
+function linkOrCopy(source: string, target: string): void {
+  try {
+    linkSync(source, target);
+  } catch {
+    try {
+      linkSync(realpathSync(source), target);
+    } catch {
+      cpSync(source, target, { dereference: true });
+    }
+  }
+}
+
+/** The descriptor a hosted builder hands `--dependency-layer`, from what the full build recorded. */
+export function writeDescriptor(): string {
+  const path = join(outRoot, "descriptor.json");
+  const files = manifest().files.filter((file) => !isApp(file.path));
+  writeFileSync(path, JSON.stringify({ format: 1, files, externals: manifest().externals, buildInputs: buildInputs() }));
+  return path;
+}
+
+/** The tree a hosted builder has on a cache hit: EXACTLY the recorded inputs and the project's own
+ * source, in a directory of its own. The caller removes `root`. */
+export function materializeInputs(): { root: string; project: string; bin: string } {
+  const { traceBase } = layout();
+  const inputs = buildInputs().inputs;
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "curb-inputs-")));
+  const mirror = (absolute: string) => join(root, relative(traceBase, absolute));
+  const project = mirror(projectRoot);
+  const createdDirs = new Set<string>();
+  try {
+    for (const input of inputs) {
+      const target = resolve(project, input);
+      if (!target.startsWith(root + sep)) throw new Error(`the input ${input} is outside the trace base`);
+      const dir = dirname(target);
+      if (!createdDirs.has(dir)) mkdirSync(dir, { recursive: true });
+      createdDirs.add(dir);
+      linkOrCopy(resolve(projectRoot, input), target);
+    }
+    // The project's own source, which a builder has from the revision, not from the inputs.
+    cpSync(projectRoot, project, {
+      recursive: true,
+      filter: (source) => {
+        const first = relative(projectRoot, source).split(sep)[0];
+        return first !== "node_modules" && first !== ".curb";
+      },
+    });
+    // The trace base is the outermost directory that HAS a node_modules. In this workspace
+    // that one holds nothing any build reads, so no input creates it; the empty directory
+    // is layout, not content, and a hosted build (trace base = project) never needs it.
+    if (existsSync(join(traceBase, "node_modules"))) mkdirSync(join(root, "node_modules"), { recursive: true });
+
+    const recorded = new Set(inputs.map((input) => resolve(project, input)));
+    const packages = listFiles(root).filter((file) => file.split(sep).includes("node_modules"));
+    const unrecorded = packages.filter((file) => !recorded.has(file));
+    if (unrecorded.length) throw new Error(`files no input recorded: ${unrecorded.join(", ")}`);
+    // The natives the agent imports are externals, so no recorded input holds them: reading
+    // the agent's declarations has to do without them, as a hosted cache hit does.
+    const natives = packages.filter((file) =>
+      /[\\/]node_modules[\\/](sharp|@livekit[\\/]rtc-ffi-bindings[^\\/]*)[\\/]/.test(file),
+    );
+    if (natives.length) throw new Error(`native packages among the inputs: ${natives.join(", ")}`);
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  return { root, project, bin: mirror(join(frameworkRoot, "bin", "curb.js")) };
 }

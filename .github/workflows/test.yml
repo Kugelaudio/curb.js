@@ -6,11 +6,12 @@ name: test
 # framework and scaffolder suites; publish.yml's windows job runs the rest of the two before a release.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
-# affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
-# or package, and a change inside the framework, not its public surface, not for browser either. A
-# push to main runs unit tests only: every suite but those four, browser and scaffolders, and of the
+# affect (scripts/affected.mjs), except that examples, smoke and package run only for a change to what
+# they alone run on: framework source and changes that ask for everything (the lockfile, this file) leave
+# them to publish.yml. A change inside the framework, not its public surface, skips browser too. A
+# push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
 # framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
-# fails; a dispatch runs everything. Of what a run asks for,
+# fails; a dispatch runs everything but examples, smoke, package and browser. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
 # uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
 # proofs, and publish.yml's suites job reuses the proofs of both.
@@ -65,9 +66,6 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
       # The setup, side by side. decide picks the checks this run needs (scripts/ci-key.mjs) in
       # this job rather than one of its own. The restores do not wait for its answer: waiting costs
       # every run more seconds than a run with nothing to check spends on them.
@@ -88,6 +86,20 @@ jobs:
               CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
               CI_NODE: '22.12'
             run: node scripts/ci-key.mjs
+          # As in the windows job: decide runs on the image's own Node, and 22.12 downloads beside it.
+          - id: node
+            env:
+              NODE: node-v22.12.0-linux-x64
+              SHA256: 22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f
+            run: |
+              cd "$RUNNER_TEMP"
+              # Now and then a connection crawls (168s once): below 1 MB/s for 5s, try a new one, and wait at last.
+              url="https://nodejs.org/dist/v22.12.0/$NODE.tar.xz"
+              curl -fsSL --connect-timeout 5 --speed-limit 1000000 --speed-time 5 --retry 2 --retry-all-errors -o node.tar.xz "$url" ||
+                curl -fsSL --retry 3 --retry-all-errors -o node.tar.xz "$url"
+              echo "$SHA256 *node.tar.xz" | sha256sum -c -
+              tar xf node.tar.xz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -111,14 +123,20 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-          - id: release-npm-cache
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-              restore-keys: |
-                release-npm-${{ runner.os }}-node22.12-
+      # From here on, node and npm are 22.12's.
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+      - run: node --version | grep -F v22.12.
+      # Only package reads it. publish.yml's verify job saves it.
+      - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb-release-npm
+          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+          restore-keys: |
+            release-npm-${{ runner.os }}-node22.12-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       # Main installs on a miss even with nothing to check: its suites reuse the pull request's proofs,
@@ -147,11 +165,11 @@ jobs:
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       # Every check runs in the background and starts as soon as nothing it shares files with is running,
       # so the job takes about as long as its cores need for the work. What must not overlap:
-      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it;
-      #   - smoke and examples: both build examples/insurance-agent.
+      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it.
+      # examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
-      # compat, smoke, examples and package do nothing but compute, so they run at the lowest priority:
+      # smoke, examples and package do nothing but compute, so they run at the lowest priority:
       # the framework suite plays voice calls in real time and gets a core whenever it asks for one.
       # GOGC=off keeps esbuild, a Go program that lives for one build here, from collecting garbage: a
       # third less CPU per bundle for about 200 MB more memory. Not for the framework suite, whose
@@ -199,13 +217,13 @@ jobs:
           nice -n 19 npm run smoke:examples || failed=1
           wait "$self_host" || failed=1
           exit "$failed"
-      - id: compat
+      - id: examples
         background: true
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
         env:
           CURB_EXAMPLES_CONCURRENCY: '2'
           GOGC: 'off'
-        run: nice -n 19 npm run check:compat
+        run: nice -n 19 npm run check:examples
       - wait: scripts
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
@@ -230,15 +248,6 @@ jobs:
             pids+=($!)
           done
           for pid in "${pids[@]}"; do wait "$pid"; done
-      - wait: smoke
-      - id: examples
-        background: true
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
-        env:
-          # A build per core: compat ends early, and at this priority the builds only take idle time.
-          CURB_EXAMPLES_CONCURRENCY: '4'
-          GOGC: 'off'
-        run: nice -n 19 npm run check:examples
       - wait-all:
       # GitHub runs at most ten steps at once, which is what this group holds.
       - parallel:
@@ -292,13 +301,6 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
-          - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_compat }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
           - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
@@ -325,12 +327,6 @@ jobs:
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.package.outcome == 'success' && steps.release-npm-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
 
   # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
   # the website suite is affected and unproven.
@@ -414,14 +410,21 @@ jobs:
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
+      # git itself, not actions/checkout: on Windows that starts some 25 git processes to add and remove
+      # credentials, about 8 s of every run, and a public repository needs none. Two commits: the merge
+      # commit and its base, which a pull request's change is measured against.
+      - run: |
+          git init -q .
+          for try in 1 2 3; do
+            git fetch -q --no-tags --depth=2 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && break
+            sleep "$try"
+          done
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       # The setup, side by side: one after another it took longer than the tests may. decide runs on the
       # image's own Node. Node 22.12 is not on the image, and setup-node cannot run in a parallel group
       # (.github/AGENTS.md), so its archive comes from nodejs.org, held to the checksum in the
-      # release's SHASUMS256.txt: change the two together.
+      # release's SHASUMS256.txt: change the two together, here and in the other two workflows.
       - parallel:
           - id: decide
             env:
@@ -436,7 +439,10 @@ jobs:
               SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
             run: |
               cd "$RUNNER_TEMP"
-              curl -fsSL --retry 3 --retry-all-errors -o node.7z "https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              # Now and then a connection crawls (168s once): below 1 MB/s for 5s, try a new one, and wait at last.
+              url="https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              curl -fsSL --connect-timeout 5 --speed-limit 1000000 --speed-time 5 --retry 2 --retry-all-errors -o node.7z "$url" ||
+                curl -fsSL --retry 3 --retry-all-errors -o node.7z "$url"
               echo "$SHA256 *node.7z" | sha256sum -c -
               7z x node.7z -y -bso0 -bsp0
               echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
@@ -447,8 +453,7 @@ jobs:
               path: |
                 node_modules
                 packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -456,15 +461,16 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # From here on, node and npm are 22.12's.
+      # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
+      # the runner's own temp folder is on the slower system disk.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
-        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+        run: |
+          echo "$NODE_DIR" >> "$GITHUB_PATH"
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - id: install
         if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+        run: node scripts/install-tested-packages.mjs
       - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -472,8 +478,7 @@ jobs:
           path: |
             node_modules
             packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
       - run: node --version | grep -F v22.12.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"

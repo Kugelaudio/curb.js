@@ -6,11 +6,12 @@
 // this script and affected.mjs themselves, the runner label, the Node version and the image of the
 // runner deciding.
 //
-// What a pull request asks for: the suites its changes can affect, except that a framework source
-// change never asks for the ones that build or pack whole projects (examples, compat, smoke,
-// package), and one inside the framework (not its public surface) does not ask for the browser build
-// either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
-// for each of them before anything is tagged; Node 24 Linux and macOS run in
+// What a pull request asks for: the suites its changes can affect. The ones that build or pack whole
+// projects (examples, smoke, package) it asks for only when it changes what they alone run on, such as
+// an example or the pack script: not for framework source, and not for a change that asks for
+// everything, such as the lockfile. A change inside the framework (not its public surface) does not
+// ask for the browser build either. publish.yml runs every suite on the commit it tags, and
+// compat-nightly.yml runs examples and smoke every night; Node 24 Linux and macOS run in
 // compat-nightly.yml on a nightly schedule and on workflow_dispatch. Windows asks for the same of its
 // two suites, framework and scaffolders, as Linux does: unit tests here, and the integration tests and
 // the scaffolder's in publish.yml's windows job and compat-nightly.yml.
@@ -30,7 +31,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -47,7 +48,7 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
  * skips wrongly. */
 const PACKAGES = /^packages\//;
 /** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
- * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
+ * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, smoke,
  * browser, or package suites (the `framework`, `types`, and `scripts` suites still hash
  * all of packages/). create-curb's tests are not published either; only `scaffolders` runs them. */
 const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$|packages\/create-curb\.js\/test\/)packages\//;
@@ -55,8 +56,7 @@ export const READS = {
   framework: [PACKAGES],
   scaffolders: [PACKAGES_RUNTIME, /^packages\/create-curb\.js\/test\//],
   scripts: [/./],
-  examples: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
-  compat: [PACKAGES_RUNTIME, /^compat\//, /^scripts\//],
+  examples: [PACKAGES_RUNTIME, /^examples\//, /^compat\//, /^scripts\//],
   smoke: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
   browser: [PACKAGES_RUNTIME, /^scripts\//],
   package: [PACKAGES_RUNTIME, /^scripts\//],
@@ -110,7 +110,7 @@ export function gitEntries(cwd = process.cwd()) {
 
 /** The suites built on the framework, which a framework-internal change does not ask for on a pull
  * request. */
-export const DEPENDENTS = ["scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"];
+export const DEPENDENTS = ["scaffolders", "scripts", "examples", "smoke", "browser", "package"];
 
 /** What a project sees of the framework: its entry points and public API, its manifest and its CLI
  * shim. A change here asks for the suites built on it on a pull request too. */
@@ -124,10 +124,12 @@ export const PUBLIC_SURFACE = [
   /^packages\/framework\/src\/vite\//,
 ];
 
-/** The suites that build or pack whole projects, about 100 s together. A push to main does not run
- * them, and a pull request does not ask for them because of framework source: publish.yml runs each of
- * them on the commit it publishes, and a failure blocks the publish. */
-export const RELEASE_ONLY = ["examples", "compat", "smoke", "package"];
+/** The suites that build or pack whole projects: beside everything else they take a job past 90 s. A
+ * push to main and a dispatch of test.yml do not run them, and a pull request does not ask for them
+ * because of framework source or a change that asks for every suite. publish.yml runs each of them on
+ * the commit it publishes (examples and smoke in its linux job, package as verify), and a failure
+ * blocks the publish; compat-nightly.yml runs examples and smoke every night. */
+export const RELEASE_ONLY = ["examples", "smoke", "package"];
 
 /** The framework files whose changes wait for the release for those suites. What builds the tarball
  * (scripts/, tsconfig, the manifest, licenses) still asks for them on the pull request. */
@@ -138,16 +140,18 @@ const FRAMEWORK_DEFAULT = affectedSuites(["packages/framework/src/x.ts"]).join("
 
 /** The suites a pull request asks for: affected.mjs's, but a framework file that only the generic
  * framework rule covers asks for no RELEASE_ONLY suite when it is source, and for the framework's own
- * suites only when it is not public surface. A file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
+ * suites only when it is not public surface. A file that asks for every suite (the lockfile, a
+ * manifest, test.yml, a file no rule knows) asks for no RELEASE_ONLY suite. Any other file with a rule of its own (the README, the manifest, the agent guide) keeps what its rule says. */
 export function pullRequestSuites(files) {
   const suites = new Set();
   for (const file of files) {
     const generic = file.startsWith("packages/framework/") && affectedSuites([file]).join(" ") === FRAMEWORK_DEFAULT;
     const internal = generic && !PUBLIC_SURFACE.some((pattern) => pattern.test(file));
     const source = generic && FRAMEWORK_SOURCE.test(file);
+    const everything = affectedSuites([file]).length === SUITES.length;
     for (const suite of affectedSuites([file])) {
       if (internal && DEPENDENTS.includes(suite)) continue;
-      if (source && RELEASE_ONLY.includes(suite)) continue;
+      if ((source || everything) && RELEASE_ONLY.includes(suite)) continue;
       suites.add(suite);
     }
   }
@@ -167,14 +171,11 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
-/** The files of `groups` that one of several machines runs, `part` being "1/2", "2/2", ... The split
- * is of every test file, before any proof is looked up: each machine looks for itself, and one that
- * finds a proof the other did not must not move files between them. */
-export function partOf(groups, part) {
-  const [, index, count] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(part)?.map(Number) ?? [];
-  if (!count || index > count) throw new Error(`CI_PART is "${part}"; expected "1/2", "2/2", ...`);
-  const mine = (files) => files.filter((_, at) => at % count === index - 1);
-  return { unit: mine(groups.unit), integration: mine(groups.integration) };
+/** `files` (relative to the package) without those the job's runner leaves to another one. Every job but Windows' own
+ * decides for Linux on the Node floor. */
+export function runsHere(files, { job }) {
+  const skipped = new Set(leftToOthers({ ci: true, platform: job === "windows" ? "win32" : "linux", node: "22.12.0" }));
+  return files.filter((file) => !skipped.has(`${PACKAGE}${file}`));
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
@@ -198,11 +199,12 @@ function mainPush({ event, changed, named }) {
 const NOT_ON_MAIN = [...RELEASE_ONLY, "browser", "scaffolders"];
 
 /** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but
- * NOT_ON_MAIN, which publish.yml runs. */
+ * NOT_ON_MAIN, which publish.yml runs. A dispatch: all but RELEASE_ONLY and the browser build, which
+ * compat-nightly.yml and publish.yml run. A job that names its suites chooses among all of them. */
 export function runSuites({ event, changed, named }) {
   if (changed) return pullRequestSuites(changed);
   if (mainPush({ event, changed, named })) return SUITES.filter((suite) => !NOT_ON_MAIN.includes(suite));
-  return SUITES;
+  return named ? SUITES : SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite));
 }
 
 /** The framework test files a push to main runs: the unit tests, since the integration tests run in
@@ -240,7 +242,7 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
  * floor (Node 22.12), with native Windows framework and scaffolder checks. Node 24 Linux and
  * macOS run in compat-nightly.yml. */
 export function checksFor({ event }) {
-  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"].map(
+  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "smoke", "browser", "package"].map(
     (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node: "22.12" }),
   );
   const website = [{ suite: "website", job: "website", runsOn: "ubuntu-24.04", node: "24" }];
@@ -272,25 +274,9 @@ export async function decide({
   frameworkSplit = null,
   frameworkUnitFiles = null,
   frameworkIntegrationFiles = null,
-  frameworkPart = null,
 }) {
   return Promise.all(
     checks.map(async (original) => {
-      // One of several machines that share the full suite: its key names its files, so its proof
-      // stands for them alone. A proof of the whole suite covers it too.
-      if (original.suite === "framework" && frameworkPart) {
-        const { unit, integration } = frameworkPart;
-        const check = { ...original, files: [...integration, ...unit] };
-        const key = checkKey(check, entries, env);
-        if (!affected.includes("framework")) return { ...check, key, run: false, why: "not affected" };
-        const url = (await proven(key)) ?? (await proven(checkKey(original, entries, env)));
-        if (url) return { ...check, key, run: false, why: `reused ${url}` };
-        const unitUrl = integration.length ? await proven(checkKey({ ...original, files: frameworkUnitFiles }, entries, env)) : null;
-        if (unitUrl) {
-          return { ...check, files: integration, key, run: true, why: `reused unit proof ${unitUrl}; running ${integration.length} integration files` };
-        }
-        return { ...check, key, run: true, why: `no green result for these ${check.files.length} files` };
-      }
       // On a pull request the framework check runs the test files the change reaches (null: all),
       // those that change no shared state sharing modules (frameworkSplit).
       const check =
@@ -424,28 +410,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let frameworkSplit = null;
   let frameworkUnitFiles = null;
   let frameworkIntegrationFiles = null;
-  let frameworkPart = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
   if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
-    frameworkUnitFiles = groups.unit;
-    frameworkIntegrationFiles = groups.integration;
-    // publish.yml spreads the full suite over machines, each naming its part.
-    if (process.env.CI_PART) frameworkPart = partOf(groups, process.env.CI_PART);
+    const job = process.env.CI_JOB;
+    frameworkUnitFiles = runsHere(groups.unit, { job });
+    frameworkIntegrationFiles = runsHere(groups.integration, { job });
     if (changed) {
       const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
-      frameworkFiles = files;
-      frameworkSplit = { shared, isolated };
+      frameworkFiles = runsHere(files, { job });
+      frameworkSplit = { shared: runsHere(shared, { job }), isolated: runsHere(isolated, { job }) };
       console.log(
         `framework: ${picked} of ${total} test files reach the change; ` +
           `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests in the release`,
       );
     }
-    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: groups.unit });
+    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: frameworkUnitFiles });
     if (pushed) {
       frameworkFiles = pushed;
       frameworkSplit = splitByIsolation(pushed);
-      console.log(`framework: ${pushed.length} unit test files run here, ${groups.integration.length} integration files in the release`);
+      console.log(`framework: ${pushed.length} unit test files run here, ${frameworkIntegrationFiles.length} integration files in the release`);
     }
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
@@ -466,7 +450,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     frameworkSplit,
     frameworkUnitFiles,
     frameworkIntegrationFiles,
-    frameworkPart,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

@@ -478,13 +478,15 @@ darwin-arm64, two clean selective builds produced the same tree digest with 901 
 207,371,679 bytes. These are isolated packaging measurements, not end-to-end call latency.
 
 Implementation: `src/bundler/layers.ts` and `src/bundler/layer-escape.ts`. Suite:
-`layers.test.ts` and `layer-escape.test.ts` (pure), `layered-build.test.ts` (`--emit-layers`) and
-`layered-build.dependency-layer.test.ts` (`--dependency-layer`), which together cover:
+`layers.test.ts` and `layer-escape.test.ts` (pure), `layered-build.test.ts` (`--emit-layers` and
+`--dependency-layer`) and `layer-escape-exit.test.ts` (the CLI's exit 75), which together cover:
 
 - both modes over a real project;
 - a CLI hit build from a tree materialized from exactly the recorded inputs, whose agent
   imports `sharp` and `curb/orchestration` and still has its goals and experiments read
-  without those natives (exit 0, not 75, on Node 22.15 and later; below that, exit 75);
+  without those natives (exit 0, not 75, on Node 22.15 and later). Below that nothing stands in
+  for them, and `layer-escape-exit.test.ts` holds the same build to one `unresolved_import` line,
+  exit 75 and an untouched `--out`;
 - a CLI hit build whose agent leaves a timer running at import, which still finishes;
 - a changed `mcp.servers.json`;
 - the explicit Silero model asset and a real managed-runner warmup;

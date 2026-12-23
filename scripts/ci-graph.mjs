@@ -25,6 +25,8 @@ export const COMMON = [
   // How the tests run and which run: a change here can change any test's outcome.
   /^\.github\/workflows\/test\.yml$/,
   /^scripts\/(ci-key|ci-graph|affected)\.mjs$/,
+  // What the Windows and macOS jobs have installed.
+  /^scripts\/install-tested-packages\.mjs$/,
 ];
 
 /** A test that starts processes: it reaches whatever the framework loads by path in another
@@ -265,6 +267,80 @@ export const RELEASE_ONLY_TESTS = {
   [`${PACKAGE}src/cli/test-host.test.ts`]: "curb test on the project's real host",
   [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
 };
+
+/** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
+ * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's suites job).
+ * macOS and Windows also leave out the unit tests that use no system API (usesSystem below). So list a
+ * file here only when that rule misses it, and nothing it tests touches paths, processes, signals or
+ * native code, or the test named beside it covers that part. */
+export const LINUX_TESTS = [
+  // The exit code a hosted builder reads, and it runs Linux. On the floor a build cannot stand in for a
+  // native package its layer lacks, so this is the one CI run of that fallback.
+  `${PACKAGE}src/bundler/layer-escape-exit.test.ts`,
+  // Sound made from numbers, played in real time, and numeric work on samples. The real detector
+  // still loads on every platform, in native-packages.test.ts.
+  `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
+  // Wire protocols and retry timers against fake services in the test's own process.
+  `${PACKAGE}src/server/voice/s2s/s2s-call.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/kugel-stt-plugin.test.ts`,
+  `${PACKAGE}src/server/voice/kugel-tts.test.ts`,
+  `${PACKAGE}src/tts-stream-lifecycle.test.tsx`,
+  `${PACKAGE}src/voice-host-rate-limit.test.ts`,
+  // `curb test` against a fake provider's rate limits; test.test.ts runs the command everywhere.
+  `${PACKAGE}src/cli/test-host.test.ts`,
+  // The examples of one docs page; run.test.ts runs `curb run` everywhere.
+  `${PACKAGE}src/cli/build-your-own.test.ts`,
+  // The exported names, read from the sources by TypeScript.
+  `${PACKAGE}src/public-api.test.ts`,
+];
+
+/** What a test calls when its answer can depend on the system: Node's modules, a socket server, the
+ * process beyond its environment, paths, a project written to disk. */
+const SYSTEM_API = /["']node:|["']ws["']|process\.(?!env\b)|__dirname|import\.meta\.|win32|\bsep\b|createTestProject|mkdtemp|WebSocketServer/;
+/** Modules that exist for tests: what one of these does, the test that imports it does. */
+const TEST_HELPER = /test-fixtures\/|\.fixture\.|test-project|test-support|\.helpers?\./;
+/** The helper that only finds the fixture project, for tests of what an agent renders. */
+const FINDS_FIXTURE = `${PACKAGE}src/test-fixtures/insurance-runtime.tsx`;
+
+/** Whether a test's own text, or a test helper it imports, uses a system API. Product modules do not
+ * count: a test of what one does with the system calls the system itself, to set up or to look. */
+export function usesSystem(testFile, read = readCached) {
+  const seen = new Set([testFile]);
+  for (const file of seen) {
+    if (file === FINDS_FIXTURE) continue;
+    const code = read(file)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/^\s*(import|export)\s+type\s[^;]*;/gm, "");
+    if (SYSTEM_API.test(code)) return true;
+    for (const specifier of importsOf(code)) {
+      const target = resolve(file, specifier);
+      if (target && TEST_HELPER.test(target)) seen.add(target);
+    }
+  }
+  return false;
+}
+
+/** A whole project built and started, the longest test of macOS's three cores. Windows and Linux on Node 24
+ * run it; native-packages.test.ts loads the compiled packages on macOS too. */
+const NOT_ON_MACOS = `${PACKAGE}src/bundler/layered-build.test.ts`;
+
+/** The tests a CI run leaves to another one, so each runs where it can fail and not on every machine.
+ * Linux with the Node floor runs every unit test, and leaves the integration tests to Linux on Node 24
+ * and to macOS and Windows on the floor: a release and the nightly run all four. The others leave it
+ * LINUX_TESTS, macOS and Windows also every unit test that uses no system API, and macOS NOT_ON_MACOS. Outside CI a run
+ * is somebody's own and leaves out nothing. */
+export function leftToOthers({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
+  if (!ci) return [];
+  if (platform === "linux" && node.startsWith("22.")) {
+    return testFiles().filter((test) => isIntegration(test) && !LINUX_TESTS.includes(test) && test !== SMOKE_TEST);
+  }
+  if (platform === "linux") return LINUX_TESTS;
+  return testFiles().filter((test) => LINUX_TESTS.includes(test) || (platform === "darwin" && test === NOT_ON_MACOS) || (!usesSystem(test) && !isIntegration(test)));
+}
 
 const integrationCache = new Map();
 const codeTargetsCache = new Map();

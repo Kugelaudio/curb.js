@@ -7,7 +7,7 @@ import { appendFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export const SUITES = ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package", "website"];
+export const SUITES = ["framework", "scaffolders", "scripts", "examples", "smoke", "browser", "package", "website"];
 
 const IGNORED = [
   /^packages\/framework\/docs\/(?!agent-guide\/)/,
@@ -29,24 +29,28 @@ const RULES = [
   // scripts/pages-workflow.test.mjs and scripts/workflow-safety.test.mjs read it, so an edit can fail them.
   [/^\.github\/workflows\/pages\.yml$/, ["scripts", "website"]],
   [/^packages\/(framework|create-curb\.js)\/README\.md$/, ["package", "website"]],
-  [/^packages\/framework\/package\.json$/, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package", "website"]],
+  [/^packages\/framework\/package\.json$/, ["framework", "scaffolders", "scripts", "examples", "smoke", "browser", "package", "website"]],
   [/^packages\/create-curb\.js\/package\.json$/, ["scaffolders", "scripts", "package", "website"]],
   // Framework test files, test fixtures, and Vitest config are never shipped or read by examples,
-  // compat, smoke, browser, or tarball packaging (`tsconfig.dist.json` excludes them).
+  // smoke, browser, or tarball packaging (`tsconfig.dist.json` excludes them).
   [/^packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$/, ["framework"]],
-  [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"]],
+  [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "smoke", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
   // Neither shipped in the tarball nor read by another suite.
   [/^packages\/create-curb\.js\/test\//, ["scaffolders"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],
+  // scripts/check-projects.test.mjs reads every project and both smoke scripts, to hold that each project
+  // that needs a build has one, so a change to any of them runs the scripts suite too.
   // The smoke tests build the insurance agent and play the reference examples' calls.
-  [/^examples\/(insurance-agent|self-host-sip|mastra-brain)\//, ["examples", "smoke"]],
-  [/^examples\//, ["examples"]],
-  [/^compat\//, ["compat"]],
+  [/^examples\/(insurance-agent|self-host-sip|mastra-brain)\//, ["scripts", "examples", "smoke"]],
+  [/^(examples|compat)\//, ["scripts", "examples"]],
   // scripts/pr-rules.test.mjs reads the template, so an edit to it can fail that test.
   [/^\.github\/(workflows\/(publish|published|pr-rules|compat-nightly)\.yml|pull_request_template\.md)$/, ["scripts"]],
-  [/^scripts\/check-projects\./, ["scripts", "examples", "compat"]],
-  [/^scripts\/(self-host-smoke|reference-examples-smoke|lib\/mock-llm)\./, ["smoke"]],
+  [/^scripts\/check-projects\./, ["scripts", "examples"]],
+  [/^scripts\/(self-host-smoke|reference-examples-smoke)\./, ["scripts", "smoke"]],
+  [/^scripts\/lib\/mock-llm\./, ["smoke"]],
+  // It decides what the Windows and macOS jobs of these two suites have installed.
+  [/^scripts\/install-tested-packages\.mjs$/, ["framework", "scaffolders", "scripts"]],
   [/^scripts\/browser-build-check\./, ["scripts", "browser"]],
   [/^scripts\/(npm-package|release-install-test|release-version)\./, ["scripts", "package"]],
   // These decide which checks run, and how: like this workflow, a change runs everything.

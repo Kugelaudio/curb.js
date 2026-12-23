@@ -5,8 +5,9 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, partOf, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { ISOLATED_BY_NAME, LINUX_TESTS, leftToOthers, usesSystem } from "./ci-graph.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { SUITES } from "./affected.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -79,7 +80,7 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
   // template-check runs the framework's CLI; scaffold.test reads the agent guide.
   const test = "packages/create-curb.js/test/scaffold.test.mjs";
   assert.notEqual(key(scaffolders, { [test]: "s2" }), key(scaffolders));
-  for (const suite of ["examples", "compat", "smoke", "browser", "package"]) {
+  for (const suite of ["examples", "smoke", "browser", "package"]) {
     const other = { suite, runsOn: "ubuntu-24.04", node: "24" };
     assert.equal(key(other, { [test]: "s2" }), key(other));
   }
@@ -102,7 +103,7 @@ test("a key holds the files a suite's tests read, beyond what affected.mjs maps 
   const scripts = { suite: "scripts", runsOn: "ubuntu-24.04", node: "22.12" };
   assert.notEqual(key(scripts, { "packages/framework/src/new.test.ts": "t1" }), key(scripts));
   // Framework-only tests and vitest.config.ts do not invalidate downstream runtime/packaging suites.
-  for (const suite of ["scaffolders", "examples", "compat", "smoke", "browser", "package", "website"]) {
+  for (const suite of ["scaffolders", "examples", "smoke", "browser", "package", "website"]) {
     const check = { suite, runsOn: "ubuntu-24.04", node: suite === "website" ? "24" : "22.12" };
     assert.equal(key(check, { "packages/framework/src/new.test.ts": "t1" }), key(check), `${suite} ignores framework test`);
     assert.equal(key(check, { "packages/framework/vitest.config.ts": "vc1" }), key(check), `${suite} ignores vitest config`);
@@ -196,41 +197,12 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
 });
 
-test("the machines that share a suite run every file between them, whatever each finds proven", async () => {
-  const groups = { unit: ["u1", "u2", "u3"], integration: ["i1", "i2", "i3"] };
-  const windows = { suite: "framework", job: "windows", runsOn: "windows-latest", node: "22.12" };
-  const unitKey = checkKey({ ...windows, files: groups.unit }, entries(), image);
-  const options = { checks: [windows], affected: ["framework"], entries: entries(), env: image, frameworkUnitFiles: groups.unit, frameworkIntegrationFiles: groups.integration };
-  const run = async (part, proven) => (await decide({ ...options, proven, frameworkPart: partOf(groups, part) }))[0];
-
-  const [first, second] = [await run("1/2", async () => null), await run("2/2", async () => null)];
-  assert.deepEqual([...first.files, ...second.files].sort(), [...groups.integration, ...groups.unit].sort());
-  assert.equal(new Set([first.key, second.key, key(windows)]).size, 3, "a part's proof stands for that part alone");
-
-  // The proof of the unit tests lands between the two decisions: no integration file is lost.
-  const late = await run("2/2", async (k) => (k === unitKey ? "unit-proof" : null));
-  assert.deepEqual([...first.files, ...late.files].filter((file) => file.startsWith("i")).sort(), groups.integration);
-  assert.equal(late.key, second.key);
-
-  assert.equal((await run("1/2", async (k) => (k === key(windows) ? "whole" : null))).run, false, "the whole suite's proof covers a part");
-  assert.equal((await run("2/2", async (k) => (k === first.key ? "part 1" : null))).run, true);
-  for (const wrong of ["3/2", "0/2", "2"]) assert.throws(() => partOf(groups, wrong), /CI_PART/);
-});
-
-test("publish.yml's Windows machines are every part of the framework suite, and the scaffolders", () => {
-  const release = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8").split("\n  windows:\n")[1].split("\n  suites:\n")[0];
-  const parts = [...release.matchAll(/- suites: framework\n +part: (\d+)\/(\d+)\n/g)].map(([, index, count]) => [Number(index), Number(count)]);
-  assert.ok(parts.length > 0);
-  assert.deepEqual(parts, parts.map((_, at) => [at + 1, parts.length]));
-  assert.match(release, /- suites: scaffolders\n/);
-});
-
 test("the Windows tests a pull request leaves out run before every release and every night", () => {
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
   const release = job(read("publish.yml"), "windows");
   assert.match(release, /runs-on: windows-latest/);
-  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: \$\{\{ matrix\.suites \}\}\n {14}CI_PART: \$\{\{ matrix\.part \}\}\n/);
+  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
   assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
@@ -239,6 +211,47 @@ test("the Windows tests a pull request leaves out run before every release and e
   for (const suite of ["framework", "create-curb.js"]) {
     assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
   }
+});
+
+test("what does not depend on the system runs on Linux with the Node floor and nowhere else in CI", () => {
+  for (const path of LINUX_TESTS) assert.ok(existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))), path);
+  assert.deepEqual(leftToOthers({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
+  assert.deepEqual(leftToOthers({ ci: false, platform: "darwin", node: "24.1.0" }), []);
+  const left = leftToOthers({ ci: true, platform: "win32", node: "22.12.0" });
+  const layered = "packages/framework/src/bundler/layered-build.test.ts";
+  const onMac = leftToOthers({ ci: true, platform: "darwin", node: "22.12.0" });
+  assert.deepEqual(onMac.filter((path) => path !== layered), left);
+  assert.ok(onMac.includes(layered));
+  for (const list of [onMac, left]) assert.ok(!list.includes("packages/framework/src/server/voice/livekit-host/native-packages.test.ts"));
+  const { unit, integration } = frameworkFileGroups();
+  const listed = LINUX_TESTS.map((path) => path.slice("packages/framework/".length));
+  const all = [...unit, ...integration];
+  assert.deepEqual(listed.filter((file) => !all.includes(file)), []);
+  // A list vitest.config.ts excludes whole would end the Windows step with "no test files".
+  assert.deepEqual(runsHere(listed, { job: "windows" }), []);
+  assert.deepEqual(runsHere(listed, { job: "linux" }), listed);
+  const onWindows = runsHere(all, { job: "windows" });
+  assert.equal(onWindows.length, all.length - left.length);
+  for (const path of LINUX_TESTS) assert.ok(left.includes(path), path);
+  // Linux with the Node floor runs every unit test, and every file runs on it or on all of the others.
+  const onFloor = runsHere(all, { job: "linux" });
+  assert.deepEqual(unit.filter((file) => !onFloor.includes(file)), []);
+  assert.deepEqual(all.filter((file) => !onFloor.includes(file) && !onWindows.includes(file)), []);
+  assert.ok(onFloor.includes("src/bundler/layer-escape-exit.test.ts") && !onFloor.includes("src/bundler/layered-build.test.ts"));
+  // The other platforms keep the integration tests LINUX_TESTS does not name, and the tests of paths and files.
+  assert.deepEqual(integration.filter((file) => !onWindows.includes(file) && !listed.includes(file)), []);
+  for (const file of ["src/cli/args.test.ts", "src/cli/dev.test.ts", "src/cli/run.test.ts", "src/bundler/layered-build.test.ts"]) assert.ok(onWindows.includes(file), file);
+});
+
+test("a test uses the system by its own code or a test helper's, not by a comment or a type", () => {
+  const uses = (files) => usesSystem("packages/framework/src/a.test.ts", (path) => files[path] ?? "");
+  const one = (text) => uses({ "packages/framework/src/a.test.ts": text });
+  assert.equal(one(`import { expect } from "vitest";\nprocess.env.X;\n`), false);
+  assert.equal(one(`// process.platform\n/* "node:fs" */\nimport type { Server } from "node:http";\n`), false);
+  assert.equal(one(`import { join } from "node:path";\n`), true);
+  assert.equal(one(`if (process.platform === "darwin") {}\n`), true);
+  const helper = "packages/framework/src/cli/test-project.ts";
+  assert.equal(uses({ "packages/framework/src/a.test.ts": `import { x } from "./cli/test-project.js";\n`, [helper]: `import "node:fs";\n` }), true);
 });
 
 test("the Windows jobs hand vitest its file list without cmd.exe, within what Windows takes", () => {
@@ -251,6 +264,21 @@ test("the Windows jobs hand vitest its file list without cmd.exe, within what Wi
   }
   const { unit, integration } = frameworkFileGroups();
   assert.ok([...unit, ...integration].join(" ").length < 30_000, "pass the files another way before Windows refuses them");
+});
+
+test("every job that downloads Node takes the same one, held to the same checksum", () => {
+  // The steps by platform: Windows in all three workflows, Linux in the two that run Node 22.12 there.
+  const steps = { "win-x64": [], "linux-x64": [] };
+  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    for (const [, step] of text.matchAll(/\n {10}- id: node\n([\s\S]*?)\n {10}- id: modules\n/g)) {
+      assert.match(step, /NODE: node-v22\.12\.0-[\s\S]*SHA256: [0-9a-f]{64}\n[\s\S]*sha256sum -c -/, file);
+      steps[/NODE: node-v[\d.]+-(.*)/.exec(step)[1]].push(step);
+    }
+  }
+  assert.equal(steps["win-x64"].length, 3);
+  assert.equal(steps["linux-x64"].length, 2);
+  for (const same of Object.values(steps)) assert.equal(new Set(same).size, 1);
 });
 
 test("the workflows restore and save the directory vitest keeps its module cache in", () => {
@@ -267,6 +295,28 @@ test("the workflows restore and save the directory vitest keeps its module cache
     assert.equal((text.match(/ key: vitest-modules-/g) ?? []).length, (text.match(/path: .*\n +key: vitest-modules-/g) ?? []).length, file);
   }
   assert.ok(uses >= 10, `${uses} uses found`);
+});
+
+test("a change to the installer gets modules of its own, a new proof and every test it installs for", () => {
+  const installer = "scripts/install-tested-packages.mjs";
+  let keys = 0;
+  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    const own = text.match(/ key: node-modules-.*-tested-packages-.*/g) ?? [];
+    for (const key of own) assert.match(key, /hashFiles\([^)]*'scripts\/install-tested-packages\.mjs'\)/, `${file}: ${key}`);
+    assert.ok(own.length > 0 && text.includes(`run: node ${installer}`), file);
+    keys += own.length;
+  }
+  assert.equal(keys, 8, "each restore and save");
+  for (const suite of ["framework", "scaffolders"]) {
+    const check = checksFor({ event: "pull_request" }).find((c) => c.job === "windows" && c.suite === suite);
+    const at = (blob) => checkKey(check, [...entries(), { mode: "100644", blob, path: installer }], image);
+    assert.notEqual(at("one"), at("two"), suite);
+    assert.ok(pullRequestSuites([installer]).includes(suite), suite);
+  }
+  const { unit } = frameworkFileGroups();
+  const { files } = pullRequestFrameworkFiles([installer]);
+  assert.deepEqual(unit.filter((file) => !files.includes(file)), []);
 });
 
 test("a push to main saves missing modules even when it reuses every result, so pull requests restore them", () => {
@@ -313,7 +363,8 @@ test("a framework-internal change asks a pull request for the framework's own su
     }
     // Source waits for the release for the suites that build or pack whole projects; what builds or ships
     // the tarball beside it does not.
-    const waits = /^packages\/framework\/(src|bin)\//.test(file);
+    // So does the manifest, which asks for every suite, as the lockfile does.
+    const waits = /^packages\/framework\/((src|bin)\/|package\.json$)/.test(file);
     for (const suite of RELEASE_ONLY) {
       assert.equal(pullRequestSuites([file]).includes(suite), !waits, `${file} and ${suite}`);
     }
@@ -322,16 +373,20 @@ test("a framework-internal change asks a pull request for the framework's own su
   assert.deepEqual(pullRequestSuites(["packages/framework/README.md"]), ["package", "website"]);
   // A change to a dependent itself still asks for it.
   assert.ok(pullRequestSuites(["examples/insurance-agent/src/agent/agent.tsx"]).includes("examples"));
-  assert.ok(pullRequestSuites(["compat/projects/a/package.json"]).includes("compat"));
+  assert.ok(pullRequestSuites(["compat/projects/a/package.json"]).includes("examples"));
   assert.ok(pullRequestSuites(["packages/create-curb.js/templates/default/package.json"]).includes("browser"));
   assert.ok(pullRequestSuites(["scripts/npm-package.mjs"]).includes("package"));
-  // The lockfile and the workflow still ask for everything.
-  assert.ok(pullRequestSuites(["package-lock.json"]).includes("examples"));
-  assert.ok(pullRequestSuites([".github/workflows/test.yml"]).includes("package"));
+  // What asks for everything leaves only the release's suites to the release, unless the same pull
+  // request changes what one of them runs on.
+  for (const file of ["package-lock.json", "package.json", ".github/workflows/test.yml", "scripts/ci-key.mjs", "something/new.txt"]) {
+    assert.deepEqual(pullRequestSuites([file]), SUITES.filter((suite) => !RELEASE_ONLY.includes(suite)), file);
+  }
+  assert.ok(pullRequestSuites(["package-lock.json", "examples/ops-agent/package.json"]).includes("examples"));
+  assert.ok(pullRequestSuites(["package-lock.json", "scripts/npm-package.mjs"]).includes("package"));
 });
 
 test("the release runs what a push to main leaves out, and nothing is published without it", () => {
-  assert.deepEqual(RELEASE_ONLY, ["examples", "compat", "smoke", "package"]);
+  assert.deepEqual(RELEASE_ONLY, ["examples", "smoke", "package"]);
   const onMain = runSuites({ event: "push", changed: null });
   assert.deepEqual(
     RELEASE_ONLY.filter((suite) => onMain.includes(suite)),
@@ -343,25 +398,27 @@ test("the release runs what a push to main leaves out, and nothing is published 
   assert.deepEqual(pushedFrameworkFiles({ event: "push", changed: null, unit }), unit);
   assert.equal(pushedFrameworkFiles({ event: "push", changed: null, named: ["framework"], unit }), null);
   assert.equal(pushedFrameworkFiles({ event: "workflow_dispatch", changed: null, unit }), null);
-  // A dispatch of test.yml runs everything.
+  // A dispatch of test.yml runs everything else, the framework's integration tests included.
   const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
-  const verifies = [...publishYml.matchAll(/^ {12}suites: (.*)$/gm)].flatMap((match) => match[1].split(" "));
-  assert.match(publishYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
+  const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
-  for (const suite of RELEASE_ONLY) {
-    assert.ok(dispatched.includes(suite), `a dispatch runs ${suite}`);
-    if (suite === "package") continue;
-    assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite} when unproven`);
-    assert.match(publishYml, new RegExp(`id: ${suite}\n {8,12}if: \\$\\{\\{ contains\\(steps\\.decide\\.outputs\\.checks, ' ${suite} '\\) \\}\\}`));
+  assert.deepEqual(dispatched, SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite)));
+  // examples, smoke and the browser build run without a condition in the release's linux job, and every night.
+  const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
+  const linuxJob = publishYml.slice(publishYml.indexOf("\n  linux:\n"), publishYml.indexOf("\n  macos:\n"));
+  for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
+    for (const yml of [linuxJob, nightlyYml]) assert.match(yml, new RegExp(`npm run ${command}\\b`), command);
   }
-  // So are the browser build, the starter templates and the framework's integration tests.
-  for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite), `verify runs ${suite}`);
+  assert.doesNotMatch(linuxJob, /^ {10,12}(?:- )?if:/m, "no check of the linux job has a condition");
+  assert.match(publishYml, /\n  tag:\n {4}needs: \[[^\]]*\blinux\b/, "tag needs linux");
+  // So are the starter templates and the framework's integration tests.
+  for (const suite of ["scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
-  assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|check:compat|smoke:self-host|release-install)/);
+  assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|smoke:self-host|release-install)/);
   for (const job of ["tag", "publish"]) {
     assert.match(publishYml, new RegExp(`\\n  ${job}:\\n[\\s\\S]*?needs: \\[[^\\]]*\\bverify\\b`), `${job} needs verify`);
   }
@@ -399,7 +456,6 @@ test("steps that write the same files never run side by side", () => {
   const together = ["framework", "types", "scaffolders", "scripts", "browser"];
   assert.ok(moments.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
   for (const ids of moments) {
-    assert.ok(!(ids.includes("examples") && ids.includes("smoke")), "both build examples/insurance-agent");
     assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
     assert.ok(ids.length <= 10, `GitHub runs at most ten steps at once: ${ids.join(", ")}`);
   }

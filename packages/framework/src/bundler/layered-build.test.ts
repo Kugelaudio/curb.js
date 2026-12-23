@@ -1,26 +1,23 @@
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MANIFEST_FILENAME, collectBundleFiles, treeDigest } from "./bundle-digest.js";
-import { runCurbBuild } from "./index.js";
 import { generateAgentModulesCode } from "./agent-modules.js";
 import { writeBundleAssets } from "./assets.js";
 import { generateContextRegistryCode, projectContextFiles } from "./context-registry.js";
 import { dispatcherSnapshotImport } from "./generated-entries.js";
 import {
   AGENT,
-  DECLARED,
-  MCP_SERVERS,
   buildInputs,
   byBytes,
   createLayeredProject,
+  DECLARED,
   declaredIn,
   emitLayers,
   emitManifestPath,
@@ -30,13 +27,16 @@ import {
   layout,
   listFiles,
   manifest,
+  materializeInputs,
+  MCP_SERVERS,
   outRoot,
   projectRoot,
   runCliAsync,
   sha256,
   toPosix,
-  writeTree,
   type Manifest,
+  writeDescriptor,
+  writeTree,
 } from "./layered-build.fixture.js";
 
 /**
@@ -78,12 +78,10 @@ register(new URL("./hooks.mjs", import.meta.url));
 /** Whether this Node can stand in for a package a dependency layer lacks (22.15 and later). */
 const hasStandIns = "registerHooks" in nodeModule;
 
-/** The one JSON line an escape prints on stderr. */
-const escapeLines = (stderr: string): unknown[] =>
-  stderr
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line) as unknown);
+/** Whether to build on a dependency layer as well. Without stand-ins that build escapes, which
+ * layer-escape-exit.test.ts covers. Only a hosted builder does it, and it runs Linux, so CI's
+ * Windows run stops at the full build, its manifest and its runner. */
+const buildsOnLayer = hasStandIns && (!process.env.GITHUB_ACTIONS || process.platform === "linux");
 
 function runNodeAsync(
   args: string[],
@@ -100,53 +98,10 @@ function runNodeAsync(
   });
 }
 
-/** Hardlink when on the same filesystem, falling back to realpath + hardlink or cpSync otherwise. */
-function linkOrCopy(source: string, target: string): void {
-  try {
-    linkSync(source, target);
-  } catch {
-    try {
-      linkSync(realpathSync(source), target);
-    } catch {
-      cpSync(source, target, { dereference: true });
-    }
-  }
-}
-
-/** Fast directory copy that hardlinks files under node_modules and copies source files normally. */
-function clonePrunedProject(sourceRoot: string, targetRoot: string, keepNodeModules?: Set<string>): void {
-  const dirs = new Set<string>();
-  const ensureDir = (dir: string) => {
-    if (dirs.has(dir)) return;
-    mkdirSync(dir, { recursive: true });
-    dirs.add(dir);
-  };
-  for (const file of listFiles(sourceRoot)) {
-    const rel = relative(sourceRoot, file);
-    const first = rel.split(sep)[0];
-    if (first === ".curb") continue;
-    if (first === "node_modules" && keepNodeModules && !keepNodeModules.has(toPosix(rel))) continue;
-    const dst = join(targetRoot, rel);
-    ensureDir(dirname(dst));
-    if (first === "node_modules") linkOrCopy(file, dst);
-    else cpSync(file, dst, { dereference: true });
-  }
-}
-
-/** Apply an edit to `root`, returning the function that undoes it. */
-const edit = (root: string, path: string, next: (current: string) => string): (() => void) => {
-  const absolute = join(root, path);
-  const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
-  mkdirSync(dirname(absolute), { recursive: true });
-  writeFileSync(absolute, next(before ?? ""));
-  return () => (before === undefined ? rmSync(absolute) : writeFileSync(absolute, before));
-};
-
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
-let materializedPromise: Promise<void>;
-let cliEscapePromise: Promise<void>;
+let materializedPromise: Promise<void> | undefined;
 const execFileAsync = promisify(execFile);
 
 /** Native recursive delete avoids walking tens of thousands of hardlinked node_modules entries
@@ -227,62 +182,14 @@ async function runManagedVoiceRunner(): Promise<string> {
 }
 
 async function runMaterializedBuild(): Promise<void> {
-  const { traceBase } = layout();
-  const inputs = buildInputs().inputs;
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "curb-inputs-")));
-  const mirror = (absolute: string) => join(root, relative(traceBase, absolute));
-  const materializedProject = mirror(projectRoot);
-  const createdDirs = new Set<string>();
-  const ensureDir = (dir: string) => {
-    if (createdDirs.has(dir)) return;
-    mkdirSync(dir, { recursive: true });
-    createdDirs.add(dir);
-  };
+  const { root, project: materializedProject, bin } = materializeInputs();
   try {
-    for (const input of inputs) {
-      const target = resolve(materializedProject, input);
-      expect(target.startsWith(root + sep), input).toBe(true);
-      ensureDir(dirname(target));
-      linkOrCopy(resolve(projectRoot, input), target);
-    }
-    // The project's own source, which a builder has from the revision, not from the inputs.
-    cpSync(projectRoot, materializedProject, {
-      recursive: true,
-      filter: (source) => {
-        const first = relative(projectRoot, source).split(sep)[0];
-        return first !== "node_modules" && first !== ".curb";
-      },
-    });
-    // The trace base is the outermost directory that HAS a node_modules. In this workspace
-    // that one holds nothing any build reads, so no input creates it; the empty directory
-    // is layout, not content, and a hosted build (trace base = project) never needs it.
-    if (existsSync(join(traceBase, "node_modules"))) mkdirSync(join(root, "node_modules"), { recursive: true });
-
-    const recorded = new Set(inputs.map((input) => resolve(materializedProject, input)));
-    const materializedFiles = listFiles(root);
-    const unrecorded = materializedFiles.filter(
-      (file) => file.split(sep).includes("node_modules") && !recorded.has(file),
-    );
-    expect(unrecorded).toEqual([]);
-    // The natives the agent imports are externals, so no recorded input holds them: reading
-    // the agent's declarations has to do without them, as a hosted cache hit does.
-    const natives = materializedFiles.filter((file) =>
-      /[\\/]node_modules[\\/](sharp|@livekit[\\/]rtc-ffi-bindings[^\\/]*)[\\/]/.test(file),
-    );
-    expect(natives).toEqual([]);
-
     const probe = join(outRoot, "probe");
     writeTree(probe, { "hooks.mjs": NFT_PROBE_HOOKS, "register.mjs": NFT_PROBE_REGISTER });
     const register = pathToFileURL(join(probe, "register.mjs")).href;
     const control = join(probe, "control.txt");
     const loads = join(probe, "hit.txt");
     const outDir = join(outRoot, "materialized-hit");
-    if (!hasStandIns) {
-      // On Node < 22.15 (no stand-ins), this CLI build escapes on `sharp`; pre-seed a sentinel file
-      // so this one CLI run also verifies `--out` is left untouched on exit 75.
-      mkdirSync(outDir, { recursive: true });
-      writeFileSync(join(outDir, "sentinel"), "left alone\n");
-    }
     // Also mutate mcp.servers.json in the materialized project so one --dependency-layer CLI build
     // proves strict materialization, changed mcp.servers.json as app content (not a layer escape),
     // exact updated manifest/treeDigest with unchanged entryDigest, no @vercel/nft load, and clean timer exit.
@@ -299,7 +206,7 @@ async function runMaterializedBuild(): Promise<void> {
       }),
       runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
         cwd: materializedProject,
-        bin: mirror(join(frameworkRoot, "bin", "curb.js")),
+        bin,
         nodeArgs: ["--import", register],
         env: { CURB_NFT_PROBE: loads, CURB_TEST_LEAVE_TIMER: "1" },
       }),
@@ -309,19 +216,8 @@ async function runMaterializedBuild(): Promise<void> {
     expect(Date.now() - started).toBeLessThan(60_000);
     expect(existsSync(loads) ? readFileSync(loads, "utf8") : "").toBe("");
 
-    if (!hasStandIns) {
-      // Nothing stands in for the natives, so this is the escape, and the build the builder
-      // falls back to is the full one beforeAll ran, which holds the declarations.
-      expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-      const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-      expect(lines).toHaveLength(1);
-      expect(escapeLines(child.stderr)).toEqual([{ code: "layer_escape", reason: "unresolved_import", path: "sharp" }]);
-      expect(readdirSync(outDir)).toEqual(["sentinel"]);
-      expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
-      return;
-    }
     // 0, not 75: the declarations were read without a fallback to a full install.
-    // (Stand-in link-error escapes are covered by declarations.test.ts + the CLI exit-75 test below.)
+    // (Stand-in link-error escapes are covered by declarations.test.ts, exit 75 by layer-escape-exit.test.ts.)
     expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(0);
     const written = listFiles(outDir).map((file) => toPosix(relative(outDir, file)));
     expect(written).toContain(MANIFEST_FILENAME);
@@ -337,7 +233,6 @@ async function runMaterializedBuild(): Promise<void> {
 
     const built = readFileSync(join(outDir, MANIFEST_FILENAME), "utf8");
     expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
-    expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
     expect(declaredIn(join(outDir, MANIFEST_FILENAME))).toEqual(DECLARED);
     expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
   } finally {
@@ -353,57 +248,13 @@ beforeAll(async () => {
   spy.recording = false;
   emitReads = [...spy.reads];
 
-  const descriptor = {
-    format: 1,
-    files: manifest().files.filter((file) => !isApp(file.path)),
-    externals: manifest().externals,
-    buildInputs: buildInputs(),
-  };
-  descriptorPath = join(outRoot, "descriptor.json");
-  writeFileSync(descriptorPath, JSON.stringify(descriptor));
+  descriptorPath = writeDescriptor();
 
-  // The materialized build and CLI escape check copy their fixtures synchronously
-  // before pruning projectRoot's node_modules.
-  const keep = new Set(descriptor.buildInputs.inputs);
-  materializedPromise = runMaterializedBuild();
-  materializedPromise.catch(() => {});
-  // On Node < 22.15 (`!hasStandIns`), `runMaterializedBuild()` already exercises the full CLI
-  // exit-75 escape path (including single-line JSON stderr and leaving `sentinel` in `--out`
-  // untouched), so only Node >= 22.15 (where the materialized build succeeds) needs a second CLI
-  // escape build.
-  cliEscapePromise = hasStandIns
-    ? (async () => {
-        const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
-        clonePrunedProject(projectRoot, escapeProject, keep);
-        edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
-        const outDir = join(outRoot, "cli-out");
-        mkdirSync(outDir, { recursive: true });
-        writeFileSync(join(outDir, "sentinel"), "left alone\n");
-        try {
-          const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
-            cwd: escapeProject,
-          });
-          expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-          const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-          expect(lines).toHaveLength(1);
-          expect(JSON.parse(lines[0])).toEqual({
-            code: "layer_escape",
-            reason: "unresolved_import",
-            path: "layer-unused",
-          });
-          expect(readdirSync(outDir)).toEqual(["sentinel"]);
-        } finally {
-          removeInBackground(escapeProject);
-        }
-      })()
-    : materializedPromise;
-  cliEscapePromise.catch(() => {});
-
-  // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
-  for (const file of listFiles(join(projectRoot, "node_modules"))) {
-    if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
+  if (buildsOnLayer) {
+    materializedPromise = runMaterializedBuild();
+    materializedPromise.catch(() => {});
   }
-  // Start the deadline after the synchronous fixture copies and pruning so the
+  // Start the deadline after the synchronous fixture copies so the
   // parent's event loop is free to receive the child process's readiness output.
   managedRunnerOutput = runManagedVoiceRunner().then((out) => {
     // Nothing else reads emitted.outDir/node_modules after warmup; start cleanup early.
@@ -414,7 +265,7 @@ beforeAll(async () => {
 }, 600_000);
 
 afterAll(async () => {
-  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
+  await Promise.allSettled([managedRunnerOutput, materializedPromise]);
   // Finish child-directory removals inside outRoot before removing outRoot itself so two `rm -rf`
   // processes do not race over the same directory tree.
   await Promise.allSettled(deferredRemovals);
@@ -501,6 +352,10 @@ describe("curb build --emit-layers", () => {
     );
     expect(worker.startsWith(expectedBanner)).toBe(true);
     expect(m.hooks).toEqual([]);
+  });
+
+  it("carries the goals and experiments the agent declares", () => {
+    expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
   });
 
   it("records every non-app file as the dependency layer, disjoint from the app set", () => {
@@ -628,35 +483,10 @@ describe("curb build --emit-layers", () => {
   });
 });
 
-describe("curb build --dependency-layer", () => {
-  it.concurrent("runs against a project node_modules pruned to the recorded build inputs", () => {
-    expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
-  });
-
-  // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the
-  // CLI's exit-75 escape contract end to end in a hardlinked sibling copy started in beforeAll.
-  it.concurrent("exits 75 from the CLI with one stderr JSON line and leaves --out untouched", async () => {
-    await cliEscapePromise;
-  }, 180_000);
-
-  it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs and treats changed mcp.servers.json as app content", async () => {
+// `emitted` traced and copied everything itself, so an equal manifest here proves both that a build
+// repeats and that a build on a dependency layer changes nothing.
+describe.runIf(buildsOnLayer)("curb build --dependency-layer", () => {
+  it("builds the full build's manifest, with a changed mcp.servers.json as app content, from a tree materialized from EXACTLY the recorded inputs", async () => {
     await materializedPromise;
   }, 300_000);
-
-  it.concurrent("produces the same bundle bytes and treeDigest across two builds with the same dependency layer", async () => {
-    const outA = join(outRoot, "repro-hit-a");
-    const outB = join(outRoot, "repro-hit-b");
-    const [buildA, buildB] = await Promise.all([
-      runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath }),
-      runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath }),
-    ]);
-    expect(buildA.treeDigest).toBe(buildB.treeDigest);
-    expect(buildA.treeDigest).toBe(emitted.treeDigest);
-    expect(readFileSync(join(outA, MANIFEST_FILENAME), "utf8")).toBe(
-      readFileSync(join(outB, MANIFEST_FILENAME), "utf8"),
-    );
-    expect(readFileSync(buildA.entry).equals(readFileSync(buildB.entry))).toBe(true);
-  }, 120_000);
 });
