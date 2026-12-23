@@ -173,7 +173,10 @@ jobs:
               SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
             run: |
               cd "$RUNNER_TEMP"
-              curl -fsSL --retry 3 --retry-all-errors -o node.7z "https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              # Now and then a connection crawls (168s once): below 1 MB/s for 5s, try a new one, and wait at last.
+              url="https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              curl -fsSL --connect-timeout 5 --speed-limit 1000000 --speed-time 5 --retry 2 --retry-all-errors -o node.7z "$url" ||
+                curl -fsSL --retry 3 --retry-all-errors -o node.7z "$url"
               echo "$SHA256 *node.7z" | sha256sum -c -
               7z x node.7z -y -bso0 -bsp0
               echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
