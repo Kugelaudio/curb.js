@@ -47,11 +47,11 @@ const sharedVad = () =>
     vad.setMaxListeners(0);
     return vad;
   }));
-/** A room's sound, made once for the calls with the guard and without it. */
-const rooms = new Map<string, Int16Array>();
+/** A sound, made once for the calls with the guard and without it. */
+const sounds = new Map<string, Int16Array>();
 function roomSound(name: string, make: () => Float32Array): Int16Array {
-  let sound = rooms.get(name);
-  if (!sound) rooms.set(name, (sound = pcm16(make())));
+  let sound = sounds.get(name);
+  if (!sound) sounds.set(name, (sound = pcm16(make())));
   return sound;
 }
 /** The caller's own voice, as the phone hears it from their mouth. */
@@ -79,10 +79,13 @@ const GUARDS = [
 export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an office while the agent speaks", () => {
   const participant = PATHS[path];
   let spies: { mockRestore(): void }[] = [];
-  beforeAll(() => {
+  beforeAll(async () => {
     initializeLogger({ pretty: false, level: "silent" });
     spies = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
-  });
+    // One call before the timed ones: the first loads the detector and everything a call runs on,
+    // and a whole batch waiting on that together falls behind real time on a busy runner.
+    await (await setupReply(participant, 1, {})).cleanup();
+  }, 60_000);
   afterAll(() => {
     for (const spy of spies) spy.mockRestore();
     if (!process.env.BARGE_IN_REPORT) return;
@@ -163,7 +166,9 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       [ECHO, true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
     ];
 
-    it.concurrent.each(backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const)))(
+    const rooms = backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const));
+
+    it.concurrent.each(rooms)(
       "plays on through %s, and answers what a speech-to-text wrote down of it only without the guard",
       async (_name, words, make, seed) => {
         const ctx = await setupReply(participant, 1, guardEnv);
@@ -209,15 +214,26 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       ["a sentence over a room of four people 15 dB below", 1, voice(36, 1600), (seed) => atLevel(babble(2500, 4, seed), OPENING, -15), 1],
     ];
 
+    const onsetMs = 400;
+    const interruption = (...[name, level, words, background, drop]: (typeof interruptions)[number]) =>
+      roomSound(name, () => {
+        const said = scaled(words, level * drop);
+        // The words, and the 300 ms a speech-to-text waits after them before its final.
+        return mixed(background(7), startingAt(onsetMs, said), silence(onsetMs + (said.length * 1000) / VOICE_RATE + 300));
+      });
+
+    // Making a sound holds up every call on this thread, so all of them are made before the first.
+    beforeAll(() => {
+      for (const [name, , make, seed] of rooms) roomSound(name, () => make(seed));
+      for (const said of interruptions) interruption(...said);
+    });
+
     it.concurrent.each(interruptions)(
       "stops for %s, and answers it",
       async (name, level, words, background, drop) => {
         const ctx = await setupReply(participant, level, guardEnv);
         try {
-          const onsetMs = 400;
-          const said = scaled(words, level * drop);
-          // The words, and the 300 ms a speech-to-text waits after them before its final.
-          const spoken = roomSound(name, () => mixed(background(7), startingAt(onsetMs, said), silence(onsetMs + (said.length * 1000) / VOICE_RATE + 300)));
+          const spoken = interruption(name, level, words, background, drop);
           const sentAt = performance.now();
           // Either the detector stops the reply while the caller speaks, or the final does.
           await ctx.relay.microphone(spoken);

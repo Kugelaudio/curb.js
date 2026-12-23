@@ -113,10 +113,10 @@ export default defineConfig({
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    // How many `describe.concurrent` cases one worker runs together. The noisy-microphone calls play
-    // audio in real time and mostly wait: 20 at once keeps their latencies as they are alone, while
-    // at 26 the worker falls behind.
-    maxConcurrency: 20,
+    // How many concurrent cases one worker runs together. The noisy-microphone calls play audio in
+    // real time and fall behind when their worker is short of CPU. With both files on a single CPU,
+    // 2 s of audio takes 2.3 s at 12 and 4 s at 20, where release runs on busy runners failed.
+    maxConcurrency: 12,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },
