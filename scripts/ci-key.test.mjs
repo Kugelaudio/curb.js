@@ -218,7 +218,11 @@ test("what does not depend on the system runs on Linux with the Node floor and n
   assert.deepEqual(leftToOthers({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
   assert.deepEqual(leftToOthers({ ci: false, platform: "darwin", node: "24.1.0" }), []);
   const left = leftToOthers({ ci: true, platform: "win32", node: "22.12.0" });
-  assert.deepEqual(leftToOthers({ ci: true, platform: "darwin", node: "22.12.0" }), left);
+  const layered = "packages/framework/src/bundler/layered-build.test.ts";
+  const onMac = leftToOthers({ ci: true, platform: "darwin", node: "22.12.0" });
+  assert.deepEqual(onMac.filter((path) => path !== layered), left);
+  assert.ok(onMac.includes(layered));
+  for (const list of [onMac, left]) assert.ok(!list.includes("packages/framework/src/server/voice/livekit-host/native-packages.test.ts"));
   const { unit, integration } = frameworkFileGroups();
   const listed = LINUX_TESTS.map((path) => path.slice("packages/framework/".length));
   const all = [...unit, ...integration];

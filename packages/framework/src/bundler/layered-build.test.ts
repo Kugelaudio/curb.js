@@ -78,8 +78,8 @@ register(new URL("./hooks.mjs", import.meta.url));
 const hasStandIns = "registerHooks" in nodeModule;
 
 /** Whether to build on a dependency layer as well. Without stand-ins that build escapes, which
- * layer-escape-exit.test.ts covers. Only a hosted builder does it, and it runs Linux, so CI's macOS and
- * Windows runs stop at the full build, its manifest and its runner. */
+ * layer-escape-exit.test.ts covers. Only a hosted builder does it, and it runs Linux, so CI's
+ * Windows run stops at the full build, its manifest and its runner. */
 const buildsOnLayer = hasStandIns && (!process.env.GITHUB_ACTIONS || process.platform === "linux");
 
 function runNodeAsync(
