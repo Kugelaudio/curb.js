@@ -239,7 +239,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       return samples;
     };
 
-    it.concurrent("plays on through a burst shorter than 288 ms, and stops for speech that lasts longer", async () => {
+    it.concurrent("plays on through a burst shorter than 224 ms, and stops for speech that lasts longer", async () => {
       const ctx = await setupReply(PHONE);
       try {
         // A door, a cough, a word from across the room: six detector frames.
@@ -260,7 +260,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     it.concurrent("says interruption is ready once the session runs, and nothing of an interrupted reply when it played to its end", async () => {
       const ctx = await setupReply(PHONE);
       try {
-        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 288 }]);
+        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224 }]);
         ctx.relay.say({ type: "playout_done", playedMs: 5000 });
         await waitFor(() => expect(ctx.requests).toHaveLength(1));
         await waitFor(() =>
