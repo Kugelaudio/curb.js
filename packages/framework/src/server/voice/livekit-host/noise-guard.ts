@@ -61,6 +61,17 @@ export type NoiseGuardOptions = {
   marginDb?: number;
 };
 
+/** A speech level the guard measured while the agent's voice played, over `minSpeechMs`, and the
+ * threshold it had to reach then, in dBFS. */
+export type ReplyLevel = { speechDbfs: number; thresholdDbfs: number };
+
+export type NoiseGuard = EchoGuard & {
+  /** The level speech over the agent's voice has to reach now, in dBFS. */
+  thresholdDbfs(): number;
+};
+
+const round = (db: number) => Math.round(db * 10) / 10;
+
 type Window = { ms: number; db: number };
 /** A detector window since the last final, and whether the detector called it speech. */
 type Heard = Window & { speech: boolean };
@@ -90,7 +101,12 @@ function levelOver(windows: readonly Window[], ms: number): number | null {
   return levels.sort((a, b) => a - b)[Math.floor((levels.length - 1) / 2)]!;
 }
 
-export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
+export function createNoiseGuard(
+  options: NoiseGuardOptions = {},
+  /** Told the level of each window the detector calls speech while the agent's voice plays, for
+   * the call's record. The guard does not know which reply is playing: the listener does. */
+  overReplyLevel?: (level: ReplyLevel) => void,
+): NoiseGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
   const marginDb = options.marginDb ?? CALLER_MARGIN_DB;
@@ -169,6 +185,9 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
       if (overReply.length > RECENT_WINDOWS) overReply.shift();
       const level = levelOver(overReply, minSpeechMs);
       if (level !== null && level >= threshold()) spanLoud = true;
+      if (current !== null && level !== null && Number.isFinite(level)) {
+        overReplyLevel?.({ speechDbfs: round(level), thresholdDbfs: round(threshold()) });
+      }
     } else overReply = [];
     if (current === null) return held(event);
     current.windows.push(window);
@@ -240,6 +259,7 @@ export function createNoiseGuard(options: NoiseGuardOptions = {}): EchoGuard {
   }
 
   return {
+    thresholdDbfs: () => round(threshold()),
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
     transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),

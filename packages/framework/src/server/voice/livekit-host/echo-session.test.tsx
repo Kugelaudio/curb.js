@@ -117,7 +117,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
-  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true, pausable = false) {
+  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true, pausable = false, noiseGuard = false) {
     const relay = new FakeRelay(features, typeof track === "object" && "joined" in track ? track.joined : undefined);
     relay.now = steady.now;
     const requests: AgentRunRequest[] = [];
@@ -175,6 +175,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     const started = startVoiceAgent({
       room,
       roomName: "call-1",
+      noiseGuard,
       bundle: { runtime, session },
       client: { bind: () => {}, detach: () => {} },
       providers: {
@@ -204,8 +205,9 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     track?: AgentTrack,
     wordsTimed = true,
     pausable = false,
+    noiseGuard = false,
   ) {
-    const call = await startCall(info, undefined, features, track, wordsTimed, pausable);
+    const call = await startCall(info, undefined, features, track, wordsTimed, pausable, noiseGuard);
     const { relay, heard, turns } = call;
     relay.say({ type: "participant_connected", participant });
     await relay.until("listen");
@@ -307,7 +309,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     it.concurrent("says interruption is ready once the session runs, and nothing of an interrupted reply when it played to its end", async () => {
       const ctx = await setupReply(PHONE);
       try {
-        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224 }]);
+        expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224, noiseGuard: false }]);
         ctx.relay.say({ type: "playout_done", playedMs: 5000 });
         await waitFor(() => expect(ctx.requests).toHaveLength(1));
         await waitFor(() =>
@@ -317,6 +319,65 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       } finally {
         await ctx.cleanup();
       }
+    });
+
+    describe("on a call with the noise guard on", () => {
+      const setupGuarded = () => setupReply(PHONE, {}, undefined, undefined, true, false, true);
+      /** `loud` is -12.2 dBFS, and the threshold -21. */
+      const measured = { speechDbfs: expect.closeTo(-12.2, 0), thresholdDbfs: -21 };
+      const unmeasured = { speechDbfs: null, thresholdDbfs: -21 };
+
+      it.concurrent("records that it is on, and what it measured over the reply that was cut", async () => {
+        const ctx = await setupGuarded();
+        try {
+          expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224, noiseGuard: true }]);
+          const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
+          await ctx.relay.microphone(loud(400));
+          ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
+          await waitFor(() =>
+            expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech", noiseGuard: measured }]),
+          );
+          // The next reply is measured on its own: nobody speaks over it before the hang-up.
+          await ctx.heard("Stop.");
+          await waitFor(() => expect(ctx.events("voice_reply_audio_started")).toHaveLength(2));
+          ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
+          await waitFor(() =>
+            expect(ctx.events("voice_reply_interrupted").at(1)).toEqual({ replyId: null, cause: "call_ended", noiseGuard: unmeasured }),
+          );
+        } finally {
+          await ctx.cleanup();
+        }
+      });
+
+      it.concurrent("records what it measured when the cut has no name yet", async () => {
+        const ctx = await setupGuarded();
+        try {
+          await ctx.relay.microphone(loud(400));
+          ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
+          await waitFor(() =>
+            expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null, cause: "caller_speech", noiseGuard: measured }]),
+          );
+        } finally {
+          await ctx.cleanup();
+        }
+      });
+
+      it.concurrent("records no level for a cut of audio that had already played", async () => {
+        const ctx = await setupGuarded();
+        try {
+          // Too short to stop the reply, long enough to be measured.
+          await ctx.relay.microphone(loud(192));
+          expect(ctx.relay.count("audio_clear")).toBe(0);
+          ctx.relay.say({ type: "playout_done", playedMs: 5000 });
+          await waitFor(() => expect(ctx.requests).toHaveLength(1));
+          await ctx.heard("And then?");
+          await waitFor(() =>
+            expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null, cause: "caller_speech", noiseGuard: unmeasured }]),
+          );
+        } finally {
+          await ctx.cleanup();
+        }
+      });
     });
 
     it.concurrent("records each false interruption and whether the reply played on", async () => {

@@ -2,7 +2,7 @@ import { initializeLogger, stt, VAD, VADEventType, voice, type VADEvent, type VA
 import { AudioFrame } from "@livekit/rtc-node";
 import { describe, expect, it } from "vitest";
 import type { EchoGuard } from "./echo-guard.js";
-import { bothGuards, createNoiseGuard, MIN_LEVEL_DB, MIN_SPEECH_MS, type NoiseGuardOptions } from "./noise-guard.js";
+import { bothGuards, createNoiseGuard, MIN_LEVEL_DB, MIN_SPEECH_MS, type NoiseGuardOptions, type ReplyLevel } from "./noise-guard.js";
 
 initializeLogger({ pretty: false, level: "silent" });
 
@@ -36,7 +36,8 @@ const transcript = (text: string, type = FINAL_TRANSCRIPT): stt.SpeechEvent => (
 /** A call on a clock of its own, fed by the window: what the microphone hears, whether the
  * detector calls it speech, and whether the agent's voice plays meanwhile. */
 function call(options?: NoiseGuardOptions) {
-  const guard = createNoiseGuard(options);
+  const levels: ReplyLevel[] = [];
+  const guard = createNoiseGuard(options, (level) => levels.push(level));
   const detector = new ScriptedVAD();
   const stream = guard.vad(detector).stream();
   const output = guard.output(new Speaker());
@@ -72,7 +73,7 @@ function call(options?: NoiseGuardOptions) {
     return counted;
   }
   return {
-    guard, hear,
+    guard, hear, levels,
     stopReply: () => output.onPlaybackFinished({ playbackPosition: 0, interrupted: false }),
     cutReply: () => output.clearBuffer(),
   };
@@ -189,6 +190,17 @@ describe("the noise guard", () => {
     after.stopReply();
     await after.hear(640, at(MIN_LEVEL_DB - 15));
     expect(after.guard.transcript(transcript("so what now"))).toHaveLength(1);
+  });
+
+  it("reports the level of speech over the reply only, with the level it had to reach", async () => {
+    const line = call();
+    await line.hear(640, at(MIN_LEVEL_DB - 15));
+    await line.hear(640, at(MIN_LEVEL_DB - 15), { speech: false, replying: true });
+    expect(line.levels).toEqual([]);
+    expect(line.guard.thresholdDbfs()).toBe(MIN_LEVEL_DB);
+    line.stopReply();
+    await line.hear(640, at(MIN_LEVEL_DB - 10), { replying: true });
+    expect(line.levels.at(-1)).toEqual({ speechDbfs: MIN_LEVEL_DB - 10, thresholdDbfs: MIN_LEVEL_DB });
   });
 
   it("gives the second guard of a call only the transcripts the first kept", () => {

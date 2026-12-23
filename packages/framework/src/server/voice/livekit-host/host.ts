@@ -431,7 +431,9 @@ async function startCascadedCall(
   // Nor, on a call that turns it on, are people further away from the caller's microphone
   // (noise-guard.ts).
   const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
-  const echo = noiseGuard ? bothGuards(echoGuard, createNoiseGuard(noiseGuard === true ? {} : noiseGuard)) : echoGuard;
+  // What it hears over a reply goes on that reply's audio, for the call's record.
+  const noise = noiseGuard ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level)) : null;
+  const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
@@ -612,7 +614,11 @@ async function startCascadedCall(
       if (cutsReported.has(replyId)) return;
       cutsReported.add(replyId);
     }
-    options.reporter?.event("voice_reply_interrupted", { replyId, cause: cuts.causeOf(speech) });
+    options.reporter?.event("voice_reply_interrupted", {
+      replyId,
+      cause: cuts.causeOf(speech),
+      ...(noise ? { noiseGuard: replyAudio.levelOf(replyId, speech?.id) ?? { speechDbfs: null, thresholdDbfs: noise.thresholdDbfs() } } : {}),
+    });
   };
 
   session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
@@ -713,6 +719,7 @@ async function startCascadedCall(
   options.reporter?.event("voice_barge_in_ready", {
     mode: interruption?.mode ?? null,
     minSpeechMs: interruption?.minDuration ?? null,
+    noiseGuard: noise !== null,
   });
   openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
