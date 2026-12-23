@@ -240,7 +240,7 @@ edit a frozen project to make it pass.
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
   (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux with Node 24.
   macOS leaves the whole layered build to Windows and Linux on Node 24.
-  That job in turn leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
+  The Linux job with the floor leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
   (`leftToOthers`), so a full `test.yml` run has them on Windows only.
   `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
   when it changes what they alone run on, so a lockfile or workflow change can break them after the
