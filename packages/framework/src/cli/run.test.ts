@@ -106,6 +106,10 @@ function curb(cwd: string, args: string[], env: Record<string, string>, program 
   return new Promise((resolve) => child.on("close", (status) => resolve({ status, stdout, stderr })));
 }
 
+/** CI runs a project's own vitest once, on Linux with the Node floor: what it adds to `curb run` is
+ * that startCall prepares the project, which no system does differently. */
+const runsVitest = !process.env.GITHUB_ACTIONS || (process.platform === "linux" && process.versions.node.startsWith("22."));
+
 describe("curb run", () => {
   it.concurrent("runs a script with the project loaded: TypeScript and JSX, the .env, its arguments, its exit code", async () => {
     const endpoint = await helloEndpoint();
@@ -129,7 +133,7 @@ describe("curb run", () => {
     }
   }, 120_000);
 
-  it.concurrent("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
+  it.runIf(runsVitest).concurrent("lets a vitest test of a project drive a call with startCall, which prepares the project itself", async () => {
     const endpoint = await helloEndpoint();
     const root = createTestProject({
       "src/agent/agent.tsx": DESK,

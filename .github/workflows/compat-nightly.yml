@@ -83,6 +83,7 @@ jobs:
               nice -n 19 npm run smoke:examples || failed=1
               wait "$self_host" || failed=1
               exit "$failed"
+          - run: nice -n 19 npm run check:browser
       - if: ${{ steps.framework.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

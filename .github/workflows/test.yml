@@ -11,7 +11,7 @@ name: test
 # them to publish.yml. A change inside the framework, not its public surface, skips browser too. A
 # push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
 # framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
-# fails; a dispatch runs everything but examples, smoke and package. Of what a run asks for,
+# fails; a dispatch runs everything but examples, smoke, package and browser. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
 # uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
 # proofs, and publish.yml's suites job reuses the proofs of both.

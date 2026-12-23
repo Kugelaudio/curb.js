@@ -418,7 +418,7 @@ test("npm hears of a version only after its tag exists", () => {
 });
 
 test("a release and a pull request both run the static browser build", () => {
-  assert.match(job("suites"), /run: npm run check:browser\n/);
+  assert.match(job("linux"), /run: nice -n 19 npm run check:browser\n/);
   assert.match(testYml, /run: npm run check:browser\n/);
 });
 
@@ -527,6 +527,7 @@ test("a release runs the nightly compatibility commands itself", () => {
   const [nightlyLinux, rest] = nightly.split("\n  macos-node22:\n");
   const [nightlyMacos] = rest.split("\n  windows-node22:\n");
   assert.deepEqual(commands(nightlyLinux), [
+    "npm run check:browser",
     "npm run check:examples",
     "npm run smoke:examples",
     "npm run smoke:self-host",

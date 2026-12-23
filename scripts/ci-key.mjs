@@ -31,7 +31,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, needsIsolation, PACKAGE, reached, skipsLinuxTests, SMOKE_TEST, SMOKE_TRIGGER, LINUX_TESTS, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToLinux, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -171,10 +171,10 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
-/** `files` (relative to the package) without LINUX_TESTS, on a runner that leaves them to Linux. */
+/** `files` (relative to the package) without those the job's runner leaves to Linux. */
 export function runsHere(files, { job }) {
-  const skipped = job === "windows" && skipsLinuxTests({ ci: true, platform: "win32" }) ? LINUX_TESTS : [];
-  return files.filter((file) => !skipped.includes(`${PACKAGE}${file}`));
+  const skipped = new Set(job === "windows" ? leftToLinux({ ci: true, platform: "win32" }) : []);
+  return files.filter((file) => !skipped.has(`${PACKAGE}${file}`));
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
@@ -198,12 +198,12 @@ function mainPush({ event, changed, named }) {
 const NOT_ON_MAIN = [...RELEASE_ONLY, "browser", "scaffolders"];
 
 /** The suites a run can ask for. A pull request: what its change reaches. A push to main: all but
- * NOT_ON_MAIN, which publish.yml runs. A dispatch: all but RELEASE_ONLY. A job that names its suites
- * chooses among all of them. */
+ * NOT_ON_MAIN, which publish.yml runs. A dispatch: all but RELEASE_ONLY and the browser build, which
+ * compat-nightly.yml and publish.yml run. A job that names its suites chooses among all of them. */
 export function runSuites({ event, changed, named }) {
   if (changed) return pullRequestSuites(changed);
   if (mainPush({ event, changed, named })) return SUITES.filter((suite) => !NOT_ON_MAIN.includes(suite));
-  return named ? SUITES : SUITES.filter((suite) => !RELEASE_ONLY.includes(suite));
+  return named ? SUITES : SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite));
 }
 
 /** The framework test files a push to main runs: the unit tests, since the integration tests run in

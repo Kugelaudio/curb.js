@@ -8,6 +8,11 @@ import { formatAuthoringLocation } from "../authoring.js";
 import { createTestProject, SEEDED_FAULT_FILES } from "./test-project.js";
 import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typecheck.js";
 
+/** CI checks the public API's types against the docs once, on Linux with the Node floor. */
+const checksDocs = !process.env.GITHUB_ACTIONS || (process.platform === "linux" && process.versions.node.startsWith("22."));
+/** CI's macOS run leaves the whole project out: its paths are written as Linux writes them. */
+const checksProject = !process.env.GITHUB_ACTIONS || process.platform !== "darwin";
+
 describe("typeCheckProject", () => {
   const scenarioFile = (body: string) =>
     `import { fake, scenario } from "curb/testing";\nimport * as Billing from "./skill.js";\nimport { findOrder, issueRefund } from "./tools.js";\n\n${body}`;
@@ -106,7 +111,7 @@ export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_mee
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("reports own and scenario type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
+  it.runIf(checksProject)("reports own and scenario type errors, including unreachable code, while ignoring legacy src/agent/skill.tsx, initialPath, and src/orchestration/", async () => {
     const result = await typeCheckProject(root, "agent");
 
     const found = result.diagnostics.map((diagnostic) => ({
@@ -200,7 +205,7 @@ describe("Node's types in the type check", () => {
 
 
 describe("Build your own tests doc examples in the type check", () => {
-  it("type-check against the public API, in a project of the default template", () => {
+  it.runIf(checksDocs)("type-check against the public API, in a project of the default template", () => {
     const page = fileURLToPath(new URL("../../docs/agent-guide/testing-foundation.md", import.meta.url));
     const template = fileURLToPath(new URL("../../../create-curb.js/templates/default/", import.meta.url));
     const blocks = [...readFileSync(page, "utf8").matchAll(/```ts\n\/\/ ([\w./-]+)\n([\s\S]*?)```/g)];

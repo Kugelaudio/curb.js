@@ -201,6 +201,7 @@ jobs:
               nice -n 19 npm run smoke:examples || failed=1
               wait "$self_host" || failed=1
               exit "$failed"
+          - run: nice -n 19 npm run check:browser
 
   macos:
     name: compat (macOS, Node 22.12)
@@ -374,8 +375,8 @@ jobs:
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CI_NODE: '22.12'
-              # examples and smoke run in the linux job, on the same commit.
-              CI_SUITES: framework scaffolders scripts types browser
+              # examples, smoke and browser run in the linux job, on the same commit.
+              CI_SUITES: framework scaffolders scripts types
             run: node scripts/ci-key.mjs
           - id: modules
             continue-on-error: true
@@ -427,9 +428,6 @@ jobs:
           - id: scripts
             if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
             run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-          - id: browser
-            if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
-            run: npm run check:browser
       # A proof only saves a later run time, so one that does not upload holds no release back.
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
@@ -461,14 +459,6 @@ jobs:
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_scripts }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-          - if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
-            continue-on-error: true
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_browser }}
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true

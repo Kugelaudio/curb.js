@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_BY_NAME, LINUX_TESTS, skipsLinuxTests } from "./ci-graph.mjs";
+import { ISOLATED_BY_NAME, LINUX_TESTS, leftToLinux, usesSystem } from "./ci-graph.mjs";
 import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 import { SUITES } from "./affected.mjs";
 
@@ -213,12 +213,13 @@ test("the Windows tests a pull request leaves out run before every release and e
   }
 });
 
-test("LINUX_TESTS run on Linux with the Node floor and nowhere else in CI", () => {
+test("what does not depend on the system runs on Linux with the Node floor and nowhere else in CI", () => {
   for (const path of LINUX_TESTS) assert.ok(existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))), path);
-  assert.equal(skipsLinuxTests({ ci: true, platform: "linux", node: "22.12.0" }), false);
-  assert.equal(skipsLinuxTests({ ci: true, platform: "linux", node: "24.1.0" }), true);
-  assert.equal(skipsLinuxTests({ ci: true, platform: "darwin", node: "22.12.0" }), true);
-  assert.equal(skipsLinuxTests({ ci: false, platform: "darwin", node: "24.1.0" }), false);
+  assert.deepEqual(leftToLinux({ ci: true, platform: "linux", node: "22.12.0" }), []);
+  assert.deepEqual(leftToLinux({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
+  assert.deepEqual(leftToLinux({ ci: false, platform: "darwin", node: "24.1.0" }), []);
+  const left = leftToLinux({ ci: true, platform: "win32", node: "22.12.0" });
+  assert.deepEqual(leftToLinux({ ci: true, platform: "darwin", node: "22.12.0" }), left);
   const { unit, integration } = frameworkFileGroups();
   const listed = LINUX_TESTS.map((path) => path.slice("packages/framework/".length));
   const all = [...unit, ...integration];
@@ -226,7 +227,23 @@ test("LINUX_TESTS run on Linux with the Node floor and nowhere else in CI", () =
   // A list vitest.config.ts excludes whole would end the Windows step with "no test files".
   assert.deepEqual(runsHere(listed, { job: "windows" }), []);
   assert.deepEqual(runsHere(listed, { job: "linux" }), listed);
-  assert.equal(runsHere(all, { job: "windows" }).length, all.length - listed.length);
+  const onWindows = runsHere(all, { job: "windows" });
+  assert.equal(onWindows.length, all.length - left.length);
+  for (const path of LINUX_TESTS) assert.ok(left.includes(path), path);
+  // Every platform keeps the integration tests LINUX_TESTS does not name, and the tests of paths and files.
+  assert.deepEqual(integration.filter((file) => !onWindows.includes(file) && !listed.includes(file)), []);
+  for (const file of ["src/cli/args.test.ts", "src/cli/dev.test.ts", "src/cli/run.test.ts", "src/bundler/layered-build.test.ts"]) assert.ok(onWindows.includes(file), file);
+});
+
+test("a test uses the system by its own code or a test helper's, not by a comment or a type", () => {
+  const uses = (files) => usesSystem("packages/framework/src/a.test.ts", (path) => files[path] ?? "");
+  const one = (text) => uses({ "packages/framework/src/a.test.ts": text });
+  assert.equal(one(`import { expect } from "vitest";\nprocess.env.X;\n`), false);
+  assert.equal(one(`// process.platform\n/* "node:fs" */\nimport type { Server } from "node:http";\n`), false);
+  assert.equal(one(`import { join } from "node:path";\n`), true);
+  assert.equal(one(`if (process.platform === "darwin") {}\n`), true);
+  const helper = "packages/framework/src/cli/test-project.ts";
+  assert.equal(uses({ "packages/framework/src/a.test.ts": `import { x } from "./cli/test-project.js";\n`, [helper]: `import "node:fs";\n` }), true);
 });
 
 test("the Windows jobs hand vitest its file list without cmd.exe, within what Windows takes", () => {
@@ -347,17 +364,17 @@ test("the release runs what a push to main leaves out, and nothing is published 
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
   const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
-  assert.deepEqual(dispatched, SUITES.filter((suite) => !RELEASE_ONLY.includes(suite)));
-  // examples and smoke run without a condition in the release's linux job, and every night.
+  assert.deepEqual(dispatched, SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite)));
+  // examples, smoke and the browser build run without a condition in the release's linux job, and every night.
   const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
   const linuxJob = publishYml.slice(publishYml.indexOf("\n  linux:\n"), publishYml.indexOf("\n  macos:\n"));
-  for (const command of ["check:examples", "smoke:self-host", "smoke:examples"]) {
+  for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
     for (const yml of [linuxJob, nightlyYml]) assert.match(yml, new RegExp(`npm run ${command}\\b`), command);
   }
   assert.doesNotMatch(linuxJob, /^ {10,12}(?:- )?if:/m, "no check of the linux job has a condition");
   assert.match(publishYml, /\n  tag:\n {4}needs: \[[^\]]*\blinux\b/, "tag needs linux");
-  // So are the browser build, the starter templates and the framework's integration tests.
-  for (const suite of ["browser", "scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
+  // So are the starter templates and the framework's integration tests.
+  for (const suite of ["scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
