@@ -50,10 +50,13 @@ function latePublishedTrack() {
 // Vitest's five seconds. What each step may take is `waitFor`'s limit.
 describe("a reply that comes back through the caller's microphone", { timeout: 20_000 }, () => {
   let spies: { mockRestore(): void }[] = [];
-  beforeAll(() => {
+  beforeAll(async () => {
     initializeLogger({ pretty: false, level: "silent" });
     spies = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
-  });
+    // One call before the timed ones: the first loads everything a call runs on, and the calls
+    // waiting on that fall behind the real time their echo is matched on.
+    await (await setupReply(BROWSER)).cleanup();
+  }, 60_000);
   afterAll(() => {
     for (const spy of spies) spy.mockRestore();
   });
