@@ -19,7 +19,7 @@ name: test
 #
 # Every job runs on a GitHub-hosted runner, a fresh machine per job. A fork's pull request runs the
 # same jobs. It must run them, not skip them: gate passes a skipped job.
-# scripts/workflow-safety.test.mjs holds every job to a hosted runner or its fork-safe expression.
+# scripts/workflow-safety.test.mjs holds every job to a hosted runner.
 
 on:
   push:
