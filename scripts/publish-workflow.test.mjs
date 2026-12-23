@@ -527,7 +527,6 @@ test("a release runs the nightly compatibility commands itself", () => {
   const [nightlyLinux, rest] = nightly.split("\n  macos-node22:\n");
   const [nightlyMacos] = rest.split("\n  windows-node22:\n");
   assert.deepEqual(commands(nightlyLinux), [
-    "npm run check:compat",
     "npm run check:examples",
     "npm run smoke:examples",
     "npm run smoke:self-host",

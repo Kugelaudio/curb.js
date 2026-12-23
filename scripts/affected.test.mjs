@@ -47,7 +47,6 @@ test("framework code runs what is built on it", () => {
     "scaffolders",
     "scripts",
     "examples",
-    "compat",
     "smoke",
     "browser",
     "package",
@@ -98,7 +97,7 @@ test("a script runs what depends on it", () => {
   for (const file of ["npm-package", "release-install-test", "release-version"]) {
     assert.deepEqual(affectedSuites([`scripts/${file}.mjs`]), ["scripts", "package"]);
   }
-  assert.deepEqual(affectedSuites(["scripts/check-projects.mjs"]), ["scripts", "examples", "compat"]);
+  assert.deepEqual(affectedSuites(["scripts/check-projects.mjs"]), ["scripts", "examples"]);
 });
 
 test("the lockfile, the root manifest, this workflow and any unknown file run everything", () => {
@@ -121,7 +120,7 @@ test("the docs of a package do not pack it", () => {
 test("several files add up", () => {
   assert.deepEqual(affectedSuites(["compat/projects/a/package.json", "CONTRIBUTING.md", "scripts/x.mjs"]), [
     "scripts",
-    "compat",
+    "examples",
   ]);
 });
 

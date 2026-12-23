@@ -266,20 +266,31 @@ export const RELEASE_ONLY_TESTS = {
   [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
 };
 
-/** Tests of what the voice pipeline makes of sound: calls played in real time and numeric work on
- * samples, a third of the framework suite's time between them. The sound is made from numbers and
- * nothing here depends on the system or the Node version, so CI runs them once, on Linux with the
- * Node floor: at the merge gate, on main and in publish.yml's suites job. The real detector still
- * loads on every platform, in layered-build.test.ts's runner. */
-export const SOUND_TESTS = [
+/** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
+ * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's suites job).
+ * Every other test runs on every platform, so list a file here only when nothing it tests touches
+ * paths, processes, signals or native code, or when the test named beside it covers that part. */
+export const LINUX_TESTS = [
+  // Sound made from numbers, played in real time, and numeric work on samples. The real detector
+  // still loads on every platform, in layered-build.test.ts's runner.
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
   `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
+  // Wire protocols and retry timers against fake services in the test's own process.
+  `${PACKAGE}src/server/voice/s2s/s2s-call.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/kugel-stt-plugin.test.ts`,
+  `${PACKAGE}src/server/voice/kugel-tts.test.ts`,
+  `${PACKAGE}src/tts-stream-lifecycle.test.tsx`,
+  `${PACKAGE}src/voice-host-rate-limit.test.ts`,
+  // `curb test` against a fake provider's rate limits; test.test.ts runs the command everywhere.
+  `${PACKAGE}src/cli/test-host.test.ts`,
+  // The examples of one docs page; run.test.ts runs `curb run` and a project's vitest everywhere.
+  `${PACKAGE}src/cli/build-your-own.test.ts`,
 ];
 
-/** Whether a run leaves SOUND_TESTS to another one. Outside CI a run is somebody's own: it has all. */
-export function skipsSoundTests({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
+/** Whether a run leaves LINUX_TESTS to another one. Outside CI a run is somebody's own: it has all. */
+export function skipsLinuxTests({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
   return ci && !(platform === "linux" && node.startsWith("22."));
 }
 

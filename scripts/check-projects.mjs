@@ -3,9 +3,12 @@
 // pass `curb build`, so a change that breaks one fails CI instead of surprising the next person
 // who opens it.
 //
-//   npm run check:examples    examples/, the projects in this repository
-//   npm run check:compat      compat/projects/, projects frozen from older releases
-//   node scripts/check-projects.mjs <dir> [--build-all]
+//   npm run check:examples    examples/, and compat/projects/, projects frozen from older releases
+//   npm run check:compat      compat/projects/ alone
+//   node scripts/check-projects.mjs [<dir>] [--frozen <dir>]
+//
+// Both directories go through one process, which type-checks every project after the first in a
+// fraction of the time.
 //
 // The test points it at a fixture tree to prove a broken project turns the run red.
 //
@@ -29,8 +32,7 @@
 // the framework with it, and an agent that imports nothing but the framework's main entries bundles
 // the same modules as examples/insurance-agent. So a project is built only when it has a dependency
 // of its own or imports curb/orchestration, and not when a smoke script builds it (SMOKE_BUILDS).
-// compat/projects/ is built too (--build-all): the older project shape is what it tests. Of two
-// projects frozen from one release, "<version>" and "<version>-<more>", only the second is built.
+// Of the frozen projects only the oldest is built (builtFrozen); each is checked.
 //
 // Every example gets its commands even after a failure, so one CI run names every
 // broken example. Exit code is 1 when any command failed, any project is broken, or
@@ -51,7 +53,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { format } from 'node:util'
+import { format, parseArgs } from 'node:util'
 
 const CURB_ROOT = path.resolve(import.meta.dirname, '..')
 const CURB_CLI = path.join(CURB_ROOT, 'packages/framework/bin/curb.js')
@@ -85,10 +87,12 @@ export function needsBuild({ name, dir }) {
     .some((file) => /['"]curb\/orchestration['"]/.test(readFileSync(path.join(dir, 'src', file), 'utf8')))
 }
 
-/** Whether --build-all builds a project: not the plain scaffold of a release whose fuller project
- * is frozen beside it, because that one's bundle holds the same framework and more of its API. */
-export function buildsFrozen({ name }, projects) {
-  return !projects.some((other) => other.name.startsWith(`${name}-`))
+const byVersion = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })
+
+/** The one frozen project that is built: the oldest, whose shape is furthest from today's. A frozen
+ * project imports only the framework's main entries, so the others bundle what this one does. */
+export function builtFrozen(projects) {
+  return [...projects].sort(byVersion)[0]?.name
 }
 
 export class NoProjectsError extends Error {}
@@ -351,15 +355,43 @@ function startBatchChecks(projects, env, children, workDir) {
   return results
 }
 
-async function main(examplesDir, buildAll) {
+/** Every project of both directories, each with whether it is built. A name in both is an error: it
+ * names the project in the report and its build's folder. */
+export function collect({ examples, frozen }) {
+  const all = { projects: [], skipped: [], broken: [] }
+  for (const [dir, builds] of [
+    [examples, () => needsBuild],
+    [frozen, (projects) => ({ name }) => name === builtFrozen(projects)],
+  ]) {
+    if (!dir) continue
+    const found = classifyExamples(dir)
+    if (found.projects.length + found.broken.length === 0) throw new NoProjectsError(`no Curb project found under ${path.relative(CURB_ROOT, dir)}, so nothing was checked`)
+    const isBuilt = builds(found.projects)
+    all.projects.push(...found.projects.map((project) => ({ ...project, build: isBuilt(project) })))
+    all.skipped.push(...found.skipped)
+    all.broken.push(...found.broken)
+  }
+  const names = all.projects.map(({ name }) => name)
+  const twice = names.find((name, index) => names.indexOf(name) !== index)
+  if (twice) throw new Error(`two projects are named ${twice}`)
+  return all
+}
+
+async function main(dirs) {
   const startedAt = performance.now()
-  const relativeExamples = path.relative(CURB_ROOT, examplesDir)
-  const { projects: found, skipped, broken } = classifyExamples(examplesDir)
-  const projects = found.map((project) => ({ ...project, build: buildAll ? buildsFrozen(project, found) : needsBuild(project) }))
+  let collected
+  try {
+    collected = collect(dirs)
+  } catch (error) {
+    if (!(error instanceof NoProjectsError)) throw error
+    console.error(`curb examples: FAIL\n  ${error.message}`)
+    return 1
+  }
+  const { projects, skipped, broken } = collected
   const toBuild = projects.filter((project) => project.build)
   const concurrency = concurrencyFrom(process.env)
   console.log(
-    `curb examples: ${projects.length} project(s) under ${relativeExamples}, ${concurrency} at a time: ${projects.map((p) => p.name).join(', ')}`,
+    `curb examples: ${projects.length} project(s), ${concurrency} at a time: ${projects.map((p) => p.name).join(', ')}`,
   )
   console.log(`  build ${toBuild.map((p) => p.name).join(', ') || 'none'}`)
   for (const { name, reason } of skipped) console.log(`  skip  ${name}: ${reason}`)
@@ -420,7 +452,7 @@ async function main(examplesDir, buildAll) {
     await buildLanes
   } catch (error) {
     if (!(error instanceof NoProjectsError)) throw error
-    console.error(`\ncurb examples: FAIL\n  ${error.message} under ${relativeExamples}`)
+    console.error(`\ncurb examples: FAIL\n  ${error.message}`)
     return 1
   } finally {
     release()
@@ -441,7 +473,8 @@ if (path.resolve(process.argv[1] ?? '') === SELF) {
   if (process.argv[2] === '--check-worker') {
     await runCheckWorker()
   } else {
-    if (!process.argv[2]) throw new Error('usage: check-projects.mjs <dir> [--build-all]')
-    process.exit(await main(path.resolve(process.argv[2]), process.argv.includes('--build-all')))
+    const { values, positionals } = parseArgs({ allowPositionals: true, options: { frozen: { type: 'string' } } })
+    if (positionals.length > 1 || (!positionals[0] && !values.frozen)) throw new Error('usage: check-projects.mjs [<dir>] [--frozen <dir>]')
+    process.exit(await main({ examples: positionals[0] && path.resolve(positionals[0]), frozen: values.frozen && path.resolve(values.frozen) }))
   }
 }

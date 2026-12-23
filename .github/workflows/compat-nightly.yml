@@ -75,10 +75,6 @@ jobs:
               GOGC: 'off'
             run: nice -n 19 npm run check:examples
           - env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-              GOGC: 'off'
-            run: nice -n 19 npm run check:compat
-          - env:
               GOGC: 'off'
             run: |
               failed=0
@@ -118,8 +114,7 @@ jobs:
               path: |
                 node_modules
                 packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-arm64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -129,9 +124,7 @@ jobs:
                 vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{linux,win32} node_modules/onnxruntime-node/bin/napi-v*/darwin/x64
+        run: node scripts/install-tested-packages.mjs
       - if: ${{ steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -139,8 +132,7 @@ jobs:
           path: |
             node_modules
             packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-arm64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - parallel:
           - id: framework
             run: npm test --workspace packages/framework
@@ -184,8 +176,7 @@ jobs:
               path: |
                 node_modules
                 packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -193,15 +184,16 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # From here on, node and npm are 22.12's.
+      # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
+      # the runner's own temp folder is on the slower system disk.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
-        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+        run: |
+          echo "$NODE_DIR" >> "$GITHUB_PATH"
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+        run: node scripts/install-tested-packages.mjs
       - run: node --version | grep -F v22.12.
       - parallel:
           - run: npm test --workspace packages/framework

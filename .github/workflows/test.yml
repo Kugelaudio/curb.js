@@ -6,9 +6,9 @@ name: test
 # framework and scaffolder suites; publish.yml's windows job runs the rest of the two before a release.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
-# affect (scripts/affected.mjs), except that framework source never asks for examples, compat, smoke
+# affect (scripts/affected.mjs), except that framework source never asks for examples, smoke
 # or package, and a change inside the framework, not its public surface, not for browser either. A
-# push to main runs unit tests only: every suite but those four, browser and scaffolders, and of the
+# push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
 # framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
 # fails; a dispatch runs everything. Of what a run asks for,
 # a check runs only when no green result exists for the hash of its inputs. A check that passes
@@ -151,7 +151,7 @@ jobs:
       # examples may run beside smoke: it leaves the projects smoke builds to it (check-projects.mjs).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
-      # compat, smoke, examples and package do nothing but compute, so they run at the lowest priority:
+      # smoke, examples and package do nothing but compute, so they run at the lowest priority:
       # the framework suite plays voice calls in real time and gets a core whenever it asks for one.
       # GOGC=off keeps esbuild, a Go program that lives for one build here, from collecting garbage: a
       # third less CPU per bundle for about 200 MB more memory. Not for the framework suite, whose
@@ -199,13 +199,6 @@ jobs:
           nice -n 19 npm run smoke:examples || failed=1
           wait "$self_host" || failed=1
           exit "$failed"
-      - id: compat
-        background: true
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' compat ') }}
-        env:
-          CURB_EXAMPLES_CONCURRENCY: '2'
-          GOGC: 'off'
-        run: nice -n 19 npm run check:compat
       - id: examples
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
@@ -287,13 +280,6 @@ jobs:
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
             with:
               name: pass-${{ steps.decide.outputs.key_smoke }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-          - if: ${{ !cancelled() && steps.compat.outcome == 'success' }}
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_compat }}
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
@@ -445,8 +431,7 @@ jobs:
               path: |
                 node_modules
                 packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -454,15 +439,16 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # From here on, node and npm are 22.12's.
+      # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
+      # the runner's own temp folder is on the slower system disk.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
-        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+        run: |
+          echo "$NODE_DIR" >> "$GITHUB_PATH"
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - id: install
         if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+        run: node scripts/install-tested-packages.mjs
       - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -470,8 +456,7 @@ jobs:
           path: |
             node_modules
             packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - run: node --version | grep -F v22.12.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"

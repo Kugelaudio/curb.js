@@ -120,8 +120,8 @@ Key seams:
 npm install        # once at the repo root (links workspaces + the framework bin)
 npm run dev        # curb dev on examples/insurance-agent (everything on http://127.0.0.1:4000)
 npm test           # framework package suite (vitest, hermetic via the fixture project)
-npm run check:examples  # curb check on every example, curb build where no other build covers it
-npm run check:compat    # curb check + curb build on projects frozen from older releases (compat/README.md)
+npm run check:examples  # curb check on every example and frozen project, curb build where no other build covers it
+npm run check:compat    # the frozen projects alone: check each, build the oldest (compat/README.md)
 npm run check:browser   # the static browser build on the starter project
 npm run smoke:examples  # self-host-sip and mastra-brain: settings, SIP setup and a scripted call, no keys
 node scripts/npm-package.mjs <version> <out-dir>  # the tarballs npm receives
@@ -235,8 +235,9 @@ edit a frozen project to make it pass.
   and keep the CI rows covering it: pull requests and `main` run the floor (Node 22.12), and
   `publish.yml` and `compat-nightly.yml` add Node 24, every major the README promises. Windows runs
   the framework's unit tests at the merge gate and its integration tests in those two workflows.
-  What does not depend on the system runs in CI on Linux only: the sound tests (`SOUND_TESTS` in
-  `scripts/ci-graph.mjs`), builds on a dependency layer, and the scaffolder's template check.
+  What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
+  `LINUX_TESTS` in `scripts/ci-graph.mjs`, and the scaffolder's tests of what its files say
+  (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux too.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3

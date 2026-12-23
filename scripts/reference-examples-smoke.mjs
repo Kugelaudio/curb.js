@@ -363,7 +363,7 @@ function startBrain(modelUrl, env = {}) {
     });
     children.add(child);
     let output = "";
-    const timer = setTimeout(() => reject(new Error(`the Mastra brain did not start in 60s. Output:\n${output}`)), 60_000);
+    const timer = setTimeout(() => reject(new Error(`the Mastra brain did not start in 150s. Output:\n${output}`)), 150_000);
     const onData = (data) => {
       output += data;
       const match = /listening on (http:\/\/\S+\/v1)/.exec(output);

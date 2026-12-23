@@ -7,7 +7,7 @@
 // runner deciding.
 //
 // What a pull request asks for: the suites its changes can affect, except that a framework source
-// change never asks for the ones that build or pack whole projects (examples, compat, smoke,
+// change never asks for the ones that build or pack whole projects (examples, smoke,
 // package), and one inside the framework (not its public surface) does not ask for the browser build
 // either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
 // for each of them before anything is tagged; Node 24 Linux and macOS run in
@@ -30,7 +30,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, needsIsolation, PACKAGE, reached, skipsSoundTests, SMOKE_TEST, SMOKE_TRIGGER, SOUND_TESTS, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, needsIsolation, PACKAGE, reached, skipsLinuxTests, SMOKE_TEST, SMOKE_TRIGGER, LINUX_TESTS, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -47,7 +47,7 @@ export const inputSuite = (suite) => (suite === "types" ? "framework" : suite);
  * skips wrongly. */
 const PACKAGES = /^packages\//;
 /** Non-test files under packages/: framework test files, test fixtures, and vitest.config.ts are
- * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, compat, smoke,
+ * excluded from `tsconfig.dist.json` and never read by scaffolders, examples, smoke,
  * browser, or package suites (the `framework`, `types`, and `scripts` suites still hash
  * all of packages/). create-curb's tests are not published either; only `scaffolders` runs them. */
 const PACKAGES_RUNTIME = /^(?!packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$|packages\/create-curb\.js\/test\/)packages\//;
@@ -55,8 +55,7 @@ export const READS = {
   framework: [PACKAGES],
   scaffolders: [PACKAGES_RUNTIME, /^packages\/create-curb\.js\/test\//],
   scripts: [/./],
-  examples: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
-  compat: [PACKAGES_RUNTIME, /^compat\//, /^scripts\//],
+  examples: [PACKAGES_RUNTIME, /^examples\//, /^compat\//, /^scripts\//],
   smoke: [PACKAGES_RUNTIME, /^examples\//, /^scripts\//],
   browser: [PACKAGES_RUNTIME, /^scripts\//],
   package: [PACKAGES_RUNTIME, /^scripts\//],
@@ -110,7 +109,7 @@ export function gitEntries(cwd = process.cwd()) {
 
 /** The suites built on the framework, which a framework-internal change does not ask for on a pull
  * request. */
-export const DEPENDENTS = ["scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"];
+export const DEPENDENTS = ["scaffolders", "scripts", "examples", "smoke", "browser", "package"];
 
 /** What a project sees of the framework: its entry points and public API, its manifest and its CLI
  * shim. A change here asks for the suites built on it on a pull request too. */
@@ -127,7 +126,7 @@ export const PUBLIC_SURFACE = [
 /** The suites that build or pack whole projects, about 100 s together. A push to main does not run
  * them, and a pull request does not ask for them because of framework source: publish.yml runs each of
  * them on the commit it publishes, and a failure blocks the publish. */
-export const RELEASE_ONLY = ["examples", "compat", "smoke", "package"];
+export const RELEASE_ONLY = ["examples", "smoke", "package"];
 
 /** The framework files whose changes wait for the release for those suites. What builds the tarball
  * (scripts/, tsconfig, the manifest, licenses) still asks for them on the pull request. */
@@ -167,9 +166,9 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
-/** `files` (relative to the package) without the sound tests, on a runner that leaves them to Linux. */
-export function heardHere(files, { job }) {
-  const skipped = job === "windows" && skipsSoundTests({ ci: true, platform: "win32" }) ? SOUND_TESTS : [];
+/** `files` (relative to the package) without LINUX_TESTS, on a runner that leaves them to Linux. */
+export function runsHere(files, { job }) {
+  const skipped = job === "windows" && skipsLinuxTests({ ci: true, platform: "win32" }) ? LINUX_TESTS : [];
   return files.filter((file) => !skipped.includes(`${PACKAGE}${file}`));
 }
 
@@ -236,7 +235,7 @@ export function splitByIsolation(files, read, allTests = testFiles().map((path) 
  * floor (Node 22.12), with native Windows framework and scaffolder checks. Node 24 Linux and
  * macOS run in compat-nightly.yml. */
 export function checksFor({ event }) {
-  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "compat", "smoke", "browser", "package"].map(
+  const linux = ["framework", "types", "scaffolders", "scripts", "examples", "smoke", "browser", "package"].map(
     (suite) => ({ suite, job: "linux", runsOn: "ubuntu-24.04", node: "22.12" }),
   );
   const website = [{ suite: "website", job: "website", runsOn: "ubuntu-24.04", node: "24" }];
@@ -408,12 +407,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
     const job = process.env.CI_JOB;
-    frameworkUnitFiles = heardHere(groups.unit, { job });
-    frameworkIntegrationFiles = groups.integration;
+    frameworkUnitFiles = runsHere(groups.unit, { job });
+    frameworkIntegrationFiles = runsHere(groups.integration, { job });
     if (changed) {
       const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
-      frameworkFiles = heardHere(files, { job });
-      frameworkSplit = { shared: heardHere(shared, { job }), isolated: heardHere(isolated, { job }) };
+      frameworkFiles = runsHere(files, { job });
+      frameworkSplit = { shared: runsHere(shared, { job }), isolated: runsHere(isolated, { job }) };
       console.log(
         `framework: ${picked} of ${total} test files reach the change; ` +
           `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests in the release`,
@@ -423,7 +422,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (pushed) {
       frameworkFiles = pushed;
       frameworkSplit = splitByIsolation(pushed);
-      console.log(`framework: ${pushed.length} unit test files run here, ${groups.integration.length} integration files in the release`);
+      console.log(`framework: ${pushed.length} unit test files run here, ${frameworkIntegrationFiles.length} integration files in the release`);
     }
   }
   const trusted = process.env.GITHUB_TOKEN && process.env.CURB_PROOFS !== "off";
