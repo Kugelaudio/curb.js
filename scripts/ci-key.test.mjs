@@ -5,8 +5,8 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { ISOLATED_BY_NAME, skipsSoundTests, SOUND_TESTS } from "./ci-graph.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, heardHere, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -210,6 +210,21 @@ test("the Windows tests a pull request leaves out run before every release and e
   for (const suite of ["framework", "create-curb.js"]) {
     assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
   }
+});
+
+test("the sound tests run on Linux with the Node floor, at the merge gate, and nowhere else in CI", () => {
+  for (const path of SOUND_TESTS) assert.ok(existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))), path);
+  assert.equal(skipsSoundTests({ ci: true, platform: "linux", node: "22.12.0" }), false);
+  assert.equal(skipsSoundTests({ ci: true, platform: "linux", node: "24.1.0" }), true);
+  assert.equal(skipsSoundTests({ ci: true, platform: "darwin", node: "22.12.0" }), true);
+  assert.equal(skipsSoundTests({ ci: false, platform: "darwin", node: "24.1.0" }), false);
+  const { unit } = frameworkFileGroups();
+  const sound = SOUND_TESTS.map((path) => path.slice("packages/framework/".length));
+  assert.deepEqual(sound.filter((file) => !unit.includes(file)), [], "the merge gate runs the unit tests");
+  // A list vitest.config.ts excludes whole would end the Windows step with "no test files".
+  assert.deepEqual(heardHere(sound, { job: "windows" }), []);
+  assert.deepEqual(heardHere(sound, { job: "linux" }), sound);
+  assert.equal(heardHere(unit, { job: "windows" }).length, unit.length - sound.length);
 });
 
 test("the Windows jobs hand vitest its file list without cmd.exe, within what Windows takes", () => {

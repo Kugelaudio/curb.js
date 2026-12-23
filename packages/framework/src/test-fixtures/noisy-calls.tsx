@@ -29,12 +29,15 @@ import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
  * every case would be busy all the time and its calls would fall behind.
  *
  * Which cases run where:
- * - With the guard on, every room is heard once, by one of the two files: the noise guard does not
- *   know what kind of call it is on. Both files hear some rooms of the agent's own voice and every
- *   interruption, because the echo guard beside it does tell the two apart.
- * - Without the guard each file hears one room of each kind that can differ there (no words, words,
- *   the agent's own voice) and three interruptions: a call without it takes the same path for every
- *   room, so more of them would only repeat it.
+ * - With the guard on, every kind of room is heard twice and every interruption once, shared out
+ *   between the two files: the noise guard does not know what kind of call it is on. Both files
+ *   hear the agent's own voice, a stop word and a sentence, because the echo guard beside it does
+ *   tell the two apart.
+ * - Without the guard each file plays one room with words in it, whose words must reach the agent
+ *   there, and one interruption: a call without it takes the same path for every room.
+ * That is twelve cases a file, what vitest.config.ts lets one worker run together (maxConcurrency),
+ * so a file takes as long as one call. CI runs both on one platform (SOUND_TESTS in
+ * scripts/ci-graph.mjs).
  */
 
 process.on("unhandledRejection", (reason) => {
@@ -47,7 +50,7 @@ const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn,
 const TURN_MS = 10_000;
 /** How long to look for a turn that must not come. Without the guard the same turn is there
  * within half a second. */
-const NO_TURN_MS = 1500;
+const NO_TURN_MS = 1000;
 const reply = speech(AGENT, 11, 5000);
 const replyAudio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
 /** The detector, loaded once: calls on one runner share it too, each with a stream of its own. */
@@ -180,9 +183,9 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     const guarded = guard === "on";
     /** Whether this file hears the room (see the top of the file). */
     const heardHere = (kind: number, seed: number) =>
-      guarded ? (kind + seed) % 2 === (path === "browser" ? 0 : 1) : seed === 1 && [0, 1, backgrounds.length - 1].includes(kind);
+      guarded ? (kind + seed) % 2 === (path === "browser" ? 0 : 1) : kind === 1 && seed === 1;
     const rooms = backgrounds.flatMap(([name, words, make], kind) =>
-      [1, 2, 3].filter((seed) => heardHere(kind, seed)).map((seed) => [`${name} (room ${seed})`, words, make, seed] as const),
+      [1, 2].filter((seed) => heardHere(kind, seed)).map((seed) => [`${name} (room ${seed})`, words, make, seed] as const),
     );
 
     it.concurrent.each(rooms)(
@@ -205,10 +208,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
           results.push({ guard, path, case: _name, kind: "background", stopped, callerTurns, latencyMs: null, stoppedByFinal });
           expect(stopped).toBe(false);
-          // On a browser call the echo guard may recognise the agent's voice even this distorted,
-          // depending on the run's timing, and then rightly drops the words.
-          const mayBeDropped = path === "browser" && _name.startsWith(ECHO);
-          expect(words && !guarded ? (mayBeDropped ? [0, 1] : [1]) : [0]).toContain(callerTurns);
+          expect(callerTurns).toBe(words && !guarded ? 1 : 0);
         } finally {
           await ctx.cleanup();
         }
@@ -229,9 +229,11 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       ["a stop word over keyboards and a colleague 15 dB below", 1, voice(35, 420), (seed) => mixed(office(2500, seed), atLevel(colleague(COLLEAGUES[0]!, 2500, seed), OPENING, -15)), 1],
       ["a sentence over a room of four people 15 dB below", 1, voice(36, 1600), (seed) => atLevel(babble(2500, 4, seed), OPENING, -15), 1],
     ];
+    // They come in pairs, a stop word and a sentence: each file takes one of every pair, and as
+    // many stop words as sentences.
     const interruptions = guarded
-      ? everyInterruption
-      : everyInterruption.filter(([name]) => ["a short stop word", "a quiet caller's sentence", "a sentence over a room of four people 15 dB below"].includes(name));
+      ? everyInterruption.filter((_, index) => [0, 3].includes(index % 4) === (path === "browser"))
+      : everyInterruption.slice(0, 1);
 
     const onsetMs = 400;
     const interruption = (...[name, level, words, background, drop]: (typeof interruptions)[number]) =>

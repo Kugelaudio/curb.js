@@ -3,6 +3,7 @@
 // that writes something its framework refuses, such as a model it does not take, fails here
 // instead of in a new project's first run. The projects are checked by one process
 // (check-projects-once.mjs); the `curb` command itself is covered by the framework's CLI tests.
+// Types and rendered text are the same on every system, so CI checks them on Linux only.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +23,9 @@ const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => name !== "KUGELAUDIO_API_KEY" && !name.startsWith("LIVEKIT_") && !name.startsWith("CURB_")),
 );
 
-describe("template checks", () => {
+const skip = Boolean(process.env.GITHUB_ACTIONS) && process.platform !== "linux";
+
+describe("template checks", { skip }, () => {
   const templates = readdirSync(join(pkg, "templates"));
   // Inside the repository, so the projects resolve curb, react and the rest from its node_modules.
   const root = mkdtempSync(join(repo, ".template-check-"));

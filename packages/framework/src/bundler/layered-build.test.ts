@@ -78,6 +78,10 @@ register(new URL("./hooks.mjs", import.meta.url));
 /** Whether this Node can stand in for a package a dependency layer lacks (22.15 and later). */
 const hasStandIns = "registerHooks" in nodeModule;
 
+/** Whether to build on a dependency layer as well. Only a hosted builder does that, and it runs
+ * Linux, so CI's macOS and Windows runs stop at the full build, its manifest and its runner. */
+const buildsOnLayer = !process.env.GITHUB_ACTIONS || process.platform === "linux";
+
 /** The one JSON line an escape prints on stderr. */
 const escapeLines = (stderr: string): unknown[] =>
   stderr
@@ -113,26 +117,6 @@ function linkOrCopy(source: string, target: string): void {
   }
 }
 
-/** Fast directory copy that hardlinks files under node_modules and copies source files normally. */
-function clonePrunedProject(sourceRoot: string, targetRoot: string, keepNodeModules?: Set<string>): void {
-  const dirs = new Set<string>();
-  const ensureDir = (dir: string) => {
-    if (dirs.has(dir)) return;
-    mkdirSync(dir, { recursive: true });
-    dirs.add(dir);
-  };
-  for (const file of listFiles(sourceRoot)) {
-    const rel = relative(sourceRoot, file);
-    const first = rel.split(sep)[0];
-    if (first === ".curb") continue;
-    if (first === "node_modules" && keepNodeModules && !keepNodeModules.has(toPosix(rel))) continue;
-    const dst = join(targetRoot, rel);
-    ensureDir(dirname(dst));
-    if (first === "node_modules") linkOrCopy(file, dst);
-    else cpSync(file, dst, { dereference: true });
-  }
-}
-
 /** Apply an edit to `root`, returning the function that undoes it. */
 const edit = (root: string, path: string, next: (current: string) => string): (() => void) => {
   const absolute = join(root, path);
@@ -145,8 +129,7 @@ const edit = (root: string, path: string, next: (current: string) => string): ((
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
 let descriptorPath: string;
-let materializedPromise: Promise<void>;
-let cliEscapePromise: Promise<void>;
+let materializedPromise: Promise<void> | undefined;
 const execFileAsync = promisify(execFile);
 
 /** Native recursive delete avoids walking tens of thousands of hardlinked node_modules entries
@@ -321,7 +304,7 @@ async function runMaterializedBuild(): Promise<void> {
       return;
     }
     // 0, not 75: the declarations were read without a fallback to a full install.
-    // (Stand-in link-error escapes are covered by declarations.test.ts + the CLI exit-75 test below.)
+    // (Stand-in link-error escapes are covered by declarations.test.ts, exit 75 by the Node floor.)
     expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(0);
     const written = listFiles(outDir).map((file) => toPosix(relative(outDir, file)));
     expect(written).toContain(MANIFEST_FILENAME);
@@ -362,46 +345,17 @@ beforeAll(async () => {
   descriptorPath = join(outRoot, "descriptor.json");
   writeFileSync(descriptorPath, JSON.stringify(descriptor));
 
-  // The materialized build and CLI escape check copy their fixtures synchronously
-  // before pruning projectRoot's node_modules.
-  const keep = new Set(descriptor.buildInputs.inputs);
-  materializedPromise = runMaterializedBuild();
-  materializedPromise.catch(() => {});
-  // On Node < 22.15 (`!hasStandIns`), `runMaterializedBuild()` already exercises the full CLI
-  // exit-75 escape path (including single-line JSON stderr and leaving `sentinel` in `--out`
-  // untouched), so only Node >= 22.15 (where the materialized build succeeds) needs a second CLI
-  // escape build.
-  cliEscapePromise = hasStandIns
-    ? (async () => {
-        const escapeProject = mkdtempSync(join(frameworkRoot, "src", "test-fixtures", "layer-escape-"));
-        clonePrunedProject(projectRoot, escapeProject, keep);
-        edit(escapeProject, AGENT, (text) => `import "layer-unused";\n${text}`);
-        const outDir = join(outRoot, "cli-out");
-        mkdirSync(outDir, { recursive: true });
-        writeFileSync(join(outDir, "sentinel"), "left alone\n");
-        try {
-          const child = await runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
-            cwd: escapeProject,
-          });
-          expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(75);
-          const lines = child.stderr.split("\n").filter((line) => line.length > 0);
-          expect(lines).toHaveLength(1);
-          expect(JSON.parse(lines[0])).toEqual({
-            code: "layer_escape",
-            reason: "unresolved_import",
-            path: "layer-unused",
-          });
-          expect(readdirSync(outDir)).toEqual(["sentinel"]);
-        } finally {
-          removeInBackground(escapeProject);
-        }
-      })()
-    : materializedPromise;
-  cliEscapePromise.catch(() => {});
-
-  // Prune projectRoot's node_modules to the recorded build inputs so the pruned-tree check runs cleanly.
-  for (const file of listFiles(join(projectRoot, "node_modules"))) {
-    if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
+  // Copies its fixture synchronously, before projectRoot's node_modules is pruned below.
+  if (buildsOnLayer) {
+    materializedPromise = runMaterializedBuild();
+    materializedPromise.catch(() => {});
+  }
+  // Prune projectRoot's node_modules to the recorded build inputs, for the hit build below.
+  if (buildsOnLayer && !hasStandIns) {
+    const keep = new Set(descriptor.buildInputs.inputs);
+    for (const file of listFiles(join(projectRoot, "node_modules"))) {
+      if (!keep.has(toPosix(relative(projectRoot, file)))) rmSync(file);
+    }
   }
   // Start the deadline after the synchronous fixture copies and pruning so the
   // parent's event loop is free to receive the child process's readiness output.
@@ -414,7 +368,7 @@ beforeAll(async () => {
 }, 600_000);
 
 afterAll(async () => {
-  await Promise.allSettled([managedRunnerOutput, materializedPromise, cliEscapePromise]);
+  await Promise.allSettled([managedRunnerOutput, materializedPromise]);
   // Finish child-directory removals inside outRoot before removing outRoot itself so two `rm -rf`
   // processes do not race over the same directory tree.
   await Promise.allSettled(deferredRemovals);
@@ -628,26 +582,25 @@ describe("curb build --emit-layers", () => {
   });
 });
 
-describe("curb build --dependency-layer", () => {
-  it.concurrent("runs against a project node_modules pruned to the recorded build inputs", () => {
-    expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
-    expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
-  });
-
-  // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; here we verify the
-  // CLI's exit-75 escape contract end to end in a hardlinked sibling copy started in beforeAll.
-  it.concurrent("exits 75 from the CLI with one stderr JSON line and leaves --out untouched", async () => {
-    await cliEscapePromise;
-  }, 180_000);
-
-  it.concurrent("builds from a tree materialized from EXACTLY the recorded inputs and treats changed mcp.servers.json as app content", async () => {
+// The CLI build from the recorded inputs alone ends one of two ways. With stand-ins it succeeds with
+// the manifest of the full build, byte for byte. Without them (the Node floor) it escapes, so there a
+// second build, on a tree that still holds the natives, compares the bytes. CI runs both Nodes.
+describe.runIf(buildsOnLayer)("curb build --dependency-layer", () => {
+  // Every findLayerEscape rule is unit-tested in layer-escape.test.ts; the Node floor verifies the
+  // CLI's exit-75 contract here, end to end.
+  const outcome = hasStandIns
+    ? "builds the full build's manifest, with a changed mcp.servers.json as app content,"
+    : "exits 75 with one stderr JSON line and leaves --out untouched";
+  it.concurrent(`${outcome} from a tree materialized from EXACTLY the recorded inputs`, async () => {
     await materializedPromise;
   }, 300_000);
 
   // `emitted` traced and copied everything itself, so equal bytes here prove both that a build
   // repeats and that a build on a dependency layer changes nothing.
-  it.concurrent("produces the same bundle bytes and treeDigest as the build that emitted the layer", async () => {
+  it.runIf(!hasStandIns).concurrent("produces the same bundle bytes and treeDigest from the pruned project as the build that emitted the layer", async () => {
+    expect(existsSync(join(projectRoot, "node_modules/layer-unused/index.js"))).toBe(false);
+    expect(existsSync(join(projectRoot, "node_modules/layer-foo/README.md"))).toBe(false);
+    expect(existsSync(join(projectRoot, "node_modules/layer-foo/index.js"))).toBe(true);
     const out = join(outRoot, "repro-hit");
     const build = await runCurbBuild({ projectRoot, outDir: out, dependencyLayer: descriptorPath });
     expect(build.treeDigest).toBe(emitted.treeDigest);

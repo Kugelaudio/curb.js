@@ -119,7 +119,7 @@ jobs:
                 node_modules
                 packages/*/node_modules
                 examples/*/node_modules
-              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-arm64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -129,7 +129,9 @@ jobs:
                 vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
+          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{linux,win32} node_modules/onnxruntime-node/bin/napi-v*/darwin/x64
       - if: ${{ steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -138,7 +140,7 @@ jobs:
             node_modules
             packages/*/node_modules
             examples/*/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-arm64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - parallel:
           - id: framework
             run: npm test --workspace packages/framework
@@ -200,12 +202,6 @@ jobs:
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
-      - name: TEMPORARY Defender state
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled | Format-List
-          Get-MpPreference | Select-Object DisableRealtimeMonitoring,ExclusionPath | Format-List
       - run: node --version | grep -F v22.12.
       - parallel:
           - run: npm test --workspace packages/framework

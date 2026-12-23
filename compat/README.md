@@ -7,7 +7,7 @@ Never edit a project here to make it pass. A failure means real projects break t
 | Project | From |
 | --- | --- |
 | `1.4.33` | the default scaffold of the oldest release that still passes |
-| `1.14.1` | the default scaffold of a recent release |
+| `1.14.1` | the default scaffold of a recent release; checked only, since `1.14.1-insurance` builds the same release |
 | `1.14.1-insurance` | `examples/insurance-agent`, which uses more of the API than a scaffold |
 
 Projects from before 1.4.33 fail with `AGENT_HOME_SKILL_REMOVED`, which names the fix.

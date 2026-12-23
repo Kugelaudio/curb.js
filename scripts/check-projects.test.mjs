@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   NoProjectsError,
   SMOKE_BUILDS,
+  buildsFrozen,
   checkProjects,
   classifyExamples,
   concurrencyFrom,
@@ -70,6 +71,13 @@ test('a project is built only for what no other build bundles', (t) => {
   writeFileSync(path.join(root, 'plain/src/agent/agent.tsx'), 'import { Agent } from "curb"')
   writeFileSync(path.join(root, 'orchestrated/src/agent/agent.tsx'), 'import { startCall } from "curb/orchestration"')
   assert.deepEqual(classifyExamples(root).projects.filter(needsBuild).map((p) => p.name), ['orchestrated', 'own-dependency'])
+})
+
+test('of a release frozen twice, the fuller project is built and both are checked', () => {
+  const { projects } = classifyExamples(fileURLToPath(new URL('../compat/projects', import.meta.url)))
+  const built = projects.filter((project) => buildsFrozen(project, projects)).map((p) => p.name)
+  assert.deepEqual(projects.map((p) => p.name).filter((name) => !built.includes(name)), ['1.14.1'])
+  assert.ok(built.includes('1.14.1-insurance'))
 })
 
 // check:examples runs beside the smoke suite and leaves these builds to it. A smoke script that drops

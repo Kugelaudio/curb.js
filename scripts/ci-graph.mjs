@@ -266,6 +266,23 @@ export const RELEASE_ONLY_TESTS = {
   [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
 };
 
+/** Tests of what the voice pipeline makes of sound: calls played in real time and numeric work on
+ * samples, a third of the framework suite's time between them. The sound is made from numbers and
+ * nothing here depends on the system or the Node version, so CI runs them once, on Linux with the
+ * Node floor: at the merge gate, on main and in publish.yml's suites job. The real detector still
+ * loads on every platform, in layered-build.test.ts's runner. */
+export const SOUND_TESTS = [
+  `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
+];
+
+/** Whether a run leaves SOUND_TESTS to another one. Outside CI a run is somebody's own: it has all. */
+export function skipsSoundTests({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
+  return ci && !(platform === "linux" && node.startsWith("22."));
+}
+
 const integrationCache = new Map();
 const codeTargetsCache = new Map();
 

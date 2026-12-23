@@ -30,7 +30,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, needsIsolation, PACKAGE, reached, skipsSoundTests, SMOKE_TEST, SMOKE_TRIGGER, SOUND_TESTS, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -165,6 +165,12 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
     else unit.push(rel);
   }
   return { unit, integration };
+}
+
+/** `files` (relative to the package) without the sound tests, on a runner that leaves them to Linux. */
+export function heardHere(files, { job }) {
+  const skipped = job === "windows" && skipsSoundTests({ ci: true, platform: "win32" }) ? SOUND_TESTS : [];
+  return files.filter((file) => !skipped.includes(`${PACKAGE}${file}`));
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
@@ -401,18 +407,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
   if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
-    frameworkUnitFiles = groups.unit;
+    const job = process.env.CI_JOB;
+    frameworkUnitFiles = heardHere(groups.unit, { job });
     frameworkIntegrationFiles = groups.integration;
     if (changed) {
       const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
-      frameworkFiles = files;
-      frameworkSplit = { shared, isolated };
+      frameworkFiles = heardHere(files, { job });
+      frameworkSplit = { shared: heardHere(shared, { job }), isolated: heardHere(isolated, { job }) };
       console.log(
         `framework: ${picked} of ${total} test files reach the change; ` +
           `${unit} unit tests run here${smoke ? " with the CLI smoke test" : ""}, the integration tests in the release`,
       );
     }
-    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: groups.unit });
+    const pushed = pushedFrameworkFiles({ event, changed, named: suites, unit: frameworkUnitFiles });
     if (pushed) {
       frameworkFiles = pushed;
       frameworkSplit = splitByIsolation(pushed);

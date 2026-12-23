@@ -235,6 +235,8 @@ edit a frozen project to make it pass.
   and keep the CI rows covering it: pull requests and `main` run the floor (Node 22.12), and
   `publish.yml` and `compat-nightly.yml` add Node 24, every major the README promises. Windows runs
   the framework's unit tests at the merge gate and its integration tests in those two workflows.
+  What does not depend on the system runs in CI on Linux only: the sound tests (`SOUND_TESTS` in
+  `scripts/ci-graph.mjs`), builds on a dependency layer, and the scaffolder's template check.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3

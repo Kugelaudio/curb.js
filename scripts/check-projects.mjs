@@ -29,7 +29,8 @@
 // the framework with it, and an agent that imports nothing but the framework's main entries bundles
 // the same modules as examples/insurance-agent. So a project is built only when it has a dependency
 // of its own or imports curb/orchestration, and not when a smoke script builds it (SMOKE_BUILDS).
-// compat/projects/ is built whole (--build-all): the older project shape is what it tests.
+// compat/projects/ is built too (--build-all): the older project shape is what it tests. Of two
+// projects frozen from one release, "<version>" and "<version>-<more>", only the second is built.
 //
 // Every example gets its commands even after a failure, so one CI run names every
 // broken example. Exit code is 1 when any command failed, any project is broken, or
@@ -82,6 +83,12 @@ export function needsBuild({ name, dir }) {
   return readdirSync(path.join(dir, 'src'), { recursive: true })
     .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
     .some((file) => /['"]curb\/orchestration['"]/.test(readFileSync(path.join(dir, 'src', file), 'utf8')))
+}
+
+/** Whether --build-all builds a project: not the plain scaffold of a release whose fuller project
+ * is frozen beside it, because that one's bundle holds the same framework and more of its API. */
+export function buildsFrozen({ name }, projects) {
+  return !projects.some((other) => other.name.startsWith(`${name}-`))
 }
 
 export class NoProjectsError extends Error {}
@@ -348,7 +355,7 @@ async function main(examplesDir, buildAll) {
   const startedAt = performance.now()
   const relativeExamples = path.relative(CURB_ROOT, examplesDir)
   const { projects: found, skipped, broken } = classifyExamples(examplesDir)
-  const projects = found.map((project) => ({ ...project, build: buildAll || needsBuild(project) }))
+  const projects = found.map((project) => ({ ...project, build: buildAll ? buildsFrozen(project, found) : needsBuild(project) }))
   const toBuild = projects.filter((project) => project.build)
   const concurrency = concurrencyFrom(process.env)
   console.log(
