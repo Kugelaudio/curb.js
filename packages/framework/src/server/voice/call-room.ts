@@ -41,6 +41,24 @@ export interface VoiceCallRoom {
   onDisconnected(listener: (reason: string) => void): void;
   /** Wire `session`'s audio and transcripts to this call and start it. */
   startSession(start: CallSessionStart): Promise<void>;
+  /**
+   * The next frame of the agent's voice begins the reply `replyId` (`livekit-host/reply-audio.ts`).
+   * A call that carries the agent's voice to someone who scores it per reply tells them here,
+   * before the frame; the others need not implement it.
+   */
+  replyAudioStarting?(replyId: string): void;
+  /**
+   * The sid of the track the agent's voice is published on, the one the others on the call
+   * receive it as; undefined before it is published, and on a relay that did not name it. Only a
+   * call whose voice is published as a track (a LiveKit room, or a relay's) implements it.
+   */
+  agentAudioTrackSid?(): string | undefined;
+  /**
+   * Resolves with that sid once the track is published and its audio goes out, at once when it
+   * already is; with undefined when it never will be (the publish failed or the call closed
+   * first). Never rejects. Implemented together with `agentAudioTrackSid`.
+   */
+  agentAudioTrackPublished?(): Promise<string | undefined>;
   /** The track a phone caller hears a transfer's announcement and ringback on. */
   publishTransferTrack(): Promise<TransferAudioSink>;
   disconnect(): Promise<void>;

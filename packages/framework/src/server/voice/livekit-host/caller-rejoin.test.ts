@@ -18,7 +18,7 @@ type FakeCaller = {
 const caller = (identity: string): FakeCaller => ({ identity, info: {}, attributes: {}, trackPublications: new Map() });
 
 /** The part of a connected LiveKit room that LiveKit's real RoomIO touches. */
-function fakeRoom() {
+function fakeRoom(publishTrack = async () => ({ sid: "TR_agent", waitForSubscription: async () => {} })) {
   const remoteParticipants = new Map<string, FakeCaller>();
   const room = Object.assign(new EventEmitter(), {
     isConnected: true,
@@ -27,7 +27,7 @@ function fakeRoom() {
     localParticipant: {
       identity: "agent",
       sid: "PA_agent",
-      publishTrack: async () => ({ sid: "TR_agent", waitForSubscription: async () => {} }),
+      publishTrack,
       streamText: async () => ({ write: async () => {}, close: async () => {} }),
       registerRpcMethod: () => {},
       setAttributes: async () => {},
@@ -120,5 +120,74 @@ describe("a caller who drops and comes back within the platform's grace", () => 
     join(caller(`${TRANSFER_TARGET_IDENTITY_PREFIX}1`));
 
     expect(session._roomIO?.linkedParticipant).toBeUndefined();
+  });
+});
+
+describe("the track a LiveKit call's replies play on", () => {
+  beforeAll(() => initializeLogger({ pretty: false, level: "silent" }));
+
+  it("is the one LiveKit's room output published the agent's voice on", async () => {
+    const call = fakeRoom();
+    call.join(caller("caller"));
+    const session = new voice.AgentSession({ llm: new CurbLLMStub() });
+    try {
+      const room = livekitCallRoom(call.room as unknown as Room, "room-1");
+      expect(room.agentAudioTrackSid?.()).toBeUndefined();
+      await room.startSession({
+        session,
+        agent: new CurbVoiceAgent({ instructions: "Test agent", async *runTurn() {} }),
+        onTypedText: async () => {},
+      });
+      // What the fake room's `publishTrack` answered when agents-js published the voice.
+      expect(room.agentAudioTrackSid?.()).toBe("TR_agent");
+    } finally {
+      await session.close();
+    }
+  });
+
+  /** A call whose agent track is published only when `publish` is called. */
+  async function latePublish() {
+    let publish!: () => void;
+    const published = new Promise<void>((resolve) => (publish = resolve));
+    const call = fakeRoom(async () => {
+      await published;
+      return { sid: "TR_late", waitForSubscription: async () => {} };
+    });
+    call.join(caller("caller"));
+    const session = new voice.AgentSession({ llm: new CurbLLMStub() });
+    const room = livekitCallRoom(call.room as unknown as Room, "room-1");
+    await room.startSession({
+      session,
+      agent: new CurbVoiceAgent({ instructions: "Test agent", async *runTurn() {} }),
+      onTypedText: async () => {},
+    });
+    return { call, session, room, publish };
+  }
+
+  it("is named once a publish that is still running when the session has started resolves", async () => {
+    const { session, room, publish } = await latePublish();
+    try {
+      expect(room.agentAudioTrackSid?.()).toBeUndefined();
+      const named = room.agentAudioTrackPublished!();
+      publish();
+      await expect(named).resolves.toBe("TR_late");
+      await expect(room.agentAudioTrackPublished!()).resolves.toBe("TR_late");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("is never named, without hanging, when the call closes before the publish", async () => {
+    const { call, session, room, publish } = await latePublish();
+    try {
+      const named = room.agentAudioTrackPublished!();
+      call.room.emit(RoomEvent.Disconnected, DisconnectReason.CLIENT_INITIATED);
+      await expect(named).resolves.toBeUndefined();
+      await expect(room.agentAudioTrackPublished!()).resolves.toBeUndefined();
+    } finally {
+      // A real room ends its pending publish when it disconnects; the fake one is told to.
+      publish();
+      await session.close();
+    }
   });
 });

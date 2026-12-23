@@ -229,7 +229,7 @@ test("--model takes any model id of KugelAudio's AI gateway, and refuses what is
 test("--llm anthropic still writes Claude and asks for its key", (t) => {
   const project = scaffold(t, ["--llm", "anthropic"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
-  assert.match(agent, /<Agent llm=\{anthropic\("claude-haiku-4-5"\)\} stt=/);
+  assert.match(agent, /<Agent llm=\{anthropic\("claude-haiku-5-5"\)\} stt=/);
   assert.match(agent, /import \{ anthropic, kugelaudio \} from "curb\/providers";/);
   assert.deepEqual(readJson(join(project, "package.json")).curb.requiredRuntimeSecrets, [
     "ANTHROPIC_API_KEY",

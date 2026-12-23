@@ -17,17 +17,24 @@ import {
 } from "./llm/types.js";
 import {
   CALL_STAYS_OPEN,
+  callKey,
   checkAnswer,
   confirmationRequest,
   confirmedCall,
   cutReadBackNote,
   declinedNote,
+  failedAfterYesNote,
+  guardVerdict,
   heldCallOf,
   heldMark,
   holdCall,
   newestReplyAsks,
   oneQuestionAtATime,
   pendingLine,
+  quickVerdict,
+  REPEAT_REFUSED,
+  repeatRefused,
+  unclearDrops,
   unclearNote,
   withConfirmNote,
   type HeldCall,
@@ -987,6 +994,8 @@ export class AgentSession {
       let outcome: ToolCallOutcome;
       let durationMs: number | undefined;
       let skill: SkillChange | undefined;
+      const repeat = !toolCall.invalid && confirms ? unaskedRepeatOf(next, toolCall) : null;
+      if (repeat) toolCall = { ...toolCall, invalid: repeatRefused(toolCall.name, repeat.message) };
       if (!toolCall.invalid && confirms) {
         // The model's call of a `confirm` tool never runs it; runLoop asks the caller.
         const hold = await holdCall(this.runtime, toolCall, this.pending);
@@ -1059,21 +1068,27 @@ export class AgentSession {
     signal: AbortSignal,
   ): AsyncGenerator<AgentTurnStreamEvent, AgentChatMessage[]> {
     const pending = this.pending!;
-    const request = confirmationRequest(pending.readBack, words);
-    const call = this.llmLog.sent(request);
-    const { verdict, failed } = await checkAnswer(this.llm, request, signal, this.llmTimeoutMs);
-    if (failed) {
-      // KEEP-JUSTIFIED: an unanswered check neither runs the action nor fails the turn: it
-      // counts as unclear (the model asks again); the cause goes to the log and the trace.
-      console.error("[curb] the confirmation check failed; the answer counts as unclear:", failed.error);
-      this.llmLog.failed(call, describeError(failed.error));
+    // A plain yes or no needs no model, and a yes that holds or changes a detail is never one.
+    let verdict = quickVerdict(words);
+    if (verdict === null) {
+      const request = confirmationRequest(pending.readBack, words);
+      const call = this.llmLog.sent(request);
+      const checked = await checkAnswer(this.llm, request, signal, this.llmTimeoutMs);
+      if (checked.failed) {
+        // KEEP-JUSTIFIED: an unanswered check neither runs the action nor fails the turn: it
+        // counts as unclear (the model asks again); the cause goes to the log and the trace.
+        console.error("[curb] the confirmation check failed; the answer counts as unclear:", checked.failed.error);
+        this.llmLog.failed(call, describeError(checked.failed.error));
+      }
+      verdict = guardVerdict(words, checked.verdict);
     }
+    signal.throwIfAborted();
     if (verdict !== "yes") {
-      if (verdict === "no") this.pending = null;
-      return this.append(
-        messages,
-        contextEvent(verdict === "no" ? declinedNote(pending, words) : unclearNote(pending, words)),
-      );
+      const note = verdict === "no" ? declinedNote(pending, words) : unclearNote(pending, words);
+      // A no drops the question, and so does the last unclear answer it takes.
+      if (verdict === "no" || unclearDrops(pending)) this.pending = null;
+      else this.pending = { ...pending, unclear: (pending.unclear ?? 0) + 1 };
+      return this.append(messages, contextEvent(note));
     }
     this.pending = null;
     const toolCall = confirmedCall(this.runtime, pending, words);
@@ -1081,6 +1096,8 @@ export class AgentSession {
     const { outcome, durationMs, skill } = await this.executeToolCall(toolCall);
     next = this.append(next, toolMessage(toolCall, outcome));
     if (!toolCall.invalid) this.reportToolRun(toolCall.name, outcome);
+    // The model never called this run itself: say plainly that it failed, so no reply claims it.
+    if (!toolCall.invalid && outcome.result.ok === false) next = this.append(next, contextEvent(failedAfterYesNote(pending)));
     yield { type: "tool", toolCall, ok: outcome.result.ok !== false, result: outcome.result, ...(durationMs === undefined ? {} : { durationMs }) };
     if (skill) yield { type: "skill", ...skill };
     // The confirmed action may be what a block acts on (the failure that hands the call off),
@@ -1260,6 +1277,38 @@ export class AgentSession {
       listener();
     }
   }
+}
+
+/**
+ * The earlier run of `toolCall` when the model repeats it without the caller asking: a call the
+ * caller's yes made with exactly this tool and input ran and succeeded in `messages`, and since
+ * then no refused repeat of it was followed by the caller's own words. Null when the call may be
+ * held for the caller's yes: it never ran, or it was refused once and the caller spoke since (the
+ * model asked whether they want it again), so a legitimate repeat (book, cancel, book again; one
+ * more of the same) costs one question more and an accidental one never runs.
+ */
+function unaskedRepeatOf(messages: readonly AgentChatMessage[], toolCall: AgentToolCallRecord): { message?: string } | null {
+  const key = callKey(toolCall.name, toolCall.input);
+  const confirmed = new Set<string>();
+  let ran: { message?: string } | null = null;
+  let refused = false;
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      for (const call of message.toolCalls ?? []) {
+        if (callKey(call.name, call.input) !== key) continue;
+        if (call.confirmedBy !== undefined && !call.invalid) confirmed.add(call.id);
+        else if (ran && call.invalid?.startsWith(REPEAT_REFUSED)) refused = true;
+      }
+    } else if (message.role === "tool" && confirmed.has(message.toolCallId) && message.result.ok !== false) {
+      ran = message.result.message === undefined ? {} : { message: message.result.message };
+      refused = false;
+    } else if (message.role === "user" && message.kind === undefined && refused) {
+      // The caller spoke after the model was told it already ran: a repeat now is theirs.
+      ran = null;
+      refused = false;
+    }
+  }
+  return ran;
 }
 
 function describeError(error: unknown): string {

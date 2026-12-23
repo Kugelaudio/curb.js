@@ -1,9 +1,11 @@
 // `curb upgrade`: repoint the project's "curb" dependency at the newest release on npm and
-// reinstall. npm's dist-tags say what is newest: `latest` for stable, `preview` for previews.
+// reinstall, then say what changed and check the project on it. npm's dist-tags say what is
+// newest: `latest` for stable, `preview` for previews.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { curbVersion } from "../version.js";
+import { refreshAgentRules } from "./agent-rules.js";
 import { rejectUnknownArguments } from "./args.js";
 
 /** An env override with no trailing slash, for a project behind a registry mirror. */
@@ -209,15 +211,47 @@ async function fetchRegistryJson(url: string, timeoutMs: number): Promise<unknow
   }
 }
 
-/** Runs `npm install` in the project and says whether it succeeded, or why not. */
-export type ProjectInstaller = (cwd: string) => { ok: true } | { ok: false; cause: string };
+const RELEASES_PAGE = "https://github.com/Kugelaudio/curb.js/releases";
+const RELEASES_API = "https://api.github.com/repos/Kugelaudio/curb.js/releases?per_page=100";
 
-const npmInstall: ProjectInstaller = (cwd) => {
-  // Through the shell: npm is a .cmd shim on Windows, which Node starts no other way.
-  const install = spawnSync("npm install", { cwd, stdio: "inherit", shell: true });
-  if (!install.error && install.status === 0) return { ok: true };
-  return { ok: false, cause: install.error ? install.error.message : `exit code ${install.status ?? "signal"}` };
+/**
+ * What changed after `current`, up to and including `latest`: each release's notes, newest first,
+ * and where to read them all. The notes are a help, never a reason to fail or hold up an upgrade,
+ * so without them (offline, GitHub's rate limit) this is the link alone.
+ */
+async function whatChanged(current: string, latest: string, timeoutMs = 5_000): Promise<string> {
+  const link = `Release notes: ${RELEASES_PAGE}`;
+  let releases: { tag_name: string; body: string | null }[];
+  try {
+    const response = await fetch(RELEASES_API, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) return link;
+    releases = (await response.json()) as typeof releases;
+  } catch {
+    // KEEP-JUSTIFIED: the link says where the notes are when GitHub does not answer.
+    return link;
+  }
+  const notes = releases
+    .map(({ tag_name, body }) => ({ version: tag_name.replace(/^v/, ""), body: (body ?? "").trim() }))
+    .filter(({ version, body }) => body !== "" && compareVersions(version, current) > 0 && compareVersions(version, latest) <= 0)
+    .sort((a, b) => compareVersions(b.version, a.version))
+    .map(({ version, body }) => `## v${version}\n${body.replace(/(\r?\n){2,}/g, "\n")}`);
+  return notes.length === 0 ? link : `What changed since v${current}:\n\n${notes.join("\n\n")}\n\n${link}`;
+}
+
+/** Runs a command in the project and says whether it succeeded, or why not. */
+export type ProjectCommand = (cwd: string, command: string) => { ok: true } | { ok: false; cause: string };
+
+const runInProject: ProjectCommand = (cwd, command) => {
+  // Through the shell: npm and npx are .cmd shims on Windows, which Node starts no other way.
+  const run = spawnSync(command, { cwd, stdio: "inherit", shell: true });
+  if (!run.error && run.status === 0) return { ok: true };
+  return { ok: false, cause: run.error ? run.error.message : `exit code ${run.status ?? "signal"}` };
 };
+
+/** Brings AGENTS.md to the installed version's rules, and says so when that changed the file. */
+function updateAgentRules(cwd: string): void {
+  if (refreshAgentRules(cwd)) console.log("AGENTS.md: updated the block of Curb rules for coding agents.");
+}
 
 /** Why a project outside npm gets no update, and the command that moves it there. */
 function notOnNpmMessage(spec: string, tag: string): string {
@@ -232,7 +266,7 @@ function notOnNpmMessage(spec: string, tag: string): string {
 export async function runUpgrade(
   args: string[],
   cwd = process.cwd(),
-  installer: ProjectInstaller = npmInstall,
+  run: ProjectCommand = runInProject,
 ): Promise<void> {
   // A typo must not read as a plain `curb upgrade`, which rewrites package.json and installs.
   rejectUnknownArguments(args, "upgrade", { flags: ["--check", "--preview"], values: {} });
@@ -270,6 +304,8 @@ export async function runUpgrade(
   const decision = resolveUpgrade({ current, latest });
   if (decision === "up-to-date") {
     console.log(`curb v${current} is up to date.`);
+    // An upgrade runs the old version's code, which may not know the block yet.
+    if (!checkOnly) updateAgentRules(cwd);
     return;
   }
   if (decision === "ahead") {
@@ -280,6 +316,7 @@ export async function runUpgrade(
   }
   if (checkOnly) {
     console.log(`curb v${current} → v${latest} is available. Run \`curb upgrade${preview ? " --preview" : ""}\` to update.`);
+    console.log(await whatChanged(current, latest));
     return;
   }
 
@@ -289,7 +326,7 @@ export async function runUpgrade(
     console.log(`curb v${latest} needs ${name} ${to}: raising ${name} from ${from} to ${to}.`);
   }
   writeFileSync(pkgPath, nextText);
-  const install = installer(cwd);
+  const install = run(cwd, "npm install");
   if (!install.ok) {
     writeFileSync(pkgPath, pkgText);
     throw new Error(
@@ -300,6 +337,17 @@ export async function runUpgrade(
   console.log(
     `curb updated: v${current} → v${latest}.${alsoRaised} The agent docs in node_modules/curb/docs/agent-guide/ were updated with it.`,
   );
+  updateAgentRules(cwd);
+  console.log(`${await whatChanged(current, latest)}\n`);
+
+  // The version just installed checks the project, so its own diagnostics say what to change.
+  const check = run(cwd, "npx --no-install curb check");
+  if (!check.ok) {
+    throw new Error(
+      `curb v${latest} is installed, but \`curb check\` failed on this project (${check.cause}). Fix what it reports above, run \`npx curb check\` again, then \`npx curb test\`.`,
+    );
+  }
+  console.log("Next: run `npx curb test` to see that the agent still behaves as you expect.");
 }
 
 /**

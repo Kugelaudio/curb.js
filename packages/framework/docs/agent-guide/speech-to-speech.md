@@ -44,8 +44,8 @@ and `baseURL` for another endpoint on the same protocol. `kugelaudio.s2s()` and 
 
 ```tsx
 <Agent llm={kugelaudio.llm()} s2s={kugelaudio.s2s({ language: "de-DE", voice: 1887, verbatim: true })}>
-<Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.live()}>
-<Agent llm={anthropic("claude-sonnet-5-5")} s2s={openai.realtime({ model: "my-model", voice: "marin" })}>
+<Agent llm={anthropic("claude-sonnet-5-6")} s2s={openai.live()}>
+<Agent llm={anthropic("claude-sonnet-5-6")} s2s={openai.realtime({ model: "my-model", voice: "marin" })}>
 ```
 
 `kugelaudio.s2s()` connects to `KUGELAUDIO_API_BASE` (default `https://api.kugelaudio.com`) plus

@@ -36,10 +36,17 @@ export type PendingConfirmation = {
    * said on text, and on a voice host once it reports the reply played to its end. Unset until
    * then. Only a later input answers it; the caller's words before that drop it. */
   heardAt?: number;
+  /** How many of the caller's answers to it were unclear so far. The question stays open for
+   * {@link UNCLEAR_ANSWERS} of them, then it is dropped: a question the conversation moved past
+   * must never be answered by a yes meant for something else. Unset for none. */
+  unclear?: number;
 };
 
+/** How many unclear answers an open question takes before it is dropped. */
+export const UNCLEAR_ANSWERS = 2;
+
 /** A held call before the session asks the caller: everything but when. */
-export type HeldCall = Omit<PendingConfirmation, "heldAt" | "heardAt">;
+export type HeldCall = Omit<PendingConfirmation, "heldAt" | "heardAt" | "unclear">;
 
 /** How the caller's words answer the read-back. Anything not clearly yes or no is unclear. */
 export type ConfirmationVerdict = "yes" | "no" | "unclear";
@@ -70,6 +77,157 @@ export function confirmationRequest(readBack: string, answer: string): AgentRunR
  * (a smaller model, a test double). */
 export function isConfirmationRequest(request: AgentRunRequest): boolean {
   return request.skillTitle === CHECK_TITLE && request.systemPrompt === CHECK_INSTRUCTION;
+}
+
+/** Normalized words of an answer: lower case, letters, digits and apostrophes only. */
+function wordsOf(answer: string): string[] {
+  return answer
+    .toLowerCase()
+    .replace(/[’`´]/g, "'")
+    .split(/[^\p{L}\p{N}']+/u)
+    .filter(Boolean);
+}
+
+/** Answers that are a plain yes on their own, in the languages the framework speaks most. A bare
+ * "bitte" is not one: it is also how a German caller says "Pardon?", and speech to text often
+ * drops the question mark. */
+const PLAIN_YES = [
+  "yes", "yeah", "yep", "yup", "yes please", "sure", "correct", "right", "exactly", "ok", "okay", "alright",
+  "that's right", "thats right", "that is right", "that's correct", "that is correct", "go ahead", "please do",
+  "sounds good", "perfect", "absolutely", "of course", "do it", "please", "yes it is", "it is", "confirmed",
+  "ja", "jawohl", "jo", "jep", "ja bitte", "genau", "richtig", "korrekt", "stimmt", "das stimmt",
+  "das ist richtig", "das ist korrekt", "passt", "das passt", "gerne", "gern", "perfekt", "klar", "natürlich",
+  "auf jeden fall", "machen sie das", "mach das", "in ordnung", "einverstanden", "ja doch",
+  "no problem", "no worries", "why not", "kein problem", "warum nicht", "gerne doch",
+  "oui", "si", "sí", "claro", "certo", "ja hoor", "prima",
+];
+
+/** Answers that are a plain no to any question. Words that name an action ("cancel", "stop",
+ * "abbrechen") are not here: to "Cancel your appointment?" they agree, so the check, which sees
+ * the read-back, decides them. */
+const PLAIN_NO = [
+  "no", "nope", "nah", "no thanks", "no thank you", "not now", "don't", "do not",
+  "nein", "nee", "nö", "nein danke", "lieber nicht", "non", "nicht",
+];
+
+/**
+ * Words and phrases that keep an answer from being a clear yes, whatever else it says: the caller
+ * holds the call ("ja, Moment", "yes, one second"), hedges ("yes, but"), negates, or changes a
+ * detail ("actually, make it Monday"). A word that is often a plain detail ("second", "minute",
+ * "change") holds only in a phrase that holds: "May second" and "the 30 minute slot" are details.
+ */
+const NOT_YET = [
+  "wait", "moment", "hold on", "hang on", "one second", "one sec", "just a second", "just a sec", "a sec",
+  "just a minute", "one minute", "give me a second", "give me a sec", "give me a minute", "a second please",
+  "a minute please", "half a minute", "half a second", "eine minute", "minute bitte", "minütchen", "but", "actually", "instead", "rather", "change it", "change that", "change the",
+  "change to", "not", "don't", "dont", "isn't", "no", "never", "maybe", "perhaps", "hmm", "hm", "uh", "erm",
+  "warte", "warten", "wart", "sekunde", "augenblick", "momentchen", "aber", "eigentlich", "lieber", "stattdessen",
+  "statt", "sondern", "nicht", "kein", "keine", "nein", "ändern", "vielleicht", "ähm", "äh",
+  "attendez", "mais", "pero", "espera", "momento", "aspetta", "maar", "wacht",
+];
+
+/** Agreeing phrases made of words that otherwise hold: "no problem", "Yes, no changes", "No,
+ * that's right", "warum nicht". */
+const AFFIRMING = [
+  "no problem", "no worries", "why not", "not a problem", "no changes", "no change", "nothing to change",
+  "no that's right", "no thats right", "no that is right", "no that's correct", "no that is correct",
+  "kein problem", "warum nicht", "keine änderungen", "nichts ändern", "nein das stimmt", "nein das passt",
+  "nein das ist richtig",
+];
+
+/** A list of phrases, looked up by their words. Every match below is a scan over the answer's
+ * words that tries each phrase length at each word, so it takes time linear in the answer
+ * whatever the list holds. */
+type Phrases = { set: ReadonlySet<string>; longest: number };
+const phrasesOf = (list: readonly string[]): Phrases => ({
+  set: new Set(list),
+  longest: Math.max(...list.map((phrase) => phrase.split(" ").length)),
+});
+const YES = phrasesOf(PLAIN_YES);
+const NO = phrasesOf(PLAIN_NO);
+const HOLD = phrasesOf(NOT_YET);
+const AGREE = phrasesOf(AFFIRMING);
+
+/** The phrase of `phrases` starting at `words[at]`, longest first: its length, or 0. */
+function phraseAt(words: readonly string[], at: number, phrases: Phrases): number {
+  for (let length = Math.min(phrases.longest, words.length - at); length > 0; length -= 1) {
+    if (phrases.set.has(words.slice(at, at + length).join(" "))) return length;
+  }
+  return 0;
+}
+
+/** Whether `words` are made of `phrases` alone, one after another. */
+function onlyOf(words: readonly string[], phrases: Phrases): boolean {
+  // reach[i]: the first i words are whole phrases. Each word is tried with each phrase length once.
+  const reach = [true, ...words.map(() => false)];
+  for (let at = 0; at < words.length; at += 1) {
+    if (!reach[at]) continue;
+    for (let length = 1; length <= Math.min(phrases.longest, words.length - at); length += 1) {
+      if (phrases.set.has(words.slice(at, at + length).join(" "))) reach[at + length] = true;
+    }
+  }
+  return words.length > 0 && reach[words.length] === true;
+}
+
+/** Whether a holding phrase starts inside the agreeing phrase at `words[at]` (`length` words)
+ * and runs past its end: "No, change it to Monday" holds, though it starts with "no change". */
+function overlapsHold(words: readonly string[], at: number, length: number): boolean {
+  for (let inside = at + 1; inside < at + length; inside += 1) {
+    if (inside + phraseAt(words, inside, HOLD) > at + length) return true;
+  }
+  return false;
+}
+
+/** Whether `words` hold, hedge, negate or change something, outside an agreeing phrase. */
+function holds(words: readonly string[]): boolean {
+  for (let at = 0; at < words.length; ) {
+    const agreeing = phraseAt(words, at, AGREE);
+    if (agreeing > 0 && !overlapsHold(words, at, agreeing)) {
+      at += agreeing;
+      continue;
+    }
+    if (phraseAt(words, at, HOLD) > 0) return true;
+    at += 1;
+  }
+  return false;
+}
+
+/** The longest last question that still asks back rather than answers: "Ja?", "Bitte?", "Sorry,
+ * what?". A longer one ("Yes. Will I get an email?") may come with a yes, so the check decides. */
+const SHORT_QUESTION_WORDS = 3;
+
+/** Whether the answer ends on a short question: the caller asks back, they do not agree. */
+function asksBack(answer: string): boolean {
+  // A scan from the end, not a pattern: an answer of any length is read in linear time.
+  let end = answer.length;
+  while (end > 0 && /["'”’»)\s]/u.test(answer[end - 1]!)) end -= 1;
+  if (end === 0 || !/[?？¿]/u.test(answer[end - 1]!)) return false;
+  let start = end - 1;
+  while (start > 0 && !/[.!;。]/u.test(answer[start - 1]!)) start -= 1;
+  return wordsOf(answer.slice(start, end)).length <= SHORT_QUESTION_WORDS;
+}
+
+/**
+ * The verdict an answer gives without asking a model, or null when it takes the check: a plain
+ * yes ("Yes.", "Ja, genau.") is a yes, a plain no is a no, and a yes that holds, hedges or
+ * changes something ("Ja, Moment", "Yes, but make it Monday") is never a yes. An answer with a
+ * question mark is never a yes here ("Okay?", "Ja, bitte?"). The same words always give the same
+ * verdict, and a plain yes costs no model call.
+ */
+export function quickVerdict(answer: string): ConfirmationVerdict | null {
+  const words = wordsOf(answer);
+  if (words.length === 0) return "unclear";
+  if (/[?？¿]/u.test(answer)) return null;
+  if (onlyOf(words, NO)) return "no";
+  if (holds(words)) return null;
+  if (onlyOf(words, YES)) return "yes";
+  return null;
+}
+
+/** The check's verdict, held to the caller's words: a yes from an answer that holds, hedges,
+ * changes a detail or asks back ("Bitte?") is unclear. */
+export function guardVerdict(answer: string, verdict: ConfirmationVerdict): ConfirmationVerdict {
+  return verdict === "yes" && (holds(wordsOf(answer)) || asksBack(answer)) ? "unclear" : verdict;
 }
 
 /** The verdict in the check's reply: its first word when that is yes or no, else unclear. */
@@ -297,12 +455,73 @@ export function cutReadBackNote(pending: PendingConfirmation): string {
 
 /** What the model learns when the caller's answer was no. */
 export function declinedNote(pending: PendingConfirmation, words: string): string {
-  return `The caller did not confirm: "${words}". Nothing was done; ${pending.toolName} did not run.`;
+  return (
+    `The caller did not confirm: "${words}". Nothing was done; ${pending.toolName} did not run. ` +
+    `If they changed a detail, call ${pending.toolName} again with it, so the new details are read back.`
+  );
+}
+
+/** Whether the caller's unclear answer drops `pending`: it already had its last unclear answer
+ * ({@link UNCLEAR_ANSWERS}). */
+export function unclearDrops(pending: PendingConfirmation): boolean {
+  return (pending.unclear ?? 0) + 1 >= UNCLEAR_ANSWERS;
 }
 
 /** What the model learns when the caller's answer was neither a clear yes nor a no. */
 export function unclearNote(pending: PendingConfirmation, words: string): string {
-  return `The caller's answer was not a clear yes: "${words}". Nothing was done yet; ${pending.toolName} still waits for their yes. Ask once more, briefly.`;
+  if (unclearDrops(pending)) {
+    return (
+      `The caller's answer was again not a clear yes: "${words}". Nothing was done, and ${pending.toolName} will not run on this question. ` +
+      `If the caller still wants it, call ${pending.toolName} again, with any detail they changed, so it is read back once more.`
+    );
+  }
+  return (
+    `The caller's answer was not a clear yes: "${words}". Nothing was done yet; ${pending.toolName} still waits for their yes. ` +
+    `If they changed a detail, call ${pending.toolName} again with it; otherwise ask once more, briefly.`
+  );
+}
+
+/** What the model learns when the action the caller said yes to failed: it is not known to be done. */
+export function failedAfterYesNote(pending: Pick<PendingConfirmation, "toolName">): string {
+  return (
+    `${pending.toolName} failed after the caller's yes, so it is not known to be done; an error or a timeout may come after the ` +
+    "action already happened. Tell the caller it could not be completed, never say or imply that it is done, and never run it again unasked."
+  );
+}
+
+/** A canonical key of a call: its tool and input, with object keys in order. */
+export function callKey(name: string, input: Record<string, unknown>): string {
+  const canonical = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(canonical)
+      : typeof value === "object" && value !== null
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
+          )
+        : value;
+  return `${name} ${JSON.stringify(canonical(input))}`;
+}
+
+/** How the answer to a repeated `confirm` call begins ({@link repeatRefused}). */
+export const REPEAT_REFUSED = "Not run again yet:";
+
+/**
+ * The answer to the model's `confirm` call whose exact input already ran on the caller's yes in
+ * this conversation, when the caller has not asked for it again since: a model that calls it
+ * twice by mistake must not get it done twice. It says nothing about whether the action still
+ * holds (it may have been undone since), and how the caller gets it once more: they say so, and
+ * the next call is read back for their yes.
+ */
+export function repeatRefused(name: string, result: string | undefined): string {
+  return (
+    `${REPEAT_REFUSED} ${name} already ran earlier in this call with exactly this input after the caller's yes` +
+    (result ? ` ("${result}")` : "") +
+    ". Something said or done since may have changed that, so never tell the caller it is still in place unless you know it is. " +
+    `If the caller wants it once more, tell them it already ran once and ask whether they want it again; once they say so, ` +
+    `call ${name} again, and it is read back for their yes.`
+  );
 }
 
 /** A `confirm` tool as the model sees it: its description says that a call asks the caller

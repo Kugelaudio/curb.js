@@ -487,3 +487,53 @@ describe("messaging", () => {
     expect([...opened.messaging.remoteParticipants.values()]).toEqual([{ kind: ParticipantKind.SIP }]);
   });
 });
+
+describe("which reply the agent's voice is", () => {
+  it("names each reply before its first frame, to a relay that understands it", async () => {
+    relay = new FakeRelay((r) => r.say({ type: "joined", room: "room-1", participants: [], features: ["reply_audio", "later"] }));
+    const opened = await open();
+    opened.room.replyAudioStarting?.("speech_a");
+    opened.room.replyAudioStarting?.("speech_a.2");
+    await relay.until(() => relay.received.filter((m) => m.type === "reply_audio").length === 2);
+    expect(relay.received.filter((m) => m.type === "reply_audio")).toEqual([
+      { type: "reply_audio", replyId: "speech_a" },
+      { type: "reply_audio", replyId: "speech_a.2" },
+    ]);
+  });
+
+  it("says nothing of it to a relay that did not list it", async () => {
+    const opened = await open();
+    opened.room.replyAudioStarting?.("speech_a");
+    opened.messaging.localParticipant!.registerRpcMethod("m", async () => "");
+    await relay.message("rpc_register");
+    expect(relay.received.map((m) => m.type)).toEqual(["rpc_register"]);
+  });
+
+  it("refuses a join whose features are not a list of names", () => {
+    expect(() => parseRelayRoomMessage('{"type":"joined","room":"r","participants":[],"features":"reply_audio"}')).toThrow(
+      /Unknown media relay message/,
+    );
+    expect(parseRelayRoomMessage('{"type":"joined","room":"r","participants":[],"features":["reply_audio"]}')).toMatchObject({
+      features: ["reply_audio"],
+    });
+  });
+
+  it("knows the track the relay publishes the voice on from its join", async () => {
+    relay = new FakeRelay((r) => r.say({ type: "joined", room: "room-1", participants: [], agentAudioTrackSid: "TR_voice" }));
+    const named = (await open()).room;
+    expect(named.agentAudioTrackSid?.()).toBe("TR_voice");
+    await expect(named.agentAudioTrackPublished?.()).resolves.toBe("TR_voice");
+  });
+
+  it("names no track for a relay that sent none", async () => {
+    const { room } = await open();
+    expect(room.agentAudioTrackSid?.()).toBeUndefined();
+    await expect(room.agentAudioTrackPublished?.()).resolves.toBeUndefined();
+  });
+
+  it("refuses a join whose track sid is not a string", () => {
+    expect(() => parseRelayRoomMessage('{"type":"joined","room":"r","participants":[],"agentAudioTrackSid":7}')).toThrow(
+      /Unknown media relay message/,
+    );
+  });
+});

@@ -7,15 +7,17 @@
  * truncation) treats them like any model output.
  */
 
+import { randomUUID } from "node:crypto";
 import { llm, stt, voice, type tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { SKIP_TURN_TOOL_NAME } from "../../../types.js";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
 import { reportTurnEvent } from "../turn-report.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import type { ConversationClips } from "./clip-store.js";
 import type { EchoGuard } from "./echo-guard.js";
+import { turnLabels } from "./speaker-labels.js";
 
 /**
  * `stream` with each event replaced by those `replace` returns, and `done` run once when it ends,
@@ -157,9 +159,15 @@ export class CurbVoiceAgent extends voice.Agent {
   private heard(event: stt.SpeechEvent | string): (stt.SpeechEvent | string)[] {
     if (typeof event === "string") return [event];
     const events = this.echo?.transcript(event) ?? [event];
-    for (const { type, alternatives } of events) {
+    for (const said of events) {
+      const { type, alternatives } = said;
       const text = type === stt.SpeechEventType.FINAL_TRANSCRIPT ? alternatives?.[0]?.text?.trim() : undefined;
-      if (text) this.reporter?.turn({ speaker: "caller", text, final: true });
+      if (!text) continue;
+      const labels = turnLabels.get(said);
+      const id = labels && randomUUID();
+      this.reporter?.turn({ speaker: "caller", text, final: true, ...(id ? { id } : {}) });
+      // Who spoke is known a few seconds after the words, so it follows as an event of its own.
+      labels?.listen((speakers) => this.reporter?.event("speakers", { turnId: id, ...speakers }));
     }
     return events;
   }
@@ -232,7 +240,7 @@ export class CurbVoiceAgent extends voice.Agent {
     _modelSettings: voice.ModelSettings,
   ): Promise<Awaited<ReturnType<voice.Agent["llmNode"]>>> {
     const input = this.turnInputFrom(chatCtx);
-    logInfo("voice", `llmNode input: ${input === null ? "(none)" : JSON.stringify(input.slice(0, 80))}`);
+    logInfo("voice", `llmNode input: ${input === null ? "(none)" : callText(input)}`);
     if (input === null) return null;
 
     const runTurn = this.runTurn;

@@ -16,9 +16,16 @@ export const PHONE = { identity: "phone", kind: ParticipantKind.SIP, attributes:
 export const BROWSER = { identity: "browser", kind: ParticipantKind.STANDARD, attributes: {} };
 export const FRAME_MS = 20;
 
+/** Where LiveKit keeps a frame's word timing (`USERDATA_TIMED_TRANSCRIPT`, which it does not export). */
+const TIMED_TRANSCRIPT = "lk.timed_transcripts";
+
 /** A relay on a real loopback socket. */
 export class FakeRelay {
   readonly received: Array<Record<string, unknown>> = [];
+  /** When each of `received` arrived, on `performance.now()`. */
+  readonly receivedAt: number[] = [];
+  /** What the agent sent, in order: each message's type, and `voice` for a run of voice frames. */
+  readonly sequence: string[] = [];
   /** How many voice frames the agent has sent. */
   voiceFrames = 0;
   socket: WebSocket | null = null;
@@ -28,17 +35,35 @@ export class FakeRelay {
   private readonly server = createServer();
   private readonly wss = new WebSocketServer({ server: this.server });
 
-  constructor() {
+  /** The clock `microphone` keeps time on. */
+  now = () => performance.now();
+
+  /** `features`: what this relay says it understands when it joins; `agentAudioTrackSid`: the
+   * track it says it publishes the agent's voice on. */
+  constructor(features?: string[], agentAudioTrackSid?: string) {
     this.wss.on("connection", (socket) => {
       this.socket = socket;
       this.connected = true;
       socket.on("close", () => (this.connected = false));
       socket.on("message", (data: RawData, isBinary: boolean) => {
-        if (isBinary) this.voiceFrames += 1;
-        else this.received.push(JSON.parse(data.toString()) as Record<string, unknown>);
+        if (isBinary) {
+          this.voiceFrames += 1;
+          if (this.sequence.at(-1) !== "voice") this.sequence.push("voice");
+        } else {
+          const message = JSON.parse(data.toString()) as Record<string, unknown>;
+          this.received.push(message);
+          this.receivedAt.push(performance.now());
+          this.sequence.push(String(message.type));
+        }
         for (const wake of this.waiters.splice(0)) wake();
       });
-      this.say({ type: "joined", room: "consult-t-1", participants: [] });
+      this.say({
+        type: "joined",
+        room: "consult-t-1",
+        participants: [],
+        ...(features ? { features } : {}),
+        ...(agentAudioTrackSid === undefined ? {} : { agentAudioTrackSid }),
+      });
     });
   }
   async listen(): Promise<string> {
@@ -68,11 +93,11 @@ export class FakeRelay {
   /** The caller's microphone at `RELAY_CALLER_SAMPLE_RATE`, as fast as it is spoken. */
   async microphone(samples: Int16Array): Promise<void> {
     const size = (RELAY_CALLER_SAMPLE_RATE * FRAME_MS) / 1000;
-    const startedAt = performance.now();
+    const startedAt = this.now();
     for (let frame = 0; frame * size < samples.length; frame += 1) {
       const data = samples.slice(frame * size, (frame + 1) * size);
       this.socket?.send(Buffer.concat([Buffer.of(RELAY_STREAM.main), Buffer.from(data.buffer)]), { binary: true });
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - performance.now())));
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - this.now())));
     }
   }
   async close(): Promise<void> {
@@ -155,6 +180,26 @@ export class SilentTTS extends tts.TTS {
   }
   stream(): tts.SynthesizeStream {
     throw new Error("SilentTTS does not stream");
+  }
+}
+
+/**
+ * Streams `line` as Kugel TTS does within a sentence: its audio plays, and the timing of its words
+ * (which comes only after all of the sentence's audio) has not arrived.
+ */
+export class UntimedTTS extends tts.StreamAdapter {
+  override stream(...args: Parameters<tts.StreamAdapter["stream"]>): ReturnType<tts.StreamAdapter["stream"]> {
+    const stream = super.stream(...args);
+    const next = stream.next.bind(stream);
+    stream.next = async () => {
+      const result = await next();
+      if (!result.done && typeof result.value !== "symbol") {
+        result.value.timedTranscripts = undefined;
+        delete result.value.frame.userdata[TIMED_TRANSCRIPT];
+      }
+      return result;
+    };
+    return stream;
   }
 }
 

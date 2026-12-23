@@ -4,7 +4,7 @@ import { AUTHORING_DIAGNOSTIC_CODES } from "../authoring.js";
 import type { AgentFirstTurn } from "../config.js";
 import { experimentInfo, type ExperimentDeclaration } from "../experiments.js";
 import { assignExperiments } from "../experiments.node.js";
-import { declinedNote, unclearNote, type ConfirmationVerdict, type PendingConfirmation } from "../llm/confirmation.js";
+import { declinedNote, unclearDrops, unclearNote, type ConfirmationVerdict, type PendingConfirmation } from "../llm/confirmation.js";
 import type { AgentChatMessage } from "../llm/types.js";
 import { snapshotAgentStores } from "../agent-state.js";
 import type { AgentSiteRuntime, ToolFake, UnfakedTool } from "../runtime.js";
@@ -466,12 +466,13 @@ function confirmationIn(
   pending: PendingConfirmation,
   answer: string,
 ): ScenarioConfirmation | null {
-  const taken = (verdict: ConfirmationVerdict, ran = false): ScenarioConfirmation => ({
+  const taken = (verdict: ConfirmationVerdict, ran = false, dropped = false): ScenarioConfirmation => ({
     tool: pending.toolName,
     readBack: pending.readBack,
     answer,
     verdict,
     ran,
+    ...(dropped ? { dropped: true as const } : {}),
   });
   for (const message of messages) {
     if (message.role === "assistant") {
@@ -480,7 +481,7 @@ function confirmationIn(
       if (yes) return taken("yes", yes.invalid === undefined);
     } else if (message.role === "user" && message.kind === "context_event") {
       if (message.content === declinedNote(pending, answer)) return taken("no");
-      if (message.content === unclearNote(pending, answer)) return taken("unclear");
+      if (message.content === unclearNote(pending, answer)) return taken("unclear", false, unclearDrops(pending));
     }
   }
   return null;

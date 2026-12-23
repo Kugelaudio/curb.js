@@ -70,7 +70,7 @@ const check = '<path d="m4 8.5 2.5 2.5L12 5.5"></path>'
       <p class="lede">{SITE_DESCRIPTION}</p>
       <div class="intro-actions">
         <a class="button button-arrow" href="/docs/installation/">Start building<Arrow /></a>
-        <button type="button" class="button button-quiet copy-prompt" data-copy={agentPrompt(Astro.site!)} hidden>Copy prompt for coding agents</button>
+        <button type="button" class="button button-quiet copy-prompt" data-copy={agentPrompt(Astro.site!)} data-copy-kind="prompt" hidden>Copy prompt for coding agents</button>
       </div>
     </section>
 
@@ -182,7 +182,7 @@ const check = '<path d="m4 8.5 2.5 2.5L12 5.5"></path>'
     <p>Write to us, and we switch hosting on for your organization.</p>
     <div class="access-email">
       <span class="access-address">{ACCESS_EMAIL}</span>
-      <button type="button" class="copy" data-copy={ACCESS_EMAIL} hidden>Copy</button>
+      <button type="button" class="copy" data-copy={ACCESS_EMAIL} data-copy-kind="email" hidden>Copy</button>
     </div>
     <a class="button button-arrow" href={ACCESS_MAILTO}>Open your mail app<Arrow /></a>
   </dialog>

@@ -123,6 +123,7 @@ npm test           # framework package suite (vitest, hermetic via the fixture p
 npm run check:examples  # curb check + curb build on every example
 npm run check:compat    # the same on projects frozen from older releases (compat/README.md)
 npm run check:browser   # the static browser build on the starter project
+npm run smoke:examples  # self-host-sip and mastra-brain: settings, SIP setup and a scripted call, no keys
 node scripts/npm-package.mjs <version> <out-dir>  # the tarballs npm receives
 node scripts/release-install-test.mjs <out-dir>   # scaffold, check and build from those tarballs
 npm run build      # tsc type-check build of the package
@@ -231,8 +232,9 @@ edit a frozen project to make it pass.
   `>=22.12.0` (Vite's floor on the 22 line), and `bin/node-version.js` in each
   package reads that field and exits with `UnsupportedNodeVersion` before
   anything else loads. Change the floor there only, keep it a single `>=X.Y.Z`,
-  and keep the CI rows covering it: pull requests run the floor (Node 22.12), and `main` runs the
-  floor and Node 24, every major the README promises.
+  and keep the CI rows covering it: pull requests and `main` run the floor (Node 22.12), and
+  `publish.yml` and `compat-nightly.yml` add Node 24, every major the README promises. Windows runs
+  the framework's unit tests at the merge gate and its integration tests in those two workflows.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3

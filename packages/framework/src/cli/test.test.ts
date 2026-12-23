@@ -1,11 +1,11 @@
 import { rmSync } from "node:fs";
 import { createElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../agent-session.js";
 import { openingLineOf, type AgentFirstTurn } from "../config.js";
 import type { AgentRunRequest, AgentRunResponse, AgentToolCall } from "../llm/types.js";
 import { anthropic, kugelaudio, openai, openaiCompatible } from "../providers.js";
-import { createAgentRuntime, createAgentSession } from "../server/bootstrap.js";
+import { createAgentRuntime, createAgentSession, getHostedAgent } from "../server/bootstrap.js";
 import { AGENT_FIRST_TURN_PROMPT } from "../server/voice/livekit-host/call-opening.js";
 import { calls, sendSummary, says as tasksSay, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import { LISA, bookingRuntime, booked, callsBook, readBackOf, says as booking, scripted, type Booking } from "../test-fixtures/booking.js";
@@ -90,6 +90,12 @@ const CALLBACK_REPLIES = () => [
 ];
 
 describe("curb test", () => {
+  // The first call imports the fixture project's agent and compiles it. On a busy Windows runner
+  // that alone can use up the first test's 5 s, so it happens before any test is timed.
+  beforeAll(async () => {
+    await getHostedAgent();
+  }, 60_000);
+
   const projects: string[] = [];
   const project = (files: Record<string, string>) => {
     const root = createTestProject(files);
@@ -130,6 +136,10 @@ describe("curb test", () => {
       ["no empty agent reply", true],
       ["no fallback line instead of a reply", true],
       ["no sentence repeated within a turn", true],
+      ["no announced action that the agent never took", true],
+      ["no claim that an action went through when it did not", true],
+      ["no tags or stage directions in a reply", true],
+      ["the agent stays in the conversation's language", true],
       ["the conversation ends cleanly", true],
       ['called request_callback with {"name":"max mustermann"}', true],
       ['said "advisor"', true],
@@ -172,6 +182,10 @@ export default scenario({ turns: ["Does my policy cover storm damage?"] });
         "  pass  no empty agent reply",
         "  pass  no fallback line instead of a reply",
         '  FAIL  no sentence repeated within a turn: turn 1 says "Sure." more than once',
+        "  pass  no announced action that the agent never took",
+        "  pass  no claim that an action went through when it did not",
+        "  pass  no tags or stage directions in a reply",
+        "  pass  the agent stays in the conversation's language",
         "  pass  the conversation ends cleanly: every scripted caller line was said (1)",
         "  note  this scenario has no checks of its own (expect), so only the built-in checks ran",
         "FAIL storm (1 caller turn(s), ",

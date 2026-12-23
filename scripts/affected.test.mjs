@@ -83,9 +83,15 @@ test("a scaffolder runs the scaffolder tests and packs what it ships", () => {
   ]);
 });
 
-test("an example runs the examples, and the one the smoke test builds runs that too", () => {
+test("an example runs the examples, and the ones the smoke tests use run those too", () => {
   assert.deepEqual(affectedSuites(["examples/pipeline/src/agent/agent.tsx"]), ["examples"]);
   assert.deepEqual(affectedSuites(["examples/insurance-agent/package.json"]), ["examples", "smoke"]);
+  for (const example of ["self-host-sip", "mastra-brain"]) {
+    assert.deepEqual(affectedSuites([`examples/${example}/src/agent/agent.tsx`]), ["examples", "smoke"]);
+  }
+  for (const file of ["self-host-smoke.mjs", "reference-examples-smoke.mjs", "lib/mock-llm.mjs"]) {
+    assert.deepEqual(affectedSuites([`scripts/${file}`]), ["smoke"]);
+  }
 });
 
 test("a script runs what depends on it", () => {
@@ -175,10 +181,10 @@ test("gate passes a website suite that was not needed, and needs the Linux job, 
   assert.equal(gate({ TEST: "skipped", WEBSITE: "success" }), 1, "the Linux job decides; skipped is no answer");
 });
 
-test("a change only the website suite covers installs nothing in the Linux job", () => {
+test("a change only the website suite covers installs nothing in a pull request's Linux job", () => {
   // The node_modules restore runs beside the decide step, so it cannot wait for the answer; the install does.
   assert.match(testYml, /- id: decide\n(?: {12,}.*\n)+(?: {10}- .*\n(?: {12,}.*\n)+)*? {10}- id: modules\n/, "decide and the restore, side by side");
-  assert.match(testYml, /- id: install\n {8}if: \$\{\{ steps\.decide\.outputs\.checks != ' ' && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: \|\n {10}npm ci/);
+  assert.match(testYml, /- id: install\n {8}if: \$\{\{ \(steps\.decide\.outputs\.checks != ' ' \|\| github\.event_name != 'pull_request'\) && steps\.modules\.outputs\.cache-hit != 'true' \}\}\n {8}run: \|\n {10}npm ci/);
   assert.deepEqual(affectedSuites(["README.md"]).join(" "), "website");
 });
 

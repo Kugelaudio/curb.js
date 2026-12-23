@@ -13,6 +13,7 @@
     "test": "npm test --workspace packages/framework --workspace packages/create-curb.js && node --test --test-timeout=120000 \"scripts/*.test.mjs\"",
     "build": "npm run build --workspace packages/framework",
     "smoke:self-host": "node scripts/self-host-smoke.mjs",
+    "smoke:examples": "node scripts/reference-examples-smoke.mjs",
     "check:independence": "node scripts/check-independence.mjs",
     "check:browser": "node scripts/browser-build-check.mjs",
     "check:examples": "node scripts/check-projects.mjs examples",

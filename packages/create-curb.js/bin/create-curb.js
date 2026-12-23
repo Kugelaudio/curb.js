@@ -232,7 +232,7 @@ const PLUGIN_PACKAGES = {
 
 /** The model an LLM provider starts with unless --model names one. */
 const defaultLlmModel = (provider) =>
-  ({ kugelaudio: KUGELAUDIO_LLM_MODEL, anthropic: "claude-haiku-4-5", openai: "gpt-5.2" })[provider] ?? "llama3.3";
+  ({ kugelaudio: KUGELAUDIO_LLM_MODEL, anthropic: "claude-haiku-5-5", openai: "gpt-5.2" })[provider] ?? "llama3.3";
 
 // ------------------------------------------------------------------ selection
 const answers = {

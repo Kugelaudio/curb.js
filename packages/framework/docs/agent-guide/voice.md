@@ -18,7 +18,7 @@ tree.
 | `anthropic(model)` | | `ANTHROPIC_API_KEY` |
 | `openai(model)` | | `OPENAI_API_KEY` |
 | `openaiCompatible({ baseURL, model, ... })` | `reasoningEffort`, `temperature`, `topP`, `body` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`, else none |
-| `kugelaudio.stt(...)` | `language`, `turnDetection`, `turnDetectionLevel`, `boostedPhrases`, `dictionaryIds`, `projectId`, `revisionWaitMs` | `KUGELAUDIO_API_KEY` |
+| `kugelaudio.stt(...)` | `language`, `turnDetection`, `turnDetectionLevel`, `boostedPhrases`, `dictionaryIds`, `projectId`, `revisionWaitMs`, `speakerLabels` | `KUGELAUDIO_API_KEY` |
 | `azure.stt(...)` | `language`, `region`, `segmentationMs` | `AZURE_SPEECH_KEY` (`AZURE_SPEECH_REGION` default region, else `eastus`) |
 | `deepgram.stt(...)` | `model`, `language` | `DEEPGRAM_API_KEY` |
 | `elevenlabs.stt(...)` / `elevenlabs.tts(...)` | `model` / `voice`, `model` | `ELEVEN_API_KEY` |
@@ -199,6 +199,7 @@ Three settings in `.env` change how Curb listens:
 | `VOICE_ENDPOINTING_MIN_MS` | 300 | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs` |
 | `VOICE_ENDPOINTING_MAX_MS` | 3000 | How long a turn stays open when a LiveKit turn-detection model, set through [`defineAgent({ pipeline })`](./livekit-pipeline.md), expects the caller to go on. Without one it is not used |
 | `VOICE_SILENCE_FOLLOWUP_MS` | 6000 | How long the agent waits in silence before it checks in |
+| `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (128 ms at the caller's own level less 7 dB, never above -21 dBFS), so quieter office noise and colleagues further away do not, and drops what speech-to-text writes down of speech heard only over the agent below that level. Experimental: a caller much quieter than before is taken for someone further away |
 
 ## Next steps
 

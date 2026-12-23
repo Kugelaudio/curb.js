@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
@@ -10,6 +10,8 @@ import { needsIsolation } from "../../scripts/ci-graph.mjs";
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
  * duration cache) instead of leaving workers idle behind a late-starting slow file. */
 const HEAVY_FILES = [
+  "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
+  "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
   "src/bundler/layered-build.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
@@ -17,6 +19,7 @@ const HEAVY_FILES = [
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
   "src/server/voice/livekit-host/echo-guard.test.ts",
+  "src/server/voice/livekit-host/echo-session.test.tsx",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
   "src/cli/test.test.ts",
@@ -42,15 +45,25 @@ const HEAVY_FILES = [
 ];
 const HEAVY_RANK = new Map(HEAVY_FILES.map((file, index) => [file, index]));
 
+/** Where a file runs in the slowest-first order: its place in HEAVY_FILES, or after all of them. */
+const rankOf = (spec: TestSpecification) =>
+  HEAVY_RANK.get(relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/")) ?? HEAVY_FILES.length;
+
 class SlowestFirstSequencer extends BaseSequencer {
+  /** Deals the files out in one fixed order, slowest first, so no shard gets most of the slow ones.
+   * The order comes from the names alone: each shard is a machine of its own, and together they must
+   * run every file. */
+  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const { index, count } = this.ctx.config.shard!;
+    return [...files]
+      .sort((a, b) => rankOf(a) - rankOf(b) || (a.moduleId < b.moduleId ? -1 : a.moduleId > b.moduleId ? 1 : 0))
+      .filter((_, position) => position % count === index - 1);
+  }
+
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const base = await super.sort(files);
     // Longest-processing-time-first across both projects so the critical-path files start at t=0
     // instead of waiting behind an isolated-project drain barrier.
-    const rankOf = (spec: TestSpecification) => {
-      const rel = relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/");
-      return HEAVY_RANK.get(rel) ?? HEAVY_FILES.length;
-    };
     return base.sort((a, b) => rankOf(a) - rankOf(b));
   }
 }
@@ -94,10 +107,16 @@ export default defineConfig({
   test: {
     exclude: ["dist/**", "node_modules/**"],
     fsModuleCache: true,
+    // On CI, outside node_modules: npm ci deletes that whole tree, and the workflows restore and save
+    // exactly this directory (scripts/ci-key.test.mjs holds them to it).
+    ...(process.env.GITHUB_ACTIONS ? { fsModuleCachePath: join(homedir(), ".cache/curb-vitest") } : {}),
     // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
     // explicit VITEST_MAX_WORKERS limits on constrained hosts.
     maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    maxConcurrency: 8,
+    // How many concurrent cases one worker runs together. The noisy-microphone calls play audio in
+    // real time and fall behind when their worker is short of CPU. With both files on a single CPU,
+    // 2 s of audio takes 2.3 s at 12 and 4 s at 20, where release runs on busy runners failed.
+    maxConcurrency: 12,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },

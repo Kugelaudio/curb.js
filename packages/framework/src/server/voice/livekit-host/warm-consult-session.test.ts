@@ -93,7 +93,9 @@ describe("a consultation on the real voice session, over the media relay", () =>
       // The start of their speech comes with the turn: a transfer tells words begun over its
       // question from an answer to it by this.
       const turn = ctx.events.at(-1) as { beganAt?: number };
-      expect(turn.beganAt).toBeGreaterThanOrEqual(before);
+      // LiveKit dates the start back by the speech the detector had heard when it reported it:
+      // here the first frame, which began as it was sent.
+      expect(turn.beganAt).toBeGreaterThanOrEqual(before - FRAME_MS);
       expect(turn.beganAt).toBeLessThanOrEqual(Date.now());
       // No reply of its own: it never starts on one (which would show as "thinking"), and
       // nothing is synthesized unless the transfer says a line.

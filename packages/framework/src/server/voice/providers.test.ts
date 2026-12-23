@@ -180,6 +180,7 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
         turnDetectionLevel: "conservative",
         boostedPhrases: ["Beispiel GmbH", "Modell X7"],
         revisionWaitMs: 800,
+        speakerLabels: true,
       }),
       env: { ...ALL_KEYS, HTTPS_PROXY: "http://proxy.example:3128" },
     });
@@ -192,6 +193,7 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
       turnDetectionLevel: "conservative",
       boostedPhrases: ["Beispiel GmbH", "Modell X7"],
       revisionWaitMs: 800,
+      speakerLabels: true,
     });
     const plain = await buildVoiceStt({ descriptor: kugelaudio.stt(), env: { ...ALL_KEYS, KUGELAUDIO_API_BASE: undefined } });
     expect((plain as KugelSTT).config).toEqual({ apiBase: "https://api.kugelaudio.com", apiKey: "kugel-key" });

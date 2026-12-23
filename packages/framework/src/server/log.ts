@@ -62,6 +62,13 @@ export function logInfo(tag: string, message: string): void {
   (infoToStderr ? console.error : console.log)(line(green("✓"), tag, message));
 }
 
+/** What a caller said, for a log line: only its length, since a deployed agent's output usually
+ * ends in a log pipeline, where personal data has no place. `CURB_LOG_CALL_TEXT=1` prints the
+ * words; `curb dev` sets it unless the project does. */
+export function callText(text: string): string {
+  return process.env.CURB_LOG_CALL_TEXT === "1" ? JSON.stringify(text) : `[${text.length} chars]`;
+}
+
 export function logWarn(tag: string, message: string): void {
   console.warn(line(yellow("⚠"), tag, yellow(message), yellow));
 }

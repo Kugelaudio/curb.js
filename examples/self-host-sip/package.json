@@ -1,0 +1,25 @@
+{
+  "name": "self-host-sip",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "curb dev",
+    "start": "npm run sip:check && curb start",
+    "check": "curb check",
+    "test": "curb test",
+    "sip:check": "node --env-file-if-exists=.env --import tsx src/sip/check.ts",
+    "sip:setup": "node --env-file-if-exists=.env --import tsx src/sip/setup.ts"
+  },
+  "dependencies": {
+    "@livekit/agents-plugin-openai": "1.11.1",
+    "curb": "*",
+    "livekit-server-sdk": "2.20.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

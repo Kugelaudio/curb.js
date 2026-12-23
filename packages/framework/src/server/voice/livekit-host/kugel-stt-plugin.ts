@@ -30,6 +30,13 @@
  * decoding them with the next turn, and still ends a turn after a second of pause should the
  * session never flush.
  *
+ * With `speakerLabels` the service also says who spoke (S1, S2, in the order it hears them). A
+ * turn's labels settle a few seconds after its text, so they never hold the turn up: the final
+ * carries a {@link TurnLabels} that is filled when they arrive. The service counts speakers per
+ * socket. After a reconnect it starts at S1 again, for whoever speaks first, so the new socket's
+ * labels continue after the highest one the call has used: a person may get a second label, but
+ * two people never share one.
+ *
  * Failures go through LiveKit's own retry (`stt.SpeechStream.mainTask`): a server-side error
  * frame (code 429 or 5xx, which ingress sends before it closes 1011 or 1013), a server
  * restart (1012/1013), a dropped or stalled connection (no handshake within the connect
@@ -52,7 +59,9 @@ import {
   stt,
 } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
+import { SPEAKER_LABELS_NEED_SERVICE_TURNS } from "../turn-taking.js";
+import { readTurnSpeakers, TurnLabels, turnLabels } from "./speaker-labels.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
@@ -104,6 +113,8 @@ export type KugelSttPluginConfig = {
   projectId?: number;
   /** HTTP CONNECT proxy supplied by the hosted runner's egress policy. */
   proxyUrl?: string;
+  /** Say who spoke in each turn (see the header). Excludes `sessionEndsTurn`. */
+  speakerLabels?: boolean;
   /** How long a fast final waits for its revision. Default {@link REVISION_WAIT_MS}. */
   revisionWaitMs?: number;
   /** Liveness ping interval. Default {@link PING_INTERVAL_MS}. */
@@ -138,6 +149,12 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
       'kugelaudio.stt({ turnDetectionLevel }) only works with turnDetection "kugelturn"; drop one of them.',
     );
   }
+  if (config.speakerLabels !== undefined && typeof config.speakerLabels !== "boolean") {
+    throw new KugelSttError(
+      `kugelaudio.stt({ speakerLabels }) is true or false; got ${JSON.stringify(config.speakerLabels)}.`,
+    );
+  }
+  if (config.speakerLabels && config.sessionEndsTurn) throw new KugelSttError(SPEAKER_LABELS_NEED_SERVICE_TURNS);
   const wait = config.revisionWaitMs;
   if (wait !== undefined && !(typeof wait === "number" && Number.isFinite(wait) && wait >= 0)) {
     throw new KugelSttError(
@@ -161,12 +178,15 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
   if (config.boostedPhrases?.length) frame.boosted_phrases = config.boostedPhrases;
   if (config.dictionaryIds !== undefined) frame.dictionary_ids = config.dictionaryIds;
   if (config.projectId !== undefined) frame.project_id = config.projectId;
+  if (config.speakerLabels) frame.speaker_labels = true;
   return frame;
 }
 
 export class KugelSTT extends stt.STT {
   label = "kugelaudio.STT";
   readonly config: KugelSttPluginConfig;
+  /** The highest speaker number this call has used, over all its sockets. */
+  speakersHeard = 0;
 
   constructor(config: KugelSttPluginConfig) {
     // manualFlush: LiveKit flushes the stream when its voice detector hears the caller stop,
@@ -198,8 +218,10 @@ type ServerFrame = {
   error?: string;
   error_code?: string;
   code?: number;
+  turn_index?: number;
+  speaker?: string | null;
+  speaker_parts?: { speaker: string | null; text: string }[];
 };
-
 
 /** One socket and the turn state that belongs to it. With `sessionEndsTurn` each turn
  * has its own, and the one before stays open until the service has sent its turn. */
@@ -208,13 +230,17 @@ type Link = {
   /** START_OF_SPEECH was sent for the current turn (by a partial or by its final). */
   speechStarted: boolean;
   /** The fast final waiting for its revision. */
-  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number } | null;
+  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number; labels?: TurnLabels } | null;
   /** When the last non-empty fast final arrived, to time a revision that comes after its wait. */
   lastFinalAt: number | null;
   /** An audio_chunk went out on this socket; without one there is no turn to end. */
   audioSent: boolean;
   /** end_of_speech went out: the service sends the open turn, then closes this socket. */
   ending: boolean;
+  /** Every labelled turn of this socket, by the service's `turn_index`. */
+  labels: Map<number, TurnLabels>;
+  /** The call's speakers before this socket opened: its S1 is the call's S(base + 1). */
+  speakerBase: number;
   heartbeat: NodeJS.Timeout | null;
   /** Ends a socket the service does not close after end_of_speech. */
   endTimer: NodeJS.Timeout | null;
@@ -226,6 +252,7 @@ type Link = {
 export class KugelSpeechStream extends stt.SpeechStream {
   label = "kugelaudio.SpeechStream";
   private readonly config: KugelSttPluginConfig;
+  private readonly plugin: KugelSTT;
   /** The socket the audio goes to. */
   private link: Link | null = null;
   /** Every open socket of this attempt: `link`, and those still delivering an ended turn. */
@@ -240,6 +267,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
   constructor(sttImpl: KugelSTT, config: KugelSttPluginConfig, connOptions?: APIConnectOptions) {
     super(sttImpl, KUGEL_STT_SAMPLE_RATE, connOptions);
     this.config = config;
+    this.plugin = sttImpl;
     this.connectTimeoutMs = (connOptions ?? DEFAULT_API_CONNECT_OPTIONS).timeoutMs;
   }
 
@@ -249,7 +277,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     this.failure = error;
   }
 
-  private emit(type: stt.SpeechEventType, text?: string, boundary?: number): void {
+  private emit(type: stt.SpeechEventType, text?: string, boundary?: number, labels?: TurnLabels): void {
     if (this.queue.closed) return;
     const event: stt.SpeechEvent = { type };
     if (text !== undefined) {
@@ -264,6 +292,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
       ];
     }
     if (boundary !== undefined) finalBoundaryMs.set(event, boundary);
+    if (labels) turnLabels.set(event, labels);
     this.queue.put(event);
   }
 
@@ -283,6 +312,14 @@ export class KugelSpeechStream extends stt.SpeechStream {
       this.fail(code === 429 || code >= 500 ? new APIConnectionError({ message }) : new KugelSttError(message));
       return;
     }
+    if (frame.type === "speaker_labels") {
+      this.takeLabels(link, frame);
+      return;
+    }
+    if (frame.type === "speaker_labels_stopped") {
+      logError("voice", "kugel stt: speaker labels stopped; the transcript goes on without them until the stream reconnects");
+      return;
+    }
     const text = frame.partial_text?.trim() ?? "";
     // Known by `revises_final` alone, whatever its type: a revision sent without word alternatives
     // must still end the wait, or every turn would wait out `revisionWaitMs` on its fast final.
@@ -295,7 +332,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
         // Its fast final was empty (the revision then invents words) or already stood in.
         const late = link.lastFinalAt === null ? "" : ` ${Math.round(performance.now() - link.lastFinalAt)} ms after its final`;
         link.lastFinalAt = null;
-        logInfo("voice", `stt revision without a waiting final${late}, dropped: ${JSON.stringify(text)}`);
+        logInfo("voice", `stt revision without a waiting final${late}, dropped: ${callText(text)}`);
       }
       return;
     }
@@ -312,7 +349,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
         link.speechStarted = false; // no speech in this turn; its revision is dropped above
         return;
       }
-      logInfo("voice", `stt final (${reason}), waiting for its revision: ${JSON.stringify(text)}`);
+      logInfo("voice", `stt final (${reason}), waiting for its revision: ${callText(text)}`);
       const waitMs = this.config.revisionWaitMs ?? REVISION_WAIT_MS;
       const timer = setTimeout(() => {
         if (!link.pendingFinal) return;
@@ -325,7 +362,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
       // processing time. Network delay is unknown. Ignore implausible offsets.
       const cost = frame.decision_to_final_ms;
       const elapsed = typeof cost === "number" && cost >= 0 && cost <= REVISION_WAIT_MS ? cost : 0;
-      link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed };
+      link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed, labels: this.labelsOf(link, frame) };
       return;
     }
     if (frame.type === "partial") {
@@ -339,9 +376,32 @@ export class KugelSpeechStream extends stt.SpeechStream {
     // Other frames (word alternatives without a revision) carry nothing a LiveKit turn uses.
   }
 
+  /** The labels of the turn a frame belongs to; undefined when the stream is not labelled. */
+  private labelsOf(link: Link, frame: ServerFrame): TurnLabels | undefined {
+    if (!this.config.speakerLabels || typeof frame.turn_index !== "number") return undefined;
+    let labels = link.labels.get(frame.turn_index);
+    if (!labels) link.labels.set(frame.turn_index, (labels = new TurnLabels()));
+    return labels;
+  }
+
+  /** A closed turn's settled labels, before or after the turn itself was handed to LiveKit. */
+  private takeLabels(link: Link, frame: ServerFrame): void {
+    // Once the stream is over so is the call's record. A socket of an ended attempt counts its
+    // speakers from an old base, which the new socket may have passed.
+    if (this.queue.closed || !this.links.has(link)) return;
+    const speakers = readTurnSpeakers(frame, (label) => {
+      const number = Number(/^S(\d+)$/.exec(label)?.[1] ?? Number.NaN);
+      if (Number.isNaN(number)) return label;
+      this.plugin.speakersHeard = Math.max(this.plugin.speakersHeard, link.speakerBase + number);
+      return `S${link.speakerBase + number}`;
+    });
+    if (speakers) this.labelsOf(link, frame)?.set(speakers);
+  }
+
   /** The turn's text is decided: hand it to LiveKit as the final transcript. */
   private settle(link: Link, text: string): void {
     const boundary = link.pendingFinal?.boundary;
+    const labels = link.pendingFinal?.labels;
     if (link.pendingFinal) clearTimeout(link.pendingFinal.timer);
     link.pendingFinal = null;
     if (!text) {
@@ -349,9 +409,9 @@ export class KugelSpeechStream extends stt.SpeechStream {
       link.speechStarted = false;
       return;
     }
-    logInfo("voice", `stt turn: ${JSON.stringify(text)}`);
+    logInfo("voice", `stt turn: ${callText(text)}`);
     if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
-    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary);
+    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary, labels);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);
     link.speechStarted = false;
   }
@@ -395,6 +455,8 @@ export class KugelSpeechStream extends stt.SpeechStream {
           lastFinalAt: null,
           audioSent: false,
           ending: false,
+          labels: new Map(),
+          speakerBase: this.plugin.speakersHeard,
           heartbeat: null,
           endTimer: null,
           closed,

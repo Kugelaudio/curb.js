@@ -9,15 +9,17 @@
 // What a pull request asks for: the suites its changes can affect, except that a framework source
 // change never asks for the ones that build or pack whole projects (examples, compat, smoke,
 // package), and one inside the framework (not its public surface) does not ask for the browser build
-// either. Main runs all Linux suites on Node 22.12, and publish.yml's verify job needs a green result
+// either. Main runs all Linux suites on Node 22.12, and publish.yml's suites job needs a green result
 // for each of them before anything is tagged; Node 24 Linux and macOS run in
-// compat-nightly.yml on a nightly schedule and on workflow_dispatch.
+// compat-nightly.yml on a nightly schedule and on workflow_dispatch. Windows asks for the same of its
+// two suites, framework and scaffolders, as Linux does: unit tests here, and the integration tests and
+// the scaffolder's in publish.yml's windows job and compat-nightly.yml.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
 // succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, main reuses what the pull request proved for the same inputs, and publish.yml's verify
+// proved, main reuses what the pull request proved for the same inputs, and publish.yml's suites
 // job reuses the full-suite proofs from main before packing and dry-running the release tarballs.
 // Anyone who can push a branch here could write a proof by editing the workflow: the same trust as
 // merging.
@@ -165,6 +167,16 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
+/** The files of `groups` that one of several machines runs, `part` being "1/2", "2/2", ... The split
+ * is of every test file, before any proof is looked up: each machine looks for itself, and one that
+ * finds a proof the other did not must not move files between them. */
+export function partOf(groups, part) {
+  const [, index, count] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(part)?.map(Number) ?? [];
+  if (!count || index > count) throw new Error(`CI_PART is "${part}"; expected "1/2", "2/2", ...`);
+  const mine = (files) => files.filter((_, at) => at % count === index - 1);
+  return { unit: mine(groups.unit), integration: mine(groups.integration) };
+}
+
 /** The framework test files a pull request runs, relative to the package: the unit tests its
  * change reaches, and the CLI smoke test when it changes the CLI, the bundler or the shim. */
 export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
@@ -238,6 +250,15 @@ export function checksFor({ event }) {
   return [...linux, ...website, ...windows];
 }
 
+/** The checks the deciding job answers for. The Windows job decides its own; every other job decides
+ * the rest. Of the Windows and Linux ones, only those CI_SUITES names. */
+export function checksOf({ checks, job, named }) {
+  return checks.filter((check) => {
+    if ((check.job === "windows") !== (job === "windows")) return false;
+    return check.job === "website" || !named || named.includes(check.suite);
+  });
+}
+
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
  * URL of a green run for that key, or null. The key names the image of the Linux runner deciding,
  * not the macOS one, so a macOS check (main only) always runs. */
@@ -251,9 +272,25 @@ export async function decide({
   frameworkSplit = null,
   frameworkUnitFiles = null,
   frameworkIntegrationFiles = null,
+  frameworkPart = null,
 }) {
   return Promise.all(
     checks.map(async (original) => {
+      // One of several machines that share the full suite: its key names its files, so its proof
+      // stands for them alone. A proof of the whole suite covers it too.
+      if (original.suite === "framework" && frameworkPart) {
+        const { unit, integration } = frameworkPart;
+        const check = { ...original, files: [...integration, ...unit] };
+        const key = checkKey(check, entries, env);
+        if (!affected.includes("framework")) return { ...check, key, run: false, why: "not affected" };
+        const url = (await proven(key)) ?? (await proven(checkKey(original, entries, env)));
+        if (url) return { ...check, key, run: false, why: `reused ${url}` };
+        const unitUrl = integration.length ? await proven(checkKey({ ...original, files: frameworkUnitFiles }, entries, env)) : null;
+        if (unitUrl) {
+          return { ...check, files: integration, key, run: true, why: `reused unit proof ${unitUrl}; running ${integration.length} integration files` };
+        }
+        return { ...check, key, run: true, why: `no green result for these ${check.files.length} files` };
+      }
       // On a pull request the framework check runs the test files the change reaches (null: all),
       // those that change no shared state sharing modules (frameworkSplit).
       const check =
@@ -377,13 +414,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : null;
   // publish.yml and the website job name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
-  const windows = process.env.CI_JOB === "windows";
-  // Windows runs the two suites at the merge gate, including integration cases reached
-  // by the diff because the release's integration tests run on Linux.
-  const affected = windows ? (changed ? affectedSuites(changed) : SUITES) : runSuites({ event, changed, named: suites });
-  const checks = checksFor({ event }).filter((check) =>
-    windows ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !suites || suites.includes(check.suite)),
-  );
+  const affected = runSuites({ event, changed, named: suites });
+  const checks = checksOf({ checks: checksFor({ event }), job: process.env.CI_JOB, named: suites });
   // A pull request runs the framework's unit test files its change reaches by the import graph
   // (scripts/ci-graph.mjs), and one CLI smoke test when it changes the CLI, the bundler or the shim.
   // A push to main runs every unit test file. The integration tests (processes, builds) run in the
@@ -392,17 +424,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let frameworkSplit = null;
   let frameworkUnitFiles = null;
   let frameworkIntegrationFiles = null;
+  let frameworkPart = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
-  if (windows && changed && affected.includes("framework")) {
-    const tracked = trackedFiles();
-    const total = testFiles(tracked).length;
-    const files = reached(changed, { tracked }).sort().map((path) => path.slice(PACKAGE.length));
-    if (files.length !== total) frameworkFiles = files;
-    console.log(`Windows framework: ${files.length} of ${total} test files reach the change`);
-  } else if (!windows && affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
+  if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
     frameworkUnitFiles = groups.unit;
     frameworkIntegrationFiles = groups.integration;
+    // publish.yml spreads the full suite over machines, each naming its part.
+    if (process.env.CI_PART) frameworkPart = partOf(groups, process.env.CI_PART);
     if (changed) {
       const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
       frameworkFiles = files;
@@ -437,6 +466,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     frameworkSplit,
     frameworkUnitFiles,
     frameworkIntegrationFiles,
+    frameworkPart,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

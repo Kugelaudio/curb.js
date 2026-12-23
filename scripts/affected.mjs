@@ -39,13 +39,14 @@ const RULES = [
   // Neither shipped in the tarball nor read by another suite.
   [/^packages\/create-curb\.js\/test\//, ["scaffolders"]],
   [/^packages\/create-curb\.js\//, ["scaffolders", "package"]],
-  [/^examples\/insurance-agent\//, ["examples", "smoke"]],
+  // The smoke tests build the insurance agent and play the reference examples' calls.
+  [/^examples\/(insurance-agent|self-host-sip|mastra-brain)\//, ["examples", "smoke"]],
   [/^examples\//, ["examples"]],
   [/^compat\//, ["compat"]],
   // scripts/pr-rules.test.mjs reads the template, so an edit to it can fail that test.
   [/^\.github\/(workflows\/(publish|published|pr-rules|compat-nightly)\.yml|pull_request_template\.md)$/, ["scripts"]],
   [/^scripts\/check-projects\./, ["scripts", "examples", "compat"]],
-  [/^scripts\/self-host-smoke\./, ["smoke"]],
+  [/^scripts\/(self-host-smoke|reference-examples-smoke|lib\/mock-llm)\./, ["smoke"]],
   [/^scripts\/browser-build-check\./, ["scripts", "browser"]],
   [/^scripts\/(npm-package|release-install-test|release-version)\./, ["scripts", "package"]],
   // These decide which checks run, and how: like this workflow, a change runs everything.

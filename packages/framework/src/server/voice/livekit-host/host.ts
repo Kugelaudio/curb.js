@@ -61,7 +61,8 @@ import { logError, logInfo } from "../../log.js";
 import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
-import { createEchoGuard } from "./echo-guard.js";
+import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
+import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
 import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
@@ -81,6 +82,8 @@ import { startS2sCall } from "../s2s/call.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
+import { createReplyAudio } from "./reply-audio.js";
+import { createReplyCuts } from "./reply-cut.js";
 import { createWarmTransferHost, openConsultLeg } from "./warm-consult.js";
 import {
   TRANSFER_ENDED_PROMPT,
@@ -152,13 +155,17 @@ export type LivekitVoiceStartOptions = VoiceSessionStartOptions & {
   /** Called once, on the monotonic clock, when the first agent audio frame is published
    * (`first-audio.ts`, which also writes `curb.agent_audio_started` to the call's record). */
   onFirstAudio?: (monotonicMs: number) => void;
+  /** Keeps quieter speech further from the microphone from stopping the agent (noise-guard.ts),
+   * with its defaults when `true`. Off unless set here or by `VOICE_NOISE_GUARD=1`. */
+  noiseGuard?: boolean | NoiseGuardOptions;
 };
 
 /** Loads the VAD model. The expensive step a warm runner moves before `ready`. */
 export function loadSileroVad(): Promise<VAD> {
   return silero.VAD.load({
-    minSpeechDuration: 0.15,
-    minSilenceDuration: 0.2,
+    // The Node plugin takes milliseconds. Require sustained speech before opening a turn.
+    minSpeechDuration: 150,
+    minSilenceDuration: 200,
     activationThreshold: 0.55,
   });
 }
@@ -412,10 +419,14 @@ async function startCascadedCall(
 
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
-  const echo = createEchoGuard({
+  const echoGuard = createEchoGuard({
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
+  // Nor, on a call that turns it on, are people further away from the caller's microphone
+  // (noise-guard.ts).
+  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
+  const echo = noiseGuard ? bothGuards(echoGuard, createNoiseGuard(noiseGuard === true ? {} : noiseGuard)) : echoGuard;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
@@ -443,7 +454,7 @@ async function startCascadedCall(
         turnDetection: "vad",
         // Interruption strategy: plain
         // VAD, not the adaptive ML detector.
-        interruption: { mode: "vad" },
+        interruption: { mode: "vad", minDuration: VAD_INTERRUPTION_MS },
         // The pause a turn ends after, counted from the caller's last sound. LiveKit also
         // waits for the speech-to-text's final: with `endOfTurn: "pause"` every one of them
         // sends it on a short pause or on the session's flush (`buildVoiceStt`).
@@ -549,6 +560,60 @@ async function startCascadedCall(
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
+  // On LiveKit, directly or through a relay that names its track, every reply plays on the same
+  // track: `voice_reply_track` names it, and `voice_reply_audio_started` is where on it each reply
+  // begins. A reply can start before the
+  // track is published (the opening, right after the session starts): its binding, and every
+  // later one, waits in reply order until the track is named, and is dropped if it never is.
+  let pendingTrackBindings: Promise<void> | undefined;
+  const bindReplyTrack = (replyId: string) => {
+    if (!room.agentAudioTrackSid) return;
+    const sid = pendingTrackBindings ? undefined : room.agentAudioTrackSid();
+    if (sid) return void options.reporter?.event("voice_reply_track", { replyId, trackSid: sid });
+    if (!room.agentAudioTrackPublished) return;
+    const published = room.agentAudioTrackPublished.bind(room);
+    const binding = (pendingTrackBindings ?? Promise.resolve())
+      .then(published)
+      .then((trackSid) => {
+        if (trackSid) options.reporter?.event("voice_reply_track", { replyId, trackSid });
+      })
+      .catch((error) => logError("voice", `${options.roomName}: reply ${replyId} not bound to its track: ${String(error)}`));
+    pendingTrackBindings = binding;
+    void binding.finally(() => {
+      if (pendingTrackBindings === binding) pendingTrackBindings = undefined;
+    });
+  };
+
+  // Each segment of the agent's voice named as its first frame goes out, so whoever scores the
+  // call binds the interruptions below to the audio they heard (`reply-audio.ts`).
+  const cuts = createReplyCuts();
+  // LiveKit's internal accessor, as in `first-audio.ts`: only the current speech plays.
+  const currentSpeech = () => (session as unknown as { _activity?: { currentSpeech?: voice.SpeechHandle } })._activity?.currentSpeech;
+  const replyAudio = createReplyAudio<voice.SpeechHandle>({
+    currentSpeech: () => currentSpeech()?.id,
+    paused: () => cuts.paused(currentSpeech()),
+    resumed: () => cuts.resumed(),
+    started: ({ replyId, speechId }) => {
+      options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
+      bindReplyTrack(replyId);
+      room.replyAudioStarting?.(replyId);
+    },
+  });
+
+  /** Replies whose cut is in the call's record. */
+  const cutsReported = new Set<string>();
+  const reportCut = (replyId: string | null, speech: voice.SpeechHandle | undefined) => {
+    if (replyId !== null) {
+      if (cutsReported.has(replyId)) return;
+      cutsReported.add(replyId);
+    }
+    options.reporter?.event("voice_reply_interrupted", { replyId, cause: cuts.causeOf(speech) });
+  };
+
+  session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
+    options.reporter?.event("voice_false_interruption", { resumed, replyId: replyAudio.pausedReply() });
+  });
+
   // A reply finished playing (fully or interrupted): close its debug clip,
   // map it onto the transcript message, and — for barge-ins — rewrite curb's
   // history entry to the playback-synchronized (word-timestamp-aligned)
@@ -586,6 +651,7 @@ async function startCascadedCall(
       bundle.session.replyPlayed();
       return;
     }
+    reportCut(replyAudio.interruptedReply(item.id), replyAudio.speechOf(item.id));
     const spoken = ("textContent" in item ? item.textContent : undefined) ?? "";
     // The LENGTH is the diagnosis. If it matches the generated reply, LiveKit
     // did not cut anything — the aligned-transcript path was off, or the TTS
@@ -605,6 +671,15 @@ async function startCascadedCall(
   let currentReply: PlayingReply | null = null;
   session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
     currentReply = event.speechHandle;
+    replyAudio.speechCreated(event.speechHandle);
+    cuts.speechCreated(event.speechHandle);
+    // LiveKit commits an interrupted reply only when it knows a word of it was heard. Kugel TTS
+    // times a sentence's words after all of its audio, so a reply cut in its first sentence can
+    // have played and leave no item: its cut is reported once the speech is over.
+    event.speechHandle.addDoneCallback((speech) => {
+      const replyId = replyAudio.interruptedSpeech(speech.id);
+      if (replyId !== null) reportCut(replyId, speech);
+    });
   });
 
   await room.startSession({
@@ -625,7 +700,14 @@ async function startCascadedCall(
     },
   });
   // The room set its output above, and nothing has been said yet.
-  if (session.output.audio) session.output.audio = echo.output(session.output.audio);
+  if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
+  // From here on the caller's voice can stop a reply: the session hears them and its output is
+  // wired. The threshold is the session's own, after the project's pipeline had its say.
+  const interruption = sessionOptions.turnHandling?.interruption;
+  options.reporter?.event("voice_barge_in_ready", {
+    mode: interruption?.mode ?? null,
+    minSpeechMs: interruption?.minDuration ?? null,
+  });
   openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case
@@ -750,6 +832,7 @@ async function startCascadedCall(
     warmHost.callerLeft();
     attachTransferAudio(bundle.runtime.info, null);
     attachWarmTransferHost(bundle.runtime.info, null);
+    cuts.callEnding();
     const results = await releaseCall();
     if (leaving === null) logInfo("voice", `voice agent left call ${options.roomName}`);
     options.onClosed?.();
@@ -809,6 +892,7 @@ async function startCascadedCall(
     // nobody hears the agent: the reply stops at what played, and no check-in fires.
     onCallerGone: () => {
       silence.cancel();
+      cuts.callEnding();
       try {
         session?.interrupt({ force: true });
       } catch (error) {
@@ -838,6 +922,7 @@ async function startCascadedCall(
   room.onParticipantConnected((participant) => {
     logInfo("voice", `participant joined ${options.roomName}: ${participant?.identity ?? "unknown"}`);
     watchdog.onParticipantJoined();
+    if (closing === null && callerSide(room.participants()).length > 0) cuts.callerReturned();
     if (participant) followHandoff(() => handoff.onParticipantJoined(participant));
   });
 
@@ -852,6 +937,8 @@ async function startCascadedCall(
     if (leaving !== null) return;
     // The AGENT lost the room. No grace: there is nothing left to keep alive.
     logInfo("voice", `agent disconnected from ${options.roomName}: reason=${reason}`);
+    // At once: the audio is gone, so what was playing is over before the close gets to it.
+    cuts.callEnding();
     closeFromRoom();
   });
 
