@@ -83,6 +83,7 @@ import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
 import { createReplyAudio } from "./reply-audio.js";
+import { createReplyCuts } from "./reply-cut.js";
 import { createWarmTransferHost, openConsultLeg } from "./warm-consult.js";
 import {
   TRANSFER_ENDED_PROMPT,
@@ -585,7 +586,7 @@ async function startCascadedCall(
 
   // Each segment of the agent's voice named as its first frame goes out, so whoever scores the
   // call binds the interruptions below to the audio they heard (`reply-audio.ts`).
-  const replyAudio = createReplyAudio({
+  const replyAudio = createReplyAudio<voice.SpeechHandle>({
     // LiveKit's internal accessor, as in `first-audio.ts`: only the current speech plays.
     currentSpeech: () => (session as unknown as { _activity?: { currentSpeech?: { id: string } } })._activity?.currentSpeech?.id,
     started: ({ replyId, speechId }) => {
@@ -597,12 +598,13 @@ async function startCascadedCall(
 
   /** Replies whose cut is in the call's record. */
   const cutsReported = new Set<string>();
-  const reportCut = (replyId: string | null) => {
+  const cuts = createReplyCuts();
+  const reportCut = (replyId: string | null, speech: voice.SpeechHandle | undefined) => {
     if (replyId !== null) {
       if (cutsReported.has(replyId)) return;
       cutsReported.add(replyId);
     }
-    options.reporter?.event("voice_reply_interrupted", { replyId });
+    options.reporter?.event("voice_reply_interrupted", { replyId, cause: cuts.causeOf(speech) });
   };
 
   session.on(voice.AgentSessionEventTypes.AgentFalseInterruption, ({ resumed }) => {
@@ -646,7 +648,7 @@ async function startCascadedCall(
       bundle.session.replyPlayed();
       return;
     }
-    reportCut(replyAudio.interruptedReply(item.id));
+    reportCut(replyAudio.interruptedReply(item.id), replyAudio.speechOf(item.id));
     const spoken = ("textContent" in item ? item.textContent : undefined) ?? "";
     // The LENGTH is the diagnosis. If it matches the generated reply, LiveKit
     // did not cut anything — the aligned-transcript path was off, or the TTS
@@ -667,12 +669,13 @@ async function startCascadedCall(
   session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
     currentReply = event.speechHandle;
     replyAudio.speechCreated(event.speechHandle);
+    cuts.speechCreated(event.speechHandle);
     // LiveKit commits an interrupted reply only when it knows a word of it was heard. Kugel TTS
     // times a sentence's words after all of its audio, so a reply cut in its first sentence can
     // have played and leave no item: its cut is reported once the speech is over.
     event.speechHandle.addDoneCallback((speech) => {
       const replyId = replyAudio.interruptedSpeech(speech.id);
-      if (replyId !== null) reportCut(replyId);
+      if (replyId !== null) reportCut(replyId, speech);
     });
   });
 
@@ -826,6 +829,7 @@ async function startCascadedCall(
     warmHost.callerLeft();
     attachTransferAudio(bundle.runtime.info, null);
     attachWarmTransferHost(bundle.runtime.info, null);
+    cuts.callEnding();
     const results = await releaseCall();
     if (leaving === null) logInfo("voice", `voice agent left call ${options.roomName}`);
     options.onClosed?.();
@@ -885,6 +889,7 @@ async function startCascadedCall(
     // nobody hears the agent: the reply stops at what played, and no check-in fires.
     onCallerGone: () => {
       silence.cancel();
+      cuts.callEnding();
       try {
         session?.interrupt({ force: true });
       } catch (error) {
@@ -914,6 +919,7 @@ async function startCascadedCall(
   room.onParticipantConnected((participant) => {
     logInfo("voice", `participant joined ${options.roomName}: ${participant?.identity ?? "unknown"}`);
     watchdog.onParticipantJoined();
+    if (closing === null && callerSide(room.participants()).length > 0) cuts.callerReturned();
     if (participant) followHandoff(() => handoff.onParticipantJoined(participant));
   });
 
@@ -928,6 +934,8 @@ async function startCascadedCall(
     if (leaving !== null) return;
     // The AGENT lost the room. No grace: there is nothing left to keep alive.
     logInfo("voice", `agent disconnected from ${options.roomName}: reason=${reason}`);
+    // At once: the audio is gone, so what was playing is over before the close gets to it.
+    cuts.callEnding();
     closeFromRoom();
   });
 
