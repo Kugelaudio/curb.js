@@ -490,13 +490,13 @@ describe("KugelTtsSession concurrency limit", () => {
     server.onFrame = (socket, frame, connection) => {
       if (connection === 1 && frame.voice_settings) refuse(socket);
     };
-    const session = open({ firstDelayMs: 50, budgetMs: 5000 });
+    const session = open({ firstDelayMs: 400, budgetMs: 5000 });
 
     await session.streamInput(1, "Hello.");
-    await waitFor(() => server.connections === 1 && server.frames.length >= 1);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The refusal has arrived and its retry is pending, however slow the machine is.
+    await waitFor(() => session["retryTimers"].size === 1);
     await session.flush();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, 600));
 
     expect(server.connections).toBe(1);
     expect(errors).toEqual([]);
