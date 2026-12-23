@@ -1,11 +1,11 @@
 import { rmSync } from "node:fs";
 import { createElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient, type AgentLlmStreamStep } from "../agent-session.js";
 import { openingLineOf, type AgentFirstTurn } from "../config.js";
 import type { AgentRunRequest, AgentRunResponse, AgentToolCall } from "../llm/types.js";
 import { anthropic, kugelaudio, openai, openaiCompatible } from "../providers.js";
-import { createAgentRuntime, createAgentSession } from "../server/bootstrap.js";
+import { createAgentRuntime, createAgentSession, getHostedAgent } from "../server/bootstrap.js";
 import { AGENT_FIRST_TURN_PROMPT } from "../server/voice/livekit-host/call-opening.js";
 import { calls, sendSummary, says as tasksSay, steps, tasksBundle } from "../test-fixtures/tasks.js";
 import { LISA, bookingRuntime, booked, callsBook, readBackOf, says as booking, scripted, type Booking } from "../test-fixtures/booking.js";
@@ -90,6 +90,12 @@ const CALLBACK_REPLIES = () => [
 ];
 
 describe("curb test", () => {
+  // The first call imports the fixture project's agent and compiles it. On a busy Windows runner
+  // that alone can use up the first test's 5 s, so it happens before any test is timed.
+  beforeAll(async () => {
+    await getHostedAgent();
+  }, 60_000);
+
   const projects: string[] = [];
   const project = (files: Record<string, string>) => {
     const root = createTestProject(files);

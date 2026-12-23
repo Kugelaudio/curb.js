@@ -130,13 +130,15 @@ jobs:
           CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
         run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
 
+  # The checks start beside plan, whose version only verify needs. tag needs plan and every one of
+  # them, so a run plan refuses, such as one off main, tags and publishes nothing.
+  #
   # Node 24 Linux and macOS, which test.yml does not run. tag needs every compat job, so nothing ships
   # without them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them
   # together), spread over machines: the tests, the projects built on the framework, and macOS, whose
-  # framework suite is two shards because its runners are the slowest.
+  # framework suite is three shards because its runners are the slowest.
   linux:
     name: compat (Linux, Node 24, tests)
-    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -188,7 +190,6 @@ jobs:
 
   projects:
     name: compat (Linux, Node 24, projects)
-    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -227,14 +228,13 @@ jobs:
           npm run smoke:examples
 
   macos:
-    name: compat (macOS, Node 22.12, ${{ matrix.shard }} of 2)
-    needs: plan
+    name: compat (macOS, Node 22.12, ${{ matrix.shard }} of 3)
     runs-on: macos-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -268,7 +268,7 @@ jobs:
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      # One shard saves: both would pack the same tree, and GitHub keeps one.
+      # One shard saves: each would pack the same tree, and GitHub keeps one.
       - if: ${{ matrix.shard == 1 && steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -279,18 +279,27 @@ jobs:
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - parallel:
-          - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/2
-          - if: ${{ matrix.shard == 1 }}
+          - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/3
+          # Beside the shard whose own tests are the shortest.
+          - if: ${{ matrix.shard == 3 }}
             run: npm test --workspace packages/create-curb.js
 
   # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
-  # build projects, and the scaffolder's tests. The unit tests run here only when no pull request or
-  # push proved them for these inputs.
+  # build projects, on two machines, and the scaffolder's tests on a third. The unit tests run here
+  # only when no pull request or push proved them for these inputs.
   windows:
-    name: compat (Windows, Node 22.12)
-    needs: plan
+    name: compat (Windows, Node 22.12, ${{ matrix.suites }}${{ matrix.part && format(' {0}', matrix.part) }})
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suites: framework
+            part: 1/2
+          - suites: framework
+            part: 2/2
+          - suites: scaffolders
     permissions:
       contents: read
       # Reads the pass-<key> proofs of earlier runs.
@@ -313,7 +322,8 @@ jobs:
               GITHUB_TOKEN: ${{ github.token }}
               CI_JOB: windows
               CI_NODE: '22.12'
-              CI_SUITES: framework scaffolders
+              CI_SUITES: ${{ matrix.suites }}
+              CI_PART: ${{ matrix.part }}
             run: node scripts/ci-key.mjs
           - id: modules
             continue-on-error: true
@@ -377,7 +387,6 @@ jobs:
   # long as the wait would.
   suites:
     name: suites (${{ matrix.group }})
-    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -390,8 +399,10 @@ jobs:
         include:
           - group: framework
             suites: framework
+          - group: examples
+            suites: examples
           - group: projects
-            suites: scaffolders examples compat smoke browser
+            suites: scaffolders compat smoke browser
           - group: source
             suites: scripts types
             wait: true
@@ -478,15 +489,11 @@ jobs:
       - parallel:
           - id: examples
             if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
-            env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
             run: npm run check:examples
           - id: compat
             if: ${{ contains(steps.decide.outputs.checks, ' compat ') }}
-            env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
             run: npm run check:compat
-      # On its own: it builds the same example as examples.
+      # Never beside examples, which builds the same example.
       - id: smoke
         if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
         run: |

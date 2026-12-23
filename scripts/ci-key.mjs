@@ -167,6 +167,16 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
+/** The files of `groups` that one of several machines runs, `part` being "1/2", "2/2", ... The split
+ * is of every test file, before any proof is looked up: each machine looks for itself, and one that
+ * finds a proof the other did not must not move files between them. */
+export function partOf(groups, part) {
+  const [, index, count] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(part)?.map(Number) ?? [];
+  if (!count || index > count) throw new Error(`CI_PART is "${part}"; expected "1/2", "2/2", ...`);
+  const mine = (files) => files.filter((_, at) => at % count === index - 1);
+  return { unit: mine(groups.unit), integration: mine(groups.integration) };
+}
+
 /** The framework test files a pull request runs, relative to the package: the unit tests its
  * change reaches, and the CLI smoke test when it changes the CLI, the bundler or the shim. */
 export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
@@ -241,11 +251,12 @@ export function checksFor({ event }) {
 }
 
 /** The checks the deciding job answers for. The Windows job decides its own; every other job decides
- * the rest, of the Linux ones only those CI_SUITES names. */
+ * the rest. Of the Windows and Linux ones, only those CI_SUITES names. */
 export function checksOf({ checks, job, named }) {
-  return checks.filter((check) =>
-    job === "windows" ? check.job === "windows" : check.job !== "windows" && (check.job !== "linux" || !named || named.includes(check.suite)),
-  );
+  return checks.filter((check) => {
+    if ((check.job === "windows") !== (job === "windows")) return false;
+    return check.job === "website" || !named || named.includes(check.suite);
+  });
 }
 
 /** Which checks run. `affected` is the suites the change can reach; `proven(key)` resolves to the
@@ -261,9 +272,25 @@ export async function decide({
   frameworkSplit = null,
   frameworkUnitFiles = null,
   frameworkIntegrationFiles = null,
+  frameworkPart = null,
 }) {
   return Promise.all(
     checks.map(async (original) => {
+      // One of several machines that share the full suite: its key names its files, so its proof
+      // stands for them alone. A proof of the whole suite covers it too.
+      if (original.suite === "framework" && frameworkPart) {
+        const { unit, integration } = frameworkPart;
+        const check = { ...original, files: [...integration, ...unit] };
+        const key = checkKey(check, entries, env);
+        if (!affected.includes("framework")) return { ...check, key, run: false, why: "not affected" };
+        const url = (await proven(key)) ?? (await proven(checkKey(original, entries, env)));
+        if (url) return { ...check, key, run: false, why: `reused ${url}` };
+        const unitUrl = integration.length ? await proven(checkKey({ ...original, files: frameworkUnitFiles }, entries, env)) : null;
+        if (unitUrl) {
+          return { ...check, files: integration, key, run: true, why: `reused unit proof ${unitUrl}; running ${integration.length} integration files` };
+        }
+        return { ...check, key, run: true, why: `no green result for these ${check.files.length} files` };
+      }
       // On a pull request the framework check runs the test files the change reaches (null: all),
       // those that change no shared state sharing modules (frameworkSplit).
       const check =
@@ -397,11 +424,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let frameworkSplit = null;
   let frameworkUnitFiles = null;
   let frameworkIntegrationFiles = null;
+  let frameworkPart = null;
   // The import graph takes seconds, so only the job that runs the framework's tests builds it.
   if (affected.includes("framework") && checks.some((check) => check.suite === "framework")) {
     const groups = frameworkFileGroups();
     frameworkUnitFiles = groups.unit;
     frameworkIntegrationFiles = groups.integration;
+    // publish.yml spreads the full suite over machines, each naming its part.
+    if (process.env.CI_PART) frameworkPart = partOf(groups, process.env.CI_PART);
     if (changed) {
       const { files, shared, isolated, picked, total, unit, smoke } = pullRequestFrameworkFiles(changed);
       frameworkFiles = files;
@@ -436,6 +466,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     frameworkSplit,
     frameworkUnitFiles,
     frameworkIntegrationFiles,
+    frameworkPart,
   });
   for (const { job, suite, node, run, why } of decided) {
     console.log(`${run ? "run   " : "skip  "} ${job} ${suite} node ${node}: ${why}`);

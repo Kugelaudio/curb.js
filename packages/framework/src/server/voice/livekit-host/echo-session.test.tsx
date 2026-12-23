@@ -23,6 +23,32 @@ process.on("unhandledRejection", (reason) => {
   process.stderr.write(`[echo-session.test] unhandled rejection: ${String(reason)}\n`);
 });
 
+/**
+ * The clock the microphone sends on and the guard listens on. The guard finds an echo by its one
+ * delay, and a busy machine that holds this process up for 300 ms, then delivers the audio at once,
+ * changes that delay. A hold-up counts here as `MAX_STEP_MS`: the microphone waits it out too.
+ */
+const steady = vi.hoisted(() => {
+  const MAX_STEP_MS = 40;
+  let at = 0;
+  let read = performance.now();
+  return {
+    now: () => {
+      const real = performance.now();
+      at += Math.min(real - read, MAX_STEP_MS);
+      read = real;
+      return at;
+    },
+  };
+});
+vi.mock("./echo-guard.js", async (original) => {
+  const actual = await original<typeof import("./echo-guard.js")>();
+  return {
+    ...actual,
+    createEchoGuard: (options: Parameters<typeof actual.createEchoGuard>[0]) => actual.createEchoGuard({ ...options, now: steady.now }),
+  };
+});
+
 const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 3000 });
 const reply = speech(AGENT, 11, 5000);
 /** From 0.8 s to 2.2 s of the reply, 580 ms after it played. */
@@ -50,20 +76,22 @@ function latePublishedTrack() {
 // Vitest's five seconds. What each step may take is `waitFor`'s limit.
 describe("a reply that comes back through the caller's microphone", { timeout: 20_000 }, () => {
   let spies: { mockRestore(): void }[] = [];
-  beforeAll(async () => {
+  let ticking: ReturnType<typeof setInterval>;
+  beforeAll(() => {
+    // Read often, so that only a hold-up is longer than a step.
+    ticking = setInterval(steady.now, 5);
     initializeLogger({ pretty: false, level: "silent" });
     spies = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
-    // One call before the timed ones: the first loads everything a call runs on, and the calls
-    // waiting on that fall behind the real time their echo is matched on.
-    await (await setupReply(BROWSER)).cleanup();
-  }, 60_000);
+  });
   afterAll(() => {
+    clearInterval(ticking);
     for (const spy of spies) spy.mockRestore();
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
   async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true) {
     const relay = new FakeRelay(features, typeof track === "object" && "joined" in track ? track.joined : undefined);
+    relay.now = steady.now;
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
       (

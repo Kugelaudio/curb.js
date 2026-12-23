@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, partOf, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -187,9 +187,42 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.doesNotMatch(released, /unit test files run here/, "the release runs every file");
   assert.match(released, /^run +windows framework /m);
   assert.match(released, /^run +windows scaffolders /m);
+  // publish.yml gives each suite its own machine, which must not run the other's.
+  const alone = decisions({ GITHUB_EVENT_NAME: "push", CI_JOB: "windows", CI_NODE: "22.12", CI_SUITES: "scaffolders" });
+  assert.match(alone, /^run +windows scaffolders /m);
+  assert.doesNotMatch(alone, / windows framework /);
   const all = checksFor({ event: "pull_request" });
   assert.ok(checksOf({ checks: all }).every(({ job }) => job !== "windows"));
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
+});
+
+test("the machines that share a suite run every file between them, whatever each finds proven", async () => {
+  const groups = { unit: ["u1", "u2", "u3"], integration: ["i1", "i2", "i3"] };
+  const windows = { suite: "framework", job: "windows", runsOn: "windows-latest", node: "22.12" };
+  const unitKey = checkKey({ ...windows, files: groups.unit }, entries(), image);
+  const options = { checks: [windows], affected: ["framework"], entries: entries(), env: image, frameworkUnitFiles: groups.unit, frameworkIntegrationFiles: groups.integration };
+  const run = async (part, proven) => (await decide({ ...options, proven, frameworkPart: partOf(groups, part) }))[0];
+
+  const [first, second] = [await run("1/2", async () => null), await run("2/2", async () => null)];
+  assert.deepEqual([...first.files, ...second.files].sort(), [...groups.integration, ...groups.unit].sort());
+  assert.equal(new Set([first.key, second.key, key(windows)]).size, 3, "a part's proof stands for that part alone");
+
+  // The proof of the unit tests lands between the two decisions: no integration file is lost.
+  const late = await run("2/2", async (k) => (k === unitKey ? "unit-proof" : null));
+  assert.deepEqual([...first.files, ...late.files].filter((file) => file.startsWith("i")).sort(), groups.integration);
+  assert.equal(late.key, second.key);
+
+  assert.equal((await run("1/2", async (k) => (k === key(windows) ? "whole" : null))).run, false, "the whole suite's proof covers a part");
+  assert.equal((await run("2/2", async (k) => (k === first.key ? "part 1" : null))).run, true);
+  for (const wrong of ["3/2", "0/2", "2"]) assert.throws(() => partOf(groups, wrong), /CI_PART/);
+});
+
+test("publish.yml's Windows machines are every part of the framework suite, and the scaffolders", () => {
+  const release = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8").split("\n  windows:\n")[1].split("\n  suites:\n")[0];
+  const parts = [...release.matchAll(/- suites: framework\n +part: (\d+)\/(\d+)\n/g)].map(([, index, count]) => [Number(index), Number(count)]);
+  assert.ok(parts.length > 0);
+  assert.deepEqual(parts, parts.map((_, at) => [at + 1, parts.length]));
+  assert.match(release, /- suites: scaffolders\n/);
 });
 
 test("the Windows tests a pull request leaves out run before every release and every night", () => {
@@ -197,7 +230,7 @@ test("the Windows tests a pull request leaves out run before every release and e
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
   const release = job(read("publish.yml"), "windows");
   assert.match(release, /runs-on: windows-latest/);
-  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
+  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: \$\{\{ matrix\.suites \}\}\n {14}CI_PART: \$\{\{ matrix\.part \}\}\n/);
   assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
