@@ -69,9 +69,10 @@ const DEFAULT_CONCURRENCY = 4
 // A package.json script that runs the curb CLI (`curb dev`, `curb check`, ...).
 const RUNS_CURB = /(^|[\s;&|])curb(\s|$)/
 
-/** The examples scripts/self-host-smoke.mjs and scripts/reference-examples-smoke.mjs build, start and
- * call. They build into the same .curb/build of the project, so nothing else builds them beside. */
-export const SMOKE_BUILDS = ['insurance-agent', 'mastra-brain', 'self-host-sip']
+/** The examples a smoke script runs `curb build` on, verification on (scripts/self-host-smoke.mjs). A second
+ * build beside it would write the same .curb/build, so none is made here. scripts/reference-examples-smoke.mjs
+ * runs its two examples from source and builds neither, so those are built here. */
+export const SMOKE_BUILDS = ['insurance-agent']
 
 // What every project has, under both names a project has imported the framework by.
 const COMMON_DEPENDENCIES = new Set(['curb', 'framework', 'react', 'react-dom'])

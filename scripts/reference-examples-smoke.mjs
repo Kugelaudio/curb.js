@@ -17,7 +17,7 @@
 //
 // The two projects share no file, port or mock model, so they run side by side. Neither runs `curb check`
 // here: `npm run check:examples` type-checks and checks every project under examples/, and every
-// workflow that runs this script runs that too.
+// workflow that runs this script runs that too. That command also builds both, which nothing here does.
 //
 // Every child gets PATH, HOME (a fresh temporary one), TMPDIR and LANG, plus what the step sets.
 

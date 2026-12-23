@@ -82,15 +82,28 @@ test("a scaffolder runs the scaffolder tests and packs what it ships", () => {
   ]);
 });
 
-test("an example runs the examples, and the ones the smoke tests use run those too", () => {
-  assert.deepEqual(affectedSuites(["examples/pipeline/src/agent/agent.tsx"]), ["examples"]);
-  assert.deepEqual(affectedSuites(["examples/insurance-agent/package.json"]), ["examples", "smoke"]);
-  for (const example of ["self-host-sip", "mastra-brain"]) {
-    assert.deepEqual(affectedSuites([`examples/${example}/src/agent/agent.tsx`]), ["examples", "smoke"]);
+// The scripts suite holds that each project that needs a build has one (check-projects.test.mjs), from every
+// project's directory, manifest and sources and from the smoke scripts, so each of those runs it. A
+// project added or deleted is its files added or deleted: the diff names them either way.
+test("an example or a frozen project runs the examples and the scripts, and the ones the smoke tests use run those too", () => {
+  for (const project of ["examples/pipeline", "examples/new-agent", "compat/projects/1.4.33"]) {
+    for (const file of ["package.json", "src/agent/agent.tsx", "src/other.ts"]) {
+      assert.deepEqual(affectedSuites([`${project}/${file}`]), ["scripts", "examples"], `${project}/${file}`);
+    }
   }
-  for (const file of ["self-host-smoke.mjs", "reference-examples-smoke.mjs", "lib/mock-llm.mjs"]) {
-    assert.deepEqual(affectedSuites([`scripts/${file}`]), ["smoke"]);
+  for (const example of ["insurance-agent", "self-host-sip", "mastra-brain"]) {
+    for (const file of ["package.json", "src/agent/agent.tsx"]) {
+      assert.deepEqual(affectedSuites([`examples/${example}/${file}`]), ["scripts", "examples", "smoke"], `${example}/${file}`);
+    }
   }
+  for (const file of ["self-host-smoke.mjs", "reference-examples-smoke.mjs"]) {
+    assert.deepEqual(affectedSuites([`scripts/${file}`]), ["scripts", "smoke"]);
+  }
+  assert.deepEqual(affectedSuites(["scripts/lib/mock-llm.mjs"]), ["smoke"]);
+});
+
+test("the installer of the Windows and macOS jobs runs the suites it installs for", () => {
+  assert.deepEqual(affectedSuites(["scripts/install-tested-packages.mjs"]), ["framework", "scaffolders", "scripts"]);
 });
 
 test("a script runs what depends on it", () => {

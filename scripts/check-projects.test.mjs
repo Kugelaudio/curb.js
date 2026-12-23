@@ -67,7 +67,7 @@ test('a project is built only for what no other build bundles', (t) => {
     'own-dependency': { agent: true, packageJson: { dependencies: { curb: '*', zod: '1' } } },
     orchestrated: { agent: true, packageJson: { dependencies: { curb: '*' } } },
     'no-manifest': { agent: true },
-    'mastra-brain': { agent: true, packageJson: { dependencies: { '@mastra/core': '1' } } },
+    'insurance-agent': { agent: true, packageJson: { dependencies: { zod: '1' } } },
   })
   writeFileSync(path.join(root, 'plain/src/agent/agent.tsx'), 'import { Agent } from "curb"')
   writeFileSync(path.join(root, 'orchestrated/src/agent/agent.tsx'), 'import { startCall } from "curb/orchestration"')
@@ -96,14 +96,38 @@ test('a directory without a project fails instead of passing unchecked, and so d
   assert.throws(() => collect({ examples: one, frozen: two }), /two projects are named same/)
 })
 
+/** The examples a smoke script runs `curb build` on: the directory each command with "build" as its
+ * argument runs in. A script that only checks, starts or calls an example builds nothing. Throws on a
+ * build whose verification is off or whose directory it cannot read. */
+function builtBy(script) {
+  const dirs = new Map([...script.matchAll(/const (\w+) = join\(root, "examples\/([\w-]+)"\)/g)].map(([, name, example]) => [name, example]))
+  return [...script.matchAll(/\[([^[\]]*"build"[^[\]]*)\],\s*\{([^}]*)\}/g)].map(([, args, options]) => {
+    assert.doesNotMatch(args, /--no-/, 'a smoke build keeps its verification')
+    const example = dirs.get(/\bcwd: (\w+)/.exec(options)?.[1])
+    assert.ok(example, `cannot tell what this builds: ${args}`)
+    return example
+  })
+}
+
+test('a smoke script builds an example only when it runs curb build in it', () => {
+  const project = 'const sip = join(root, "examples/self-host-sip");\n'
+  assert.deepEqual(builtBy(`${project}await run([curbBin, "start"], { cwd: sip });`), [])
+  assert.deepEqual(builtBy(`${project}await run(node, [curbBin, "build", "--out", out], { cwd: sip, env });`), ['self-host-sip'])
+  assert.throws(() => builtBy(`${project}await run([curbBin, "build", "--no-verify"], { cwd: sip });`), /verification/)
+  assert.throws(() => builtBy(`${project}await run([curbBin, "build"], { cwd: other });`), /cannot tell/)
+})
+
 // check:examples runs beside the smoke suite and leaves these builds to it. A smoke script that drops
 // one would leave the example built nowhere, and one that adds one would build it twice at once.
-test('the examples left to the smoke suite are the ones its scripts build', () => {
-  const text = ['self-host-smoke', 'reference-examples-smoke'].map((name) => readFileSync(new URL(`./${name}.mjs`, import.meta.url), 'utf8')).join('\n')
+test('every example whose bundle differs is built once, by a smoke script or here', () => {
+  const smoke = ['self-host-smoke', 'reference-examples-smoke'].flatMap((name) => builtBy(readFileSync(new URL(`./${name}.mjs`, import.meta.url), 'utf8')))
+  assert.deepEqual(smoke, SMOKE_BUILDS)
   const { projects } = classifyExamples(fileURLToPath(new URL('../examples', import.meta.url)))
-  const named = projects.map((p) => p.name).filter((name) => text.includes(`join(root, "examples/${name}")`))
-  assert.deepEqual(named, SMOKE_BUILDS)
-  assert.ok(projects.some(needsBuild), 'and at least one example is built here')
+  const here = projects.filter(needsBuild).map((p) => p.name)
+  // Under another name, so that being listed in SMOKE_BUILDS does not hide what a project needs.
+  const differs = projects.filter(({ dir }) => needsBuild({ name: '', dir })).map((p) => p.name)
+  for (const name of [...differs, ...smoke]) assert.equal([...here, ...smoke].filter((built) => built === name).length, 1, name)
+  for (const name of ['mastra-brain', 'self-host-sip', 'livekit-pipeline']) assert.ok(here.includes(name), name)
 })
 
 test('every project gets check then build, and a failure does not stop the rest', async () => {

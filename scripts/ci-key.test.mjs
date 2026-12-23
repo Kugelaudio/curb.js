@@ -288,6 +288,28 @@ test("the workflows restore and save the directory vitest keeps its module cache
   assert.ok(uses >= 10, `${uses} uses found`);
 });
 
+test("a change to the installer gets modules of its own, a new proof and every test it installs for", () => {
+  const installer = "scripts/install-tested-packages.mjs";
+  let keys = 0;
+  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    const own = text.match(/ key: node-modules-.*-tested-packages-.*/g) ?? [];
+    for (const key of own) assert.match(key, /hashFiles\([^)]*'scripts\/install-tested-packages\.mjs'\)/, `${file}: ${key}`);
+    assert.ok(own.length > 0 && text.includes(`run: node ${installer}`), file);
+    keys += own.length;
+  }
+  assert.equal(keys, 8, "each restore and save");
+  for (const suite of ["framework", "scaffolders"]) {
+    const check = checksFor({ event: "pull_request" }).find((c) => c.job === "windows" && c.suite === suite);
+    const at = (blob) => checkKey(check, [...entries(), { mode: "100644", blob, path: installer }], image);
+    assert.notEqual(at("one"), at("two"), suite);
+    assert.ok(pullRequestSuites([installer]).includes(suite), suite);
+  }
+  const { unit } = frameworkFileGroups();
+  const { files } = pullRequestFrameworkFiles([installer]);
+  assert.deepEqual(unit.filter((file) => !files.includes(file)), []);
+});
+
 test("a push to main saves missing modules even when it reuses every result, so pull requests restore them", () => {
   const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
   const installs = testYml.match(/- id: install\n {8}if: .*/g);

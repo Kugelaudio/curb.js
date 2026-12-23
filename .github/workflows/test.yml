@@ -150,7 +150,7 @@ jobs:
       # Every check runs in the background and starts as soon as nothing it shares files with is running,
       # so the job takes about as long as its cores need for the work. What must not overlap:
       #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it.
-      # examples may run beside smoke: it leaves the projects smoke builds to it (check-projects.mjs).
+      # examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
       # smoke, examples and package do nothing but compute, so they run at the lowest priority:
@@ -434,7 +434,7 @@ jobs:
               path: |
                 node_modules
                 packages/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -459,7 +459,7 @@ jobs:
           path: |
             node_modules
             packages/*/node_modules
-          key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+          key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
       - run: node --version | grep -F v22.12.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"

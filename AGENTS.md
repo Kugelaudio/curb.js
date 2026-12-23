@@ -238,7 +238,9 @@ edit a frozen project to make it pass.
   What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
-  (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux with Node 24.
+  (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux:
+  with Node 24 they succeed, and with the floor, which has no stand-in for a native package, they escape
+  (`layer-escape-exit.test.ts`).
   macOS leaves the whole layered build to Windows and Linux on Node 24.
   The Linux job with the floor leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
   (`leftToOthers`), so a full `test.yml` run has them on Windows only.

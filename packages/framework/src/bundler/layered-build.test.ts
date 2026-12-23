@@ -1,9 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -15,11 +14,10 @@ import { generateContextRegistryCode, projectContextFiles } from "./context-regi
 import { dispatcherSnapshotImport } from "./generated-entries.js";
 import {
   AGENT,
-  DECLARED,
-  MCP_SERVERS,
   buildInputs,
   byBytes,
   createLayeredProject,
+  DECLARED,
   declaredIn,
   emitLayers,
   emitManifestPath,
@@ -29,13 +27,16 @@ import {
   layout,
   listFiles,
   manifest,
+  materializeInputs,
+  MCP_SERVERS,
   outRoot,
   projectRoot,
   runCliAsync,
   sha256,
   toPosix,
-  writeTree,
   type Manifest,
+  writeDescriptor,
+  writeTree,
 } from "./layered-build.fixture.js";
 
 /**
@@ -96,28 +97,6 @@ function runNodeAsync(
     child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
   });
 }
-
-/** Hardlink when on the same filesystem, falling back to realpath + hardlink or cpSync otherwise. */
-function linkOrCopy(source: string, target: string): void {
-  try {
-    linkSync(source, target);
-  } catch {
-    try {
-      linkSync(realpathSync(source), target);
-    } catch {
-      cpSync(source, target, { dereference: true });
-    }
-  }
-}
-
-/** Apply an edit to `root`, returning the function that undoes it. */
-const edit = (root: string, path: string, next: (current: string) => string): (() => void) => {
-  const absolute = join(root, path);
-  const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
-  mkdirSync(dirname(absolute), { recursive: true });
-  writeFileSync(absolute, next(before ?? ""));
-  return () => (before === undefined ? rmSync(absolute) : writeFileSync(absolute, before));
-};
 
 let emitReads: string[];
 let managedRunnerOutput: Promise<string>;
@@ -203,50 +182,8 @@ async function runManagedVoiceRunner(): Promise<string> {
 }
 
 async function runMaterializedBuild(): Promise<void> {
-  const { traceBase } = layout();
-  const inputs = buildInputs().inputs;
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "curb-inputs-")));
-  const mirror = (absolute: string) => join(root, relative(traceBase, absolute));
-  const materializedProject = mirror(projectRoot);
-  const createdDirs = new Set<string>();
-  const ensureDir = (dir: string) => {
-    if (createdDirs.has(dir)) return;
-    mkdirSync(dir, { recursive: true });
-    createdDirs.add(dir);
-  };
+  const { root, project: materializedProject, bin } = materializeInputs();
   try {
-    for (const input of inputs) {
-      const target = resolve(materializedProject, input);
-      expect(target.startsWith(root + sep), input).toBe(true);
-      ensureDir(dirname(target));
-      linkOrCopy(resolve(projectRoot, input), target);
-    }
-    // The project's own source, which a builder has from the revision, not from the inputs.
-    cpSync(projectRoot, materializedProject, {
-      recursive: true,
-      filter: (source) => {
-        const first = relative(projectRoot, source).split(sep)[0];
-        return first !== "node_modules" && first !== ".curb";
-      },
-    });
-    // The trace base is the outermost directory that HAS a node_modules. In this workspace
-    // that one holds nothing any build reads, so no input creates it; the empty directory
-    // is layout, not content, and a hosted build (trace base = project) never needs it.
-    if (existsSync(join(traceBase, "node_modules"))) mkdirSync(join(root, "node_modules"), { recursive: true });
-
-    const recorded = new Set(inputs.map((input) => resolve(materializedProject, input)));
-    const materializedFiles = listFiles(root);
-    const unrecorded = materializedFiles.filter(
-      (file) => file.split(sep).includes("node_modules") && !recorded.has(file),
-    );
-    expect(unrecorded).toEqual([]);
-    // The natives the agent imports are externals, so no recorded input holds them: reading
-    // the agent's declarations has to do without them, as a hosted cache hit does.
-    const natives = materializedFiles.filter((file) =>
-      /[\\/]node_modules[\\/](sharp|@livekit[\\/]rtc-ffi-bindings[^\\/]*)[\\/]/.test(file),
-    );
-    expect(natives).toEqual([]);
-
     const probe = join(outRoot, "probe");
     writeTree(probe, { "hooks.mjs": NFT_PROBE_HOOKS, "register.mjs": NFT_PROBE_REGISTER });
     const register = pathToFileURL(join(probe, "register.mjs")).href;
@@ -269,7 +206,7 @@ async function runMaterializedBuild(): Promise<void> {
       }),
       runCliAsync(["build", "--dependency-layer", descriptorPath, "--out", outDir], {
         cwd: materializedProject,
-        bin: mirror(join(frameworkRoot, "bin", "curb.js")),
+        bin,
         nodeArgs: ["--import", register],
         env: { CURB_NFT_PROBE: loads, CURB_TEST_LEAVE_TIMER: "1" },
       }),
@@ -296,7 +233,6 @@ async function runMaterializedBuild(): Promise<void> {
 
     const built = readFileSync(join(outDir, MANIFEST_FILENAME), "utf8");
     expect(built).toBe(`${JSON.stringify(expected, null, 2)}\n`);
-    expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
     expect(declaredIn(join(outDir, MANIFEST_FILENAME))).toEqual(DECLARED);
     expect((JSON.parse(built) as Manifest).entryDigest).toBe(manifest().entryDigest);
   } finally {
@@ -312,14 +248,7 @@ beforeAll(async () => {
   spy.recording = false;
   emitReads = [...spy.reads];
 
-  const descriptor = {
-    format: 1,
-    files: manifest().files.filter((file) => !isApp(file.path)),
-    externals: manifest().externals,
-    buildInputs: buildInputs(),
-  };
-  descriptorPath = join(outRoot, "descriptor.json");
-  writeFileSync(descriptorPath, JSON.stringify(descriptor));
+  descriptorPath = writeDescriptor();
 
   if (buildsOnLayer) {
     materializedPromise = runMaterializedBuild();
@@ -423,6 +352,10 @@ describe("curb build --emit-layers", () => {
     );
     expect(worker.startsWith(expectedBanner)).toBe(true);
     expect(m.hooks).toEqual([]);
+  });
+
+  it("carries the goals and experiments the agent declares", () => {
+    expect(declaredIn(emitManifestPath())).toEqual(DECLARED);
   });
 
   it("records every non-app file as the dependency layer, disjoint from the app set", () => {

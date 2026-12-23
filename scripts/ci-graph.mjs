@@ -25,6 +25,8 @@ export const COMMON = [
   // How the tests run and which run: a change here can change any test's outcome.
   /^\.github\/workflows\/test\.yml$/,
   /^scripts\/(ci-key|ci-graph|affected)\.mjs$/,
+  // What the Windows and macOS jobs have installed.
+  /^scripts\/install-tested-packages\.mjs$/,
 ];
 
 /** A test that starts processes: it reaches whatever the framework loads by path in another
@@ -272,7 +274,8 @@ export const RELEASE_ONLY_TESTS = {
  * file here only when that rule misses it, and nothing it tests touches paths, processes, signals or
  * native code, or the test named beside it covers that part. */
 export const LINUX_TESTS = [
-  // The exit code a hosted builder reads, and it runs Linux.
+  // The exit code a hosted builder reads, and it runs Linux. On the floor a build cannot stand in for a
+  // native package its layer lacks, so this is the one CI run of that fallback.
   `${PACKAGE}src/bundler/layer-escape-exit.test.ts`,
   // Sound made from numbers, played in real time, and numeric work on samples. The real detector
   // still loads on every platform, in native-packages.test.ts.
