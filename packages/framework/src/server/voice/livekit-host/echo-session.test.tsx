@@ -230,7 +230,13 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       await ctx.relay.microphone(pcm16(echo, 0, 2600));
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
-      expect(ctx.relay.count("audio_clear")).toBe(0);
+      // Held at its first sound, since this echo is later than cancellation reaches, then sent
+      // again from where the page stopped. Nothing is cut.
+      expect(ctx.relay.count("audio_clear")).toBe(1);
+      const sent = ctx.relay.voiceFrames;
+      ctx.relay.say({ type: "playout_cleared", playedMs: 800 });
+      await waitFor(() => expect(ctx.relay.voiceFrames).toBeGreaterThan(sent));
+      expect(ctx.events("voice_reply_interrupted")).toEqual([]);
       expect(ctx.requests).toHaveLength(1);
       expect(ctx.callerTurns()).toEqual(["How does it work?"]);
     } finally {

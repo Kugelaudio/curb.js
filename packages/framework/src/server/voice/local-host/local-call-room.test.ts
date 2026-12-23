@@ -100,6 +100,92 @@ describe("PageAudioOutput", () => {
   });
 });
 
+describe("PageAudioOutput, held for a sound that may be the caller", () => {
+  type Sent = Buffer | { type: string };
+  const kinds = (sent: Sent[]) => sent.map((message) => (Buffer.isBuffer(message) ? "pcm" : message.type));
+  const bytes = (sent: Sent[]) => sent.reduce((sum, message) => sum + (Buffer.isBuffer(message) ? message.byteLength : 0), 0);
+  const frameBytes = (LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50) * 2;
+
+  /** An output that has sent ten frames, 200 ms. */
+  async function speaking() {
+    const sent: Sent[] = [];
+    const output = new PageAudioOutput((message) => sent.push(message));
+    for (let i = 0; i < 10; i += 1) await output.captureFrame(outputFrame());
+    return { sent, output };
+  }
+
+  it("silences the page, then plays on from where it stopped", async () => {
+    const { sent, output } = await speaking();
+    expect(output.hold()).toBe(true);
+    expect(sent.at(-1)).toEqual({ type: "audio_clear" });
+    sent.length = 0;
+    await output.captureFrame(outputFrame());
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    expect(sent).toEqual([]);
+
+    const done = finished(output);
+    output.release();
+    // The 140 ms the page dropped, and the frame that came while it was silent.
+    expect(bytes(sent)).toBe(8 * frameBytes);
+    output.flush();
+    output.report({ type: "playout_done", playedMs: 160 });
+    await expect(done).resolves.toEqual({ playbackPosition: 0.22, interrupted: false });
+  });
+
+  it("waits for the page to say what it played before playing on", async () => {
+    const { sent, output } = await speaking();
+    output.hold();
+    sent.length = 0;
+    output.release();
+    expect(sent).toEqual([]);
+    output.report({ type: "playout_cleared", playedMs: 200 });
+    expect(sent).toEqual([]);
+    await output.captureFrame(outputFrame());
+    expect(kinds(sent)).toEqual(["pcm"]);
+  });
+
+  it("flushes what it held when the reply had already been flushed", async () => {
+    const { sent, output } = await speaking();
+    output.flush();
+    output.hold();
+    output.report({ type: "playout_cleared", playedMs: 100 });
+    sent.length = 0;
+    output.release();
+    expect(kinds(sent)).toEqual(["pcm", "pcm", "pcm", "pcm", "pcm", "audio_flush"]);
+  });
+
+  it("cuts a held reply at what was played before the hold", async () => {
+    const { sent, output } = await speaking();
+    output.hold();
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    const done = finished(output);
+    sent.length = 0;
+    output.clearBuffer();
+    await expect(done).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+    expect(bytes(sent)).toBe(0);
+  });
+
+  it("does not take the hold's answer for the answer to a later cut", async () => {
+    const { output } = await speaking();
+    output.hold();
+    const done = finished(output);
+    output.clearBuffer();
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    await expect(done).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+  });
+
+  it("has nothing to hold before and after a reply", async () => {
+    const output = new PageAudioOutput(() => undefined);
+    expect(output.hold()).toBe(false);
+    await output.captureFrame(outputFrame());
+    const done = finished(output);
+    output.flush();
+    output.report({ type: "playout_done", playedMs: 20 });
+    await done;
+    expect(output.hold()).toBe(false);
+  });
+});
+
 describe("PageAudioInput", () => {
   it("turns the page's PCM frames into 16 kHz audio frames for the session", async () => {
     const input = new PageAudioInput();
