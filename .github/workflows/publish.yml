@@ -280,20 +280,26 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - parallel:
           - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/3
-          - if: ${{ matrix.shard == 1 }}
+          # Beside the shard whose own tests are the shortest.
+          - if: ${{ matrix.shard == 3 }}
             run: npm test --workspace packages/create-curb.js
 
   # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
-  # build projects, and the scaffolder's tests, each on its own machine. The unit tests run here only
-  # when no pull request or push proved them for these inputs.
+  # build projects, on two machines, and the scaffolder's tests on a third. The unit tests run here
+  # only when no pull request or push proved them for these inputs.
   windows:
-    name: compat (Windows, Node 22.12, ${{ matrix.suites }})
+    name: compat (Windows, Node 22.12, ${{ matrix.suites }}${{ matrix.part && format(' {0}', matrix.part) }})
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        suites: [framework, scaffolders]
+        include:
+          - suites: framework
+            part: 1/2
+          - suites: framework
+            part: 2/2
+          - suites: scaffolders
     permissions:
       contents: read
       # Reads the pass-<key> proofs of earlier runs.
@@ -317,6 +323,7 @@ jobs:
               CI_JOB: windows
               CI_NODE: '22.12'
               CI_SUITES: ${{ matrix.suites }}
+              CI_PART: ${{ matrix.part }}
             run: node scripts/ci-key.mjs
           - id: modules
             continue-on-error: true

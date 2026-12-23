@@ -35,6 +35,9 @@ export class FakeRelay {
   private readonly server = createServer();
   private readonly wss = new WebSocketServer({ server: this.server });
 
+  /** The clock `microphone` keeps time on. */
+  now = () => performance.now();
+
   /** `features`: what this relay says it understands when it joins; `agentAudioTrackSid`: the
    * track it says it publishes the agent's voice on. */
   constructor(features?: string[], agentAudioTrackSid?: string) {
@@ -90,11 +93,11 @@ export class FakeRelay {
   /** The caller's microphone at `RELAY_CALLER_SAMPLE_RATE`, as fast as it is spoken. */
   async microphone(samples: Int16Array): Promise<void> {
     const size = (RELAY_CALLER_SAMPLE_RATE * FRAME_MS) / 1000;
-    const startedAt = performance.now();
+    const startedAt = this.now();
     for (let frame = 0; frame * size < samples.length; frame += 1) {
       const data = samples.slice(frame * size, (frame + 1) * size);
       this.socket?.send(Buffer.concat([Buffer.of(RELAY_STREAM.main), Buffer.from(data.buffer)]), { binary: true });
-      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - performance.now())));
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, startedAt + (frame + 1) * FRAME_MS - this.now())));
     }
   }
   async close(): Promise<void> {
