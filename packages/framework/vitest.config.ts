@@ -13,6 +13,7 @@ const HEAVY_FILES = [
   "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
   "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
   "src/bundler/layered-build.test.ts",
+  "src/bundler/layer-escape-exit.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
   "src/cli/test-host.test.ts",

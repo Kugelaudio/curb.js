@@ -66,9 +66,6 @@ jobs:
           # The merge commit and its base, which a pull request's change is measured against.
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
       # The setup, side by side. decide picks the checks this run needs (scripts/ci-key.mjs) in
       # this job rather than one of its own. The restores do not wait for its answer: waiting costs
       # every run more seconds than a run with nothing to check spends on them.
@@ -89,6 +86,17 @@ jobs:
               CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
               CI_NODE: '22.12'
             run: node scripts/ci-key.mjs
+          # As in the windows job: decide runs on the image's own Node, and 22.12 downloads beside it.
+          - id: node
+            env:
+              NODE: node-v22.12.0-linux-x64
+              SHA256: 22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f
+            run: |
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.tar.xz "https://nodejs.org/dist/v22.12.0/$NODE.tar.xz"
+              echo "$SHA256 *node.tar.xz" | sha256sum -c -
+              tar xf node.tar.xz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -112,6 +120,11 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      # From here on, node and npm are 22.12's.
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+      - run: node --version | grep -F v22.12.
       # Only package reads it. publish.yml's verify job saves it.
       - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
         continue-on-error: true

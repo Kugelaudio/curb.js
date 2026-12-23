@@ -266,10 +266,19 @@ test("the Windows jobs hand vitest its file list without cmd.exe, within what Wi
   assert.ok([...unit, ...integration].join(" ").length < 30_000, "pass the files another way before Windows refuses them");
 });
 
-test("every Windows job downloads the same Node, held to the same checksum", () => {
-  const download = (file) => /\n {10}- id: node\n([\s\S]*?)\n {10}- id: modules\n/.exec(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"))?.[1];
-  assert.match(download("test.yml"), /SHA256: [0-9a-f]{64}\n[\s\S]*sha256sum -c -/);
-  for (const file of ["publish.yml", "compat-nightly.yml"]) assert.equal(download(file), download("test.yml"), file);
+test("every job that downloads Node takes the same one, held to the same checksum", () => {
+  // The steps by platform: Windows in all three workflows, Linux in the two that run Node 22.12 there.
+  const steps = { "win-x64": [], "linux-x64": [] };
+  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    for (const [, step] of text.matchAll(/\n {10}- id: node\n([\s\S]*?)\n {10}- id: modules\n/g)) {
+      assert.match(step, /NODE: node-v22\.12\.0-[\s\S]*SHA256: [0-9a-f]{64}\n[\s\S]*sha256sum -c -/, file);
+      steps[/NODE: node-v[\d.]+-(.*)/.exec(step)[1]].push(step);
+    }
+  }
+  assert.equal(steps["win-x64"].length, 3);
+  assert.equal(steps["linux-x64"].length, 2);
+  for (const same of Object.values(steps)) assert.equal(new Set(same).size, 1);
 });
 
 test("the workflows restore and save the directory vitest keeps its module cache in", () => {

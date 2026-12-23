@@ -374,9 +374,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
+      # decide runs on the image's own Node, and 22.12 downloads beside it, as in test.yml.
       - parallel:
           - id: decide
             env:
@@ -385,6 +383,16 @@ jobs:
               # examples, smoke and browser run in the linux job, on the same commit.
               CI_SUITES: framework scaffolders scripts types
             run: node scripts/ci-key.mjs
+          - id: node
+            env:
+              NODE: node-v22.12.0-linux-x64
+              SHA256: 22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f
+            run: |
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.tar.xz "https://nodejs.org/dist/v22.12.0/$NODE.tar.xz"
+              echo "$SHA256 *node.tar.xz" | sha256sum -c -
+              tar xf node.tar.xz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -409,6 +417,10 @@ jobs:
               key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
               restore-keys: |
                 curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+      - run: node --version | grep -F v22.12.
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
         run: |
