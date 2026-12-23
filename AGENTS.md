@@ -120,8 +120,8 @@ Key seams:
 npm install        # once at the repo root (links workspaces + the framework bin)
 npm run dev        # curb dev on examples/insurance-agent (everything on http://127.0.0.1:4000)
 npm test           # framework package suite (vitest, hermetic via the fixture project)
-npm run check:examples  # curb check + curb build on every example
-npm run check:compat    # the same on projects frozen from older releases (compat/README.md)
+npm run check:examples  # curb check on every example, curb build where no other build covers it
+npm run check:compat    # curb check + curb build on projects frozen from older releases (compat/README.md)
 npm run check:browser   # the static browser build on the starter project
 npm run smoke:examples  # self-host-sip and mastra-brain: settings, SIP setup and a scripted call, no keys
 node scripts/npm-package.mjs <version> <out-dir>  # the tarballs npm receives

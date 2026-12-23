@@ -645,18 +645,15 @@ describe("curb build --dependency-layer", () => {
     await materializedPromise;
   }, 300_000);
 
-  it.concurrent("produces the same bundle bytes and treeDigest across two builds with the same dependency layer", async () => {
-    const outA = join(outRoot, "repro-hit-a");
-    const outB = join(outRoot, "repro-hit-b");
-    const [buildA, buildB] = await Promise.all([
-      runCurbBuild({ projectRoot, outDir: outA, dependencyLayer: descriptorPath }),
-      runCurbBuild({ projectRoot, outDir: outB, dependencyLayer: descriptorPath }),
-    ]);
-    expect(buildA.treeDigest).toBe(buildB.treeDigest);
-    expect(buildA.treeDigest).toBe(emitted.treeDigest);
-    expect(readFileSync(join(outA, MANIFEST_FILENAME), "utf8")).toBe(
-      readFileSync(join(outB, MANIFEST_FILENAME), "utf8"),
+  // `emitted` traced and copied everything itself, so equal bytes here prove both that a build
+  // repeats and that a build on a dependency layer changes nothing.
+  it.concurrent("produces the same bundle bytes and treeDigest as the build that emitted the layer", async () => {
+    const out = join(outRoot, "repro-hit");
+    const build = await runCurbBuild({ projectRoot, outDir: out, dependencyLayer: descriptorPath });
+    expect(build.treeDigest).toBe(emitted.treeDigest);
+    expect(readFileSync(join(out, MANIFEST_FILENAME), "utf8")).toBe(
+      readFileSync(join(outRoot, "emit", MANIFEST_FILENAME), "utf8"),
     );
-    expect(readFileSync(buildA.entry).equals(readFileSync(buildB.entry))).toBe(true);
+    expect(readFileSync(build.entry).equals(readFileSync(emitted.entry))).toBe(true);
   }, 120_000);
 });

@@ -20,7 +20,7 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify (beside suites, linux, projects, macos and windows), tag, publish, release, because
+# The order is verify (beside suites, linux, macos and windows), tag, publish, release, because
 # npm cannot take a version back and a tag can become impossible to write. GITHUB_TOKEN has no
 # workflows permission and no job can grant it, so GitHub can refuse it a new ref on a commit whose
 # workflow files differ from main's, which a merge that changes a workflow during a run can cause.
@@ -135,10 +135,9 @@ jobs:
   #
   # Node 24 Linux and macOS, which test.yml does not run. tag needs every compat job, so nothing ships
   # without them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them
-  # together), spread over machines: the tests, the projects built on the framework, and macOS, whose
-  # framework suite is three shards because its runners are the slowest.
+  # together). Each platform is one machine: a slow suite is made faster, never spread over more.
   linux:
-    name: compat (Linux, Node 24, tests)
+    name: compat (Linux, Node 24)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -181,60 +180,36 @@ jobs:
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      # Everything at once. The framework suite plays voice calls in real time, so what only computes
+      # runs at the lowest priority. GOGC=off spares esbuild, which lives for one build, its garbage
+      # collection. The scripts' tests, the type check and check:independence read the same files on any
+      # Node, so test.yml's Node 22.12 answers for them.
       - parallel:
-          - run: npm test --workspace packages/framework
+          - id: framework
+            run: npm test --workspace packages/framework
           - run: npm test --workspace packages/create-curb.js
-          - run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-          - run: npm run check:independence
-          - run: npm run build
-
-  projects:
-    name: compat (Linux, Node 24, projects)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - id: modules
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
-      # Not with them: smoke, which builds the same example as examples.
-      - parallel:
           - env:
               CURB_EXAMPLES_CONCURRENCY: '2'
-            run: npm run check:examples
+              GOGC: 'off'
+            run: nice -n 19 npm run check:examples
           - env:
               CURB_EXAMPLES_CONCURRENCY: '2'
-            run: npm run check:compat
-      - run: |
-          npm run smoke:self-host
-          npm run smoke:examples
+              GOGC: 'off'
+            run: nice -n 19 npm run check:compat
+          - env:
+              GOGC: 'off'
+            run: |
+              failed=0
+              nice -n 19 npm run smoke:self-host &
+              self_host=$!
+              nice -n 19 npm run smoke:examples || failed=1
+              wait "$self_host" || failed=1
+              exit "$failed"
 
   macos:
-    name: compat (macOS, Node 22.12, ${{ matrix.shard }} of 3)
+    name: compat (macOS, Node 22.12)
     runs-on: macos-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -268,8 +243,7 @@ jobs:
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-      # One shard saves: each would pack the same tree, and GitHub keeps one.
-      - if: ${{ matrix.shard == 1 && steps.install.outcome == 'success' }}
+      - if: ${{ steps.install.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -279,27 +253,16 @@ jobs:
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
       - parallel:
-          - run: npm test --workspace packages/framework -- --shard=${{ matrix.shard }}/3
-          # Beside the shard whose own tests are the shortest.
-          - if: ${{ matrix.shard == 3 }}
-            run: npm test --workspace packages/create-curb.js
+          - run: npm test --workspace packages/framework
+          - run: npm test --workspace packages/create-curb.js
 
   # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
-  # build projects, on two machines, and the scaffolder's tests on a third. The unit tests run here
-  # only when no pull request or push proved them for these inputs.
+  # build projects, and the scaffolder's tests. The unit tests run here only when no pull request or
+  # push proved them for these inputs.
   windows:
-    name: compat (Windows, Node 22.12, ${{ matrix.suites }}${{ matrix.part && format(' {0}', matrix.part) }})
+    name: compat (Windows, Node 22.12)
     runs-on: windows-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suites: framework
-            part: 1/2
-          - suites: framework
-            part: 2/2
-          - suites: scaffolders
     permissions:
       contents: read
       # Reads the pass-<key> proofs of earlier runs.
@@ -313,18 +276,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
+      # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
           - id: decide
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CI_JOB: windows
               CI_NODE: '22.12'
-              CI_SUITES: ${{ matrix.suites }}
-              CI_PART: ${{ matrix.part }}
+              CI_SUITES: framework scaffolders
             run: node scripts/ci-key.mjs
+          - id: node
+            env:
+              NODE: node-v22.12.0-win-x64
+              SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
+            run: |
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.7z "https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              echo "$SHA256 *node.7z" | sha256sum -c -
+              7z x node.7z -y -bso0 -bsp0
+              echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -341,11 +311,16 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      # From here on, node and npm are 22.12's.
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - id: install
         if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+      - run: node --version | grep -F v22.12.
       # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
@@ -380,32 +355,17 @@ jobs:
               overwrite: true
 
   # The suites on the engines floor that have no green result for these inputs (scripts/ci-key.mjs),
-  # each group on its own machine. test.yml proves types, scripts and the framework's unit tests on a
-  # push to main and leaves the rest to this run, so only the group it proves waits for it: a merge
-  # starts both workflows together. framework does not wait either. When the pull request proved the
-  # unit tests it runs the integration files alone, and otherwise every file, which takes about as
-  # long as the wait would.
+  # all on one machine. The pull request usually proved types, scripts and the framework's unit tests,
+  # and test.yml leaves the rest to this run. It does not wait for test.yml, which a merge starts
+  # beside it: running what has no proof yet takes no longer than waiting for one.
   suites:
-    name: suites (${{ matrix.group }})
+    name: suites (Linux, Node 22.12)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-      # Reads the pass-<key> proofs of earlier runs, and the state of this commit's test run.
+      # Reads the pass-<key> proofs of earlier runs.
       actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: framework
-            suites: framework
-          - group: examples
-            suites: examples
-          - group: projects
-            suites: scaffolders compat smoke browser
-          - group: source
-            suites: scripts types
-            wait: true
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -413,25 +373,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A run that is missing, failed or late proves nothing, and this job then runs what has no proof.
-      # It waits for the Linux job alone, which proves both suites, and not for Windows beside it.
-      - name: Wait for the test workflow's Linux job on this commit
-        if: ${{ matrix.wait }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for attempt in $(seq 1 180); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // ""') || run=""
-            status=""
-            if [[ -n "$run" ]]; then
-              status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == "test (Linux, Node 22.12)") | .status') || status=""
-            fi
-            if [[ "$status" == completed ]]; then exit 0; fi
-            # A merge's test run appears within seconds; none after a minute means none is coming.
-            if [[ -z "$run" ]] && (( attempt >= 12 )); then break; fi
-            sleep 5
-          done
-          echo "::warning::No finished test run for $GITHUB_SHA. This job runs what has no proof."
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
@@ -440,7 +381,7 @@ jobs:
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CI_NODE: '22.12'
-              CI_SUITES: ${{ matrix.suites }}
+              CI_SUITES: framework scaffolders scripts types examples compat smoke browser
             run: node scripts/ci-key.mjs
           - id: modules
             continue-on-error: true
@@ -466,6 +407,7 @@ jobs:
       # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # Beside each other, with the same priorities as in test.yml's Linux job, which says why.
       - parallel:
           - id: framework
             if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
@@ -486,19 +428,29 @@ jobs:
           - id: browser
             if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
             run: npm run check:browser
-      - parallel:
           - id: examples
             if: ${{ contains(steps.decide.outputs.checks, ' examples ') }}
-            run: npm run check:examples
+            env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+              GOGC: 'off'
+            run: nice -n 19 npm run check:examples
           - id: compat
             if: ${{ contains(steps.decide.outputs.checks, ' compat ') }}
-            run: npm run check:compat
-      # Never beside examples, which builds the same example.
-      - id: smoke
-        if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
-        run: |
-          npm run smoke:self-host
-          npm run smoke:examples
+            env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+              GOGC: 'off'
+            run: nice -n 19 npm run check:compat
+          - id: smoke
+            if: ${{ contains(steps.decide.outputs.checks, ' smoke ') }}
+            env:
+              GOGC: 'off'
+            run: |
+              failed=0
+              nice -n 19 npm run smoke:self-host &
+              self_host=$!
+              nice -n 19 npm run smoke:examples || failed=1
+              wait "$self_host" || failed=1
+              exit "$failed"
       # A proof only saves a later run time, so one that does not upload holds no release back.
       - parallel:
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
@@ -645,7 +597,7 @@ jobs:
           retention-days: 7
 
   tag:
-    needs: [plan, verify, suites, linux, projects, macos, windows]
+    needs: [plan, verify, suites, linux, macos, windows]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

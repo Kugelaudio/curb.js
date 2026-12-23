@@ -17,7 +17,7 @@
     "check:independence": "node scripts/check-independence.mjs",
     "check:browser": "node scripts/browser-build-check.mjs",
     "check:examples": "node scripts/check-projects.mjs examples",
-    "check:compat": "node scripts/check-projects.mjs compat/projects",
+    "check:compat": "node scripts/check-projects.mjs compat/projects --build-all",
     "server": "cd examples/insurance-agent && curb server",
     "conversations": "cd examples/insurance-agent && curb conversations"
   },

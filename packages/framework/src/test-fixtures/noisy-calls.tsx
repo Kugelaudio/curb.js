@@ -27,6 +27,14 @@ import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
  * Browser and phone calls are a test file each (`noisy-microphone-browser.test.tsx` and
  * `noisy-microphone-phone.test.tsx`), so two workers share the detector's work: one thread running
  * every case would be busy all the time and its calls would fall behind.
+ *
+ * Which cases run where:
+ * - With the guard on, every room is heard once, by one of the two files: the noise guard does not
+ *   know what kind of call it is on. Both files hear some rooms of the agent's own voice and every
+ *   interruption, because the echo guard beside it does tell the two apart.
+ * - Without the guard each file hears one room of each kind that can differ there (no words, words,
+ *   the agent's own voice) and three interruptions: a call without it takes the same path for every
+ *   room, so more of them would only repeat it.
  */
 
 process.on("unhandledRejection", (reason) => {
@@ -37,6 +45,9 @@ const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn,
 /** How long a caller turn may take to reach the record: generous, since the cases run side by
  * side on a loaded machine, and a turn that comes sooner ends the wait sooner. */
 const TURN_MS = 10_000;
+/** How long to look for a turn that must not come. Without the guard the same turn is there
+ * within half a second. */
+const NO_TURN_MS = 1500;
 const reply = speech(AGENT, 11, 5000);
 const replyAudio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
 /** The detector, loaded once: calls on one runner share it too, each with a stream of its own. */
@@ -166,7 +177,13 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       [ECHO, true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
     ];
 
-    const rooms = backgrounds.flatMap(([name, words, make]) => [1, 2, 3].map((seed) => [`${name} (room ${seed})`, words, make, seed] as const));
+    const guarded = guard === "on";
+    /** Whether this file hears the room (see the top of the file). */
+    const heardHere = (kind: number, seed: number) =>
+      guarded ? (kind + seed) % 2 === (path === "browser" ? 0 : 1) : seed === 1 && [0, 1, backgrounds.length - 1].includes(kind);
+    const rooms = backgrounds.flatMap(([name, words, make], kind) =>
+      [1, 2, 3].filter((seed) => heardHere(kind, seed)).map((seed) => [`${name} (room ${seed})`, words, make, seed] as const),
+    );
 
     it.concurrent.each(rooms)(
       "plays on through %s, and answers what a speech-to-text wrote down of it only without the guard",
@@ -182,8 +199,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           // phone said it.
           if (words) {
             await ctx.heard("and then we moved the meeting to Thursday");
-            // With the guard on, no turn should come: 3 s is long enough to see one that would.
-            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), guard === "unset" ? TURN_MS : 3000).catch(() => undefined);
+            await waitFor(() => expect(ctx.newTurns().length).toBeGreaterThan(0), guarded ? NO_TURN_MS : TURN_MS).catch(() => undefined);
           }
           const callerTurns = ctx.newTurns().length;
           const stoppedByFinal = !stopped && ctx.relay.count("audio_clear") > 0;
@@ -192,7 +208,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           // On a browser call the echo guard may recognise the agent's voice even this distorted,
           // depending on the run's timing, and then rightly drops the words.
           const mayBeDropped = path === "browser" && _name.startsWith(ECHO);
-          expect(words && guard === "unset" ? (mayBeDropped ? [0, 1] : [1]) : [0]).toContain(callerTurns);
+          expect(words && !guarded ? (mayBeDropped ? [0, 1] : [1]) : [0]).toContain(callerTurns);
         } finally {
           await ctx.cleanup();
         }
@@ -203,7 +219,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     /** The caller speaks over the reply, from 400 ms into what the microphone sends: at the
      * level they opened the call at, and how much quieter than that they say it. */
     const DROPPED = 10 ** (-5 / 20);
-    const interruptions: [string, number, Float32Array, (seed: number) => Float32Array, number][] = [
+    const everyInterruption: [string, number, Float32Array, (seed: number) => Float32Array, number][] = [
       ["a short stop word", 1, voice(31, 420), () => silence(0), 1],
       ["a sentence", 1, voice(32, 1600), () => silence(0), 1],
       ["a quiet caller's short stop word", 0.5, voice(33, 420), () => silence(0), 1],
@@ -213,6 +229,9 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
       ["a stop word over keyboards and a colleague 15 dB below", 1, voice(35, 420), (seed) => mixed(office(2500, seed), atLevel(colleague(COLLEAGUES[0]!, 2500, seed), OPENING, -15)), 1],
       ["a sentence over a room of four people 15 dB below", 1, voice(36, 1600), (seed) => atLevel(babble(2500, 4, seed), OPENING, -15), 1],
     ];
+    const interruptions = guarded
+      ? everyInterruption
+      : everyInterruption.filter(([name]) => ["a short stop word", "a quiet caller's sentence", "a sentence over a room of four people 15 dB below"].includes(name));
 
     const onsetMs = 400;
     const interruption = (...[name, level, words, background, drop]: (typeof interruptions)[number]) =>

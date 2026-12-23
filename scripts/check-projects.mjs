@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Every Curb project under a directory passes `curb check` and `curb build`, so a change
-// that breaks one fails CI instead of surprising the next person who opens it.
+// Every Curb project under a directory passes `curb check`, and the ones whose bundle differs
+// pass `curb build`, so a change that breaks one fails CI instead of surprising the next person
+// who opens it.
 //
 //   npm run check:examples    examples/, the projects in this repository
 //   npm run check:compat      compat/projects/, projects frozen from older releases
-//   node scripts/check-projects.mjs <dir>
+//   node scripts/check-projects.mjs <dir> [--build-all]
 //
 // The test points it at a fixture tree to prove a broken project turns the run red.
 //
@@ -12,7 +13,7 @@
 // never from a list kept here, so a new one is covered with no edit to this file:
 //
 //   - a directory with src/agent/ is a Curb project (the marker bin/curb.js and
-//     resolveAgentDir use) and gets both commands;
+//     resolveAgentDir use) and is checked, and built when needsBuild says so;
 //   - a directory with no src/agent/ that names curb in its package.json fails: it is
 //     a broken project, and skipping it would drop it from CI without a red check;
 //   - anything else (examples/overview is a Vite slide page) is printed as skipped.
@@ -24,14 +25,20 @@
 // `curb build` keeps its verification on: it starts the artifact and renders every
 // skill, which is what catches a bundle that compiles and then does nothing.
 //
-// Every example gets both commands even after a failure, so one CI run names every
+// `curb check` type-checks a project, loads its agent and renders every skill. `curb build` bundles
+// the framework with it, and an agent that imports nothing but the framework's main entries bundles
+// the same modules as examples/insurance-agent. So a project is built only when it has a dependency
+// of its own or imports curb/orchestration, and not when a smoke script builds it (SMOKE_BUILDS).
+// compat/projects/ is built whole (--build-all): the older project shape is what it tests.
+//
+// Every example gets its commands even after a failure, so one CI run names every
 // broken example. Exit code is 1 when any command failed, any project is broken, or
 // no project was found at all.
 //
 // Examples run CURB_EXAMPLES_CONCURRENCY at a time (default 4; a build is ~45 s on a CI
 // runner). One example's check and build stay in order, and its CLI output is buffered
 // and printed as one block when the example finishes, so parallel output never
-// interleaves. Running them side by side shares no writable state: each build has its
+// interleaves. Running them side by side shares no writable state: a check writes nothing, each build has its
 // own --out under the work dir, `curb build` writes generated files inside its own
 // project and verifies in a fresh mkdtemp, and the one fixed port (the LiveKit worker's
 // health port 8081) binds only after the "starting worker" marker verify stops at.
@@ -58,6 +65,24 @@ const DEFAULT_CONCURRENCY = 4
 
 // A package.json script that runs the curb CLI (`curb dev`, `curb check`, ...).
 const RUNS_CURB = /(^|[\s;&|])curb(\s|$)/
+
+/** The examples scripts/self-host-smoke.mjs and scripts/reference-examples-smoke.mjs build, start and
+ * call. They build into the same .curb/build of the project, so nothing else builds them beside. */
+export const SMOKE_BUILDS = ['insurance-agent', 'mastra-brain', 'self-host-sip']
+
+// What every project has, under both names a project has imported the framework by.
+const COMMON_DEPENDENCIES = new Set(['curb', 'framework', 'react', 'react-dom'])
+
+/** Whether a project's bundle holds something no other build here covers (see the header). */
+export function needsBuild({ name, dir }) {
+  if (SMOKE_BUILDS.includes(name)) return false
+  const manifest = path.join(dir, 'package.json')
+  const dependencies = existsSync(manifest) ? Object.keys(JSON.parse(readFileSync(manifest, 'utf8')).dependencies ?? {}) : []
+  if (dependencies.some((dependency) => !COMMON_DEPENDENCIES.has(dependency))) return true
+  return readdirSync(path.join(dir, 'src'), { recursive: true })
+    .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
+    .some((file) => /['"]curb\/orchestration['"]/.test(readFileSync(path.join(dir, 'src', file), 'utf8')))
+}
 
 export class NoProjectsError extends Error {}
 
@@ -109,7 +134,7 @@ export function concurrencyFrom(env) {
 }
 
 /**
- * Runs check then build for every project through `runCommand(project, command)`,
+ * Runs check, then build unless `project.build` is false, for every project through `runCommand(project, command)`,
  * which resolves `{ ok, detail, output? }`, `concurrency` projects at a time. Each
  * project's commands and output go to `log` as one block when that project finishes.
  * Returns one result per command, in project order whatever order they finished in.
@@ -126,7 +151,7 @@ export async function checkProjects(projects, runCommand, log = console.log, con
       const project = projects[index]
       const lines = []
       const results = []
-      for (const command of ['check', 'build']) {
+      for (const command of project.build === false ? ['check'] : ['check', 'build']) {
         lines.push(`\n== ${project.name}: curb ${command}`)
         const began = performance.now()
         let outcome
@@ -319,14 +344,17 @@ function startBatchChecks(projects, env, children, workDir) {
   return results
 }
 
-async function main(examplesDir) {
+async function main(examplesDir, buildAll) {
   const startedAt = performance.now()
   const relativeExamples = path.relative(CURB_ROOT, examplesDir)
-  const { projects, skipped, broken } = classifyExamples(examplesDir)
+  const { projects: found, skipped, broken } = classifyExamples(examplesDir)
+  const projects = found.map((project) => ({ ...project, build: buildAll || needsBuild(project) }))
+  const toBuild = projects.filter((project) => project.build)
   const concurrency = concurrencyFrom(process.env)
   console.log(
     `curb examples: ${projects.length} project(s) under ${relativeExamples}, ${concurrency} at a time: ${projects.map((p) => p.name).join(', ')}`,
   )
+  console.log(`  build ${toBuild.map((p) => p.name).join(', ') || 'none'}`)
   for (const { name, reason } of skipped) console.log(`  skip  ${name}: ${reason}`)
   for (const { name, reason } of broken) console.log(`  FAIL  ${name}: ${reason}`)
 
@@ -346,7 +374,7 @@ async function main(examplesDir) {
   const batchChecks = startBatchChecks(projects, env, children, workDir)
   const batchBuilds = new Map()
   const buildResolvers = new Map()
-  for (const project of projects) {
+  for (const project of toBuild) {
     batchBuilds.set(
       project.dir,
       new Promise((resolve) => {
@@ -356,8 +384,8 @@ async function main(examplesDir) {
   }
   let nextBuild = 0
   const buildLane = async () => {
-    while (nextBuild < projects.length) {
-      const project = projects[nextBuild++]
+    while (nextBuild < toBuild.length) {
+      const project = toBuild[nextBuild++]
       const outDir = path.join(workDir, project.name)
       const began = performance.now()
       let outcome
@@ -372,7 +400,7 @@ async function main(examplesDir) {
       buildResolvers.get(project.dir)?.({ ...outcome, seconds })
     }
   }
-  const buildLanes = Promise.all(Array.from({ length: Math.min(concurrency, projects.length) }, buildLane))
+  const buildLanes = Promise.all(Array.from({ length: Math.min(concurrency, toBuild.length) }, buildLane))
 
   const runCommand = async (project, command) => {
     if (command === 'check') return batchChecks.get(project.dir)
@@ -406,7 +434,7 @@ if (path.resolve(process.argv[1] ?? '') === SELF) {
   if (process.argv[2] === '--check-worker') {
     await runCheckWorker()
   } else {
-    if (!process.argv[2]) throw new Error('usage: check-projects.mjs <dir>')
-    process.exit(await main(path.resolve(process.argv[2])))
+    if (!process.argv[2]) throw new Error('usage: check-projects.mjs <dir> [--build-all]')
+    process.exit(await main(path.resolve(process.argv[2]), process.argv.includes('--build-all')))
   }
 }

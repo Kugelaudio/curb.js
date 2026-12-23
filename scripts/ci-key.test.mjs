@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, partOf, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 
 /** A small checkout: each path with a blob id. */
 const tree = {
@@ -196,41 +196,12 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
 });
 
-test("the machines that share a suite run every file between them, whatever each finds proven", async () => {
-  const groups = { unit: ["u1", "u2", "u3"], integration: ["i1", "i2", "i3"] };
-  const windows = { suite: "framework", job: "windows", runsOn: "windows-latest", node: "22.12" };
-  const unitKey = checkKey({ ...windows, files: groups.unit }, entries(), image);
-  const options = { checks: [windows], affected: ["framework"], entries: entries(), env: image, frameworkUnitFiles: groups.unit, frameworkIntegrationFiles: groups.integration };
-  const run = async (part, proven) => (await decide({ ...options, proven, frameworkPart: partOf(groups, part) }))[0];
-
-  const [first, second] = [await run("1/2", async () => null), await run("2/2", async () => null)];
-  assert.deepEqual([...first.files, ...second.files].sort(), [...groups.integration, ...groups.unit].sort());
-  assert.equal(new Set([first.key, second.key, key(windows)]).size, 3, "a part's proof stands for that part alone");
-
-  // The proof of the unit tests lands between the two decisions: no integration file is lost.
-  const late = await run("2/2", async (k) => (k === unitKey ? "unit-proof" : null));
-  assert.deepEqual([...first.files, ...late.files].filter((file) => file.startsWith("i")).sort(), groups.integration);
-  assert.equal(late.key, second.key);
-
-  assert.equal((await run("1/2", async (k) => (k === key(windows) ? "whole" : null))).run, false, "the whole suite's proof covers a part");
-  assert.equal((await run("2/2", async (k) => (k === first.key ? "part 1" : null))).run, true);
-  for (const wrong of ["3/2", "0/2", "2"]) assert.throws(() => partOf(groups, wrong), /CI_PART/);
-});
-
-test("publish.yml's Windows machines are every part of the framework suite, and the scaffolders", () => {
-  const release = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8").split("\n  windows:\n")[1].split("\n  suites:\n")[0];
-  const parts = [...release.matchAll(/- suites: framework\n +part: (\d+)\/(\d+)\n/g)].map(([, index, count]) => [Number(index), Number(count)]);
-  assert.ok(parts.length > 0);
-  assert.deepEqual(parts, parts.map((_, at) => [at + 1, parts.length]));
-  assert.match(release, /- suites: scaffolders\n/);
-});
-
 test("the Windows tests a pull request leaves out run before every release and every night", () => {
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
   const release = job(read("publish.yml"), "windows");
   assert.match(release, /runs-on: windows-latest/);
-  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: \$\{\{ matrix\.suites \}\}\n {14}CI_PART: \$\{\{ matrix\.part \}\}\n/);
+  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
   assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
@@ -251,6 +222,12 @@ test("the Windows jobs hand vitest its file list without cmd.exe, within what Wi
   }
   const { unit, integration } = frameworkFileGroups();
   assert.ok([...unit, ...integration].join(" ").length < 30_000, "pass the files another way before Windows refuses them");
+});
+
+test("every Windows job downloads the same Node, held to the same checksum", () => {
+  const download = (file) => /\n {10}- id: node\n([\s\S]*?)\n {10}- id: modules\n/.exec(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"))?.[1];
+  assert.match(download("test.yml"), /SHA256: [0-9a-f]{64}\n[\s\S]*sha256sum -c -/);
+  for (const file of ["publish.yml", "compat-nightly.yml"]) assert.equal(download(file), download("test.yml"), file);
 });
 
 test("the workflows restore and save the directory vitest keeps its module cache in", () => {
@@ -346,8 +323,7 @@ test("the release runs what a push to main leaves out, and nothing is published 
   // A dispatch of test.yml runs everything.
   const dispatched = runSuites({ event: "workflow_dispatch", changed: null });
   const publishYml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
-  const verifies = [...publishYml.matchAll(/^ {12}suites: (.*)$/gm)].flatMap((match) => match[1].split(" "));
-  assert.match(publishYml, /CI_SUITES: \$\{\{ matrix\.suites \}\}/);
+  const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
   for (const suite of RELEASE_ONLY) {
     assert.ok(dispatched.includes(suite), `a dispatch runs ${suite}`);
@@ -399,7 +375,6 @@ test("steps that write the same files never run side by side", () => {
   const together = ["framework", "types", "scaffolders", "scripts", "browser"];
   assert.ok(moments.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
   for (const ids of moments) {
-    assert.ok(!(ids.includes("examples") && ids.includes("smoke")), "both build examples/insurance-agent");
     assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
     assert.ok(ids.length <= 10, `GitHub runs at most ten steps at once: ${ids.join(", ")}`);
   }

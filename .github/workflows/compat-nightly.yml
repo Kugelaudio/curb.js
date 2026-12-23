@@ -62,29 +62,37 @@ jobs:
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
+      # Everything at once. The framework suite plays voice calls in real time, so what only computes
+      # runs at the lowest priority. GOGC=off spares esbuild, which lives for one build, its garbage
+      # collection. The scripts' tests, the type check and check:independence read the same files on any
+      # Node, so test.yml's Node 22.12 answers for them.
       - parallel:
           - id: framework
             run: npm test --workspace packages/framework
           - run: npm test --workspace packages/create-curb.js
-          - run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-          - run: npm run check:independence
-          - run: npm run build
+          - env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+              GOGC: 'off'
+            run: nice -n 19 npm run check:examples
+          - env:
+              CURB_EXAMPLES_CONCURRENCY: '2'
+              GOGC: 'off'
+            run: nice -n 19 npm run check:compat
+          - env:
+              GOGC: 'off'
+            run: |
+              failed=0
+              nice -n 19 npm run smoke:self-host &
+              self_host=$!
+              nice -n 19 npm run smoke:examples || failed=1
+              wait "$self_host" || failed=1
+              exit "$failed"
       - if: ${{ steps.framework.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      - parallel:
-          - env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-            run: npm run check:examples
-          - env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-            run: npm run check:compat
-      - run: |
-          npm run smoke:self-host
-          npm run smoke:examples
 
   macos-node22:
     name: compat (macOS, Node 22.12)
@@ -155,10 +163,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
+      # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
+          - id: node
+            env:
+              NODE: node-v22.12.0-win-x64
+              SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
+            run: |
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node.7z "https://nodejs.org/dist/v22.12.0/$NODE.7z"
+              echo "$SHA256 *node.7z" | sha256sum -c -
+              7z x node.7z -y -bso0 -bsp0
+              echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
           - id: modules
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -175,11 +191,22 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      # From here on, node and npm are 22.12's.
+      - env:
+          NODE_DIR: ${{ steps.node.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux} node_modules/onnxruntime-node/bin/napi-v*/win32/arm64
+      - name: TEMPORARY Defender state
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled | Format-List
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring,ExclusionPath | Format-List
+      - run: node --version | grep -F v22.12.
       - parallel:
           - run: npm test --workspace packages/framework
           - run: npm test --workspace packages/create-curb.js

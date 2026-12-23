@@ -147,8 +147,8 @@ jobs:
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       # Every check runs in the background and starts as soon as nothing it shares files with is running,
       # so the job takes about as long as its cores need for the work. What must not overlap:
-      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it;
-      #   - smoke and examples: both build examples/insurance-agent.
+      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it.
+      # examples may run beside smoke: it leaves the projects smoke builds to it (check-projects.mjs).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
       # compat, smoke, examples and package do nothing but compute, so they run at the lowest priority:
@@ -206,6 +206,13 @@ jobs:
           CURB_EXAMPLES_CONCURRENCY: '2'
           GOGC: 'off'
         run: nice -n 19 npm run check:compat
+      - id: examples
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
+        env:
+          CURB_EXAMPLES_CONCURRENCY: '2'
+          GOGC: 'off'
+        run: nice -n 19 npm run check:examples
       - wait: scripts
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
@@ -230,15 +237,6 @@ jobs:
             pids+=($!)
           done
           for pid in "${pids[@]}"; do wait "$pid"; done
-      - wait: smoke
-      - id: examples
-        background: true
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' examples ') }}
-        env:
-          # A build per core: compat ends early, and at this priority the builds only take idle time.
-          CURB_EXAMPLES_CONCURRENCY: '4'
-          GOGC: 'off'
-        run: nice -n 19 npm run check:examples
       - wait-all:
       # GitHub runs at most ten steps at once, which is what this group holds.
       - parallel:
@@ -421,7 +419,7 @@ jobs:
       # The setup, side by side: one after another it took longer than the tests may. decide runs on the
       # image's own Node. Node 22.12 is not on the image, and setup-node cannot run in a parallel group
       # (.github/AGENTS.md), so its archive comes from nodejs.org, held to the checksum in the
-      # release's SHASUMS256.txt: change the two together.
+      # release's SHASUMS256.txt: change the two together, here and in the other two workflows.
       - parallel:
           - id: decide
             env:

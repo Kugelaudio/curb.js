@@ -50,16 +50,6 @@ const rankOf = (spec: TestSpecification) =>
   HEAVY_RANK.get(relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/")) ?? HEAVY_FILES.length;
 
 class SlowestFirstSequencer extends BaseSequencer {
-  /** Deals the files out in one fixed order, slowest first, so no shard gets most of the slow ones.
-   * The order comes from the names alone: each shard is a machine of its own, and together they must
-   * run every file. */
-  override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const { index, count } = this.ctx.config.shard!;
-    return [...files]
-      .sort((a, b) => rankOf(a) - rankOf(b) || (a.moduleId < b.moduleId ? -1 : a.moduleId > b.moduleId ? 1 : 0))
-      .filter((_, position) => position % count === index - 1);
-  }
-
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const base = await super.sort(files);
     // Longest-processing-time-first across both projects so the critical-path files start at t=0

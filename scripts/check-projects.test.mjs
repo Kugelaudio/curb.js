@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url'
 
 import {
   NoProjectsError,
+  SMOKE_BUILDS,
   checkProjects,
   classifyExamples,
   concurrencyFrom,
   curbEnv,
   exitCode,
+  needsBuild,
 } from './check-projects.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-projects.mjs', import.meta.url))
@@ -55,6 +57,29 @@ test('the real directories each hold a project, so CI checks something', () => {
   for (const dir of ['../examples', '../compat/projects']) {
     assert.ok(classifyExamples(fileURLToPath(new URL(dir, import.meta.url))).projects.length > 0)
   }
+})
+
+test('a project is built only for what no other build bundles', (t) => {
+  const root = examplesTree(t, {
+    plain: { agent: true, packageJson: { dependencies: { curb: '*', react: '1', 'react-dom': '1' } } },
+    'own-dependency': { agent: true, packageJson: { dependencies: { curb: '*', zod: '1' } } },
+    orchestrated: { agent: true, packageJson: { dependencies: { curb: '*' } } },
+    'no-manifest': { agent: true },
+    'mastra-brain': { agent: true, packageJson: { dependencies: { '@mastra/core': '1' } } },
+  })
+  writeFileSync(path.join(root, 'plain/src/agent/agent.tsx'), 'import { Agent } from "curb"')
+  writeFileSync(path.join(root, 'orchestrated/src/agent/agent.tsx'), 'import { startCall } from "curb/orchestration"')
+  assert.deepEqual(classifyExamples(root).projects.filter(needsBuild).map((p) => p.name), ['orchestrated', 'own-dependency'])
+})
+
+// check:examples runs beside the smoke suite and leaves these builds to it. A smoke script that drops
+// one would leave the example built nowhere, and one that adds one would build it twice at once.
+test('the examples left to the smoke suite are the ones its scripts build', () => {
+  const text = ['self-host-smoke', 'reference-examples-smoke'].map((name) => readFileSync(new URL(`./${name}.mjs`, import.meta.url), 'utf8')).join('\n')
+  const { projects } = classifyExamples(fileURLToPath(new URL('../examples', import.meta.url)))
+  const named = projects.map((p) => p.name).filter((name) => text.includes(`join(root, "examples/${name}")`))
+  assert.deepEqual(named, SMOKE_BUILDS)
+  assert.ok(projects.some(needsBuild), 'and at least one example is built here')
 })
 
 test('every project gets check then build, and a failure does not stop the rest', async () => {
@@ -152,12 +177,12 @@ test('no project at all is a failure, not a green run over nothing', async () =>
 })
 
 // Runs the real CLI, so it needs `npm ci` at the Curb root first (the framework
-// unit does that before this test). Both commands fail in well under a second on an
+// unit does that before this test). hollow is built for its dependency. The commands fail in well under a second on an
 // empty src/agent/, before any bundling.
 test('broken examples checked side by side turn the whole run red and are all named in the summary', (t) => {
   const root = examplesTree(t, {
     empty: { agent: true },
-    hollow: { agent: true },
+    hollow: { agent: true, packageJson: { dependencies: { curb: '*', zod: '1' } } },
     renamed: { packageJson: { scripts: { check: 'curb check' } } },
   })
 
@@ -169,11 +194,11 @@ test('broken examples checked side by side turn the whole run red and are all na
 
   assert.equal(run.status, 1, run.stdout + run.stderr)
   assert.match(run.stdout, /2 project\(s\) under .*, 2 at a time: empty, hollow/)
-  assert.match(run.stdout, /curb examples: FAIL, 4 command\(s\) over 2 project\(s\)/)
+  assert.match(run.stdout, /curb examples: FAIL, 3 command\(s\) over 2 project\(s\)/)
   for (const name of ['empty', 'hollow']) {
     assert.match(run.stdout, new RegExp(`FAIL {2}${name} {2}curb check: exited 1`))
-    assert.match(run.stdout, new RegExp(`FAIL {2}${name} {2}curb build: exited 1`))
   }
+  assert.match(run.stdout, /FAIL {2}hollow {2}curb build: exited 1/)
   assert.match(run.stdout, /FAIL {2}renamed: package\.json runs or depends on curb/)
 })
 
