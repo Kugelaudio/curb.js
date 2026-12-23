@@ -26,7 +26,7 @@ describe("optional CLI exception reporting", () => {
         $process_person_profile: false,
         $exception_list: [{
           type: "TypeError",
-          stacktrace: { frames: [{ filename: "cli.js", lineno: 13, colno: 14 }] },
+          stacktrace: { frames: [{ platform: "node:javascript", function: "?", filename: "cli.js", lineno: 13, colno: 14 }] },
         }],
       },
     });
