@@ -22,7 +22,8 @@ export async function reportCliException(
     const kind = error instanceof Error && ERROR_TYPES.has(error.name) ? error.name : "Error";
     const frames = (error instanceof Error ? error.stack ?? "" : "").split("\n").slice(1, 21).flatMap((line) => {
       const match = PACKAGE_FRAME.exec(line);
-      return match ? [{ filename: match[1].replaceAll("\\", "/"), lineno: Number(match[2]), colno: Number(match[3]) }] : [];
+      // PostHog leaves a frame unprocessed without `platform` and `function`.
+      return match ? [{ platform: "node:javascript", function: "?", in_app: true, filename: match[1].replaceAll("\\", "/"), lineno: Number(match[2]), colno: Number(match[3]) }] : [];
     }).reverse();
     const response = await send(new URL("/i/v0/e/", host), {
       method: "POST",
