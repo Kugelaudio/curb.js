@@ -319,11 +319,20 @@ export function usesSystem(testFile, read = readCached) {
   return false;
 }
 
-/** The tests a CI run leaves to Linux with the Node floor, which has them all: LINUX_TESTS, and on
- * macOS and Windows every unit test that uses no system API. Outside CI a run is somebody's own and
- * leaves out nothing. */
-export function leftToLinux({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
-  if (!ci || (platform === "linux" && node.startsWith("22."))) return [];
+/** The integration test that behaves differently on the Node floor under Linux: a build on a dependency
+ * layer, which only Linux does, ends another way without module.registerHooks. */
+const FLOOR_ON_LINUX = `${PACKAGE}src/bundler/layered-build.test.ts`;
+
+/** The tests a CI run leaves to another one, so each runs where it can fail and not on every machine.
+ * Linux with the Node floor runs every unit test, and leaves the integration tests to Linux on Node 24
+ * and to macOS and Windows on the floor: a release and the nightly run all four. The others leave it
+ * LINUX_TESTS, and macOS and Windows also every unit test that uses no system API. Outside CI a run
+ * is somebody's own and leaves out nothing. */
+export function leftToOthers({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {
+  if (!ci) return [];
+  if (platform === "linux" && node.startsWith("22.")) {
+    return testFiles().filter((test) => isIntegration(test) && !LINUX_TESTS.includes(test) && ![FLOOR_ON_LINUX, SMOKE_TEST].includes(test));
+  }
   if (platform === "linux") return LINUX_TESTS;
   return testFiles().filter((test) => LINUX_TESTS.includes(test) || (!usesSystem(test) && !isIntegration(test)));
 }

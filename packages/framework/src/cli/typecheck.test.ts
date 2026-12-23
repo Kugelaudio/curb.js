@@ -10,8 +10,8 @@ import { cachedCompilerHost, resolveNodeTypes, typeCheckProject } from "./typech
 
 /** CI checks the public API's types against the docs once, on Linux with the Node floor. */
 const checksDocs = !process.env.GITHUB_ACTIONS || (process.platform === "linux" && process.versions.node.startsWith("22."));
-/** CI's macOS run leaves the whole project out: its paths are written as Linux writes them. */
-const checksProject = !process.env.GITHUB_ACTIONS || process.platform !== "darwin";
+/** CI checks a whole project on Windows, whose paths are its own, and on Linux with Node 24. */
+const checksProject = !process.env.GITHUB_ACTIONS || process.platform === "win32" || (process.platform === "linux" && !process.versions.node.startsWith("22."));
 
 describe("typeCheckProject", () => {
   const scenarioFile = (body: string) =>

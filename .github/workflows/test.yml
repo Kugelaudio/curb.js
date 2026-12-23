@@ -112,14 +112,15 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-          # publish.yml's verify job saves it.
-          - continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-              restore-keys: |
-                release-npm-${{ runner.os }}-node22.12-
+      # Only package reads it. publish.yml's verify job saves it.
+      - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb-release-npm
+          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+          restore-keys: |
+            release-npm-${{ runner.os }}-node22.12-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       # Main installs on a miss even with nothing to check: its suites reuse the pull request's proofs,

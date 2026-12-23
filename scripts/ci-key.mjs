@@ -31,7 +31,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, leftToLinux, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -171,9 +171,10 @@ export function frameworkFileGroups({ tracked = trackedFiles(), roots = spawnRoo
   return { unit, integration };
 }
 
-/** `files` (relative to the package) without those the job's runner leaves to Linux. */
+/** `files` (relative to the package) without those the job's runner leaves to another one. Every job but Windows' own
+ * decides for Linux on the Node floor. */
 export function runsHere(files, { job }) {
-  const skipped = new Set(job === "windows" ? leftToLinux({ ci: true, platform: "win32" }) : []);
+  const skipped = new Set(leftToOthers({ ci: true, platform: job === "windows" ? "win32" : "linux", node: "22.12.0" }));
   return files.filter((file) => !skipped.has(`${PACKAGE}${file}`));
 }
 

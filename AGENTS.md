@@ -239,6 +239,8 @@ edit a frozen project to make it pass.
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
   (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux too.
+  That job in turn leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
+  (`leftToOthers`), so a full `test.yml` run has them on Windows only.
   `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
   when it changes what they alone run on, so a lockfile or workflow change can break them after the
   merge: `publish.yml` runs all three before it tags, and `compat-nightly.yml` the first two.

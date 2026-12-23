@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
-import { leftToLinux, needsIsolation } from "../../scripts/ci-graph.mjs";
+import { leftToOthers, needsIsolation } from "../../scripts/ci-graph.mjs";
 
 /** Schedule the heaviest integration/build/CLI/voice files first across both projects so all
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
@@ -77,8 +77,8 @@ function collectIsolatedTests(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** The tests CI's Linux run answers for (leftToLinux says which and why). */
-const leftOut = leftToLinux().map((path: string) => path.slice("packages/framework/".length));
+/** The tests another CI run answers for (leftToOthers says which and why). */
+const leftOut = leftToOthers().map((path: string) => path.slice("packages/framework/".length));
 const isolatedTests = collectIsolatedTests(resolve(import.meta.dirname, "src"));
 
 /** Files that change no shared state share one module cache per worker (`isolate: false`);

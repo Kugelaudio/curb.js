@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_BY_NAME, LINUX_TESTS, leftToLinux, usesSystem } from "./ci-graph.mjs";
+import { ISOLATED_BY_NAME, LINUX_TESTS, leftToOthers, usesSystem } from "./ci-graph.mjs";
 import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 import { SUITES } from "./affected.mjs";
 
@@ -215,11 +215,10 @@ test("the Windows tests a pull request leaves out run before every release and e
 
 test("what does not depend on the system runs on Linux with the Node floor and nowhere else in CI", () => {
   for (const path of LINUX_TESTS) assert.ok(existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))), path);
-  assert.deepEqual(leftToLinux({ ci: true, platform: "linux", node: "22.12.0" }), []);
-  assert.deepEqual(leftToLinux({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
-  assert.deepEqual(leftToLinux({ ci: false, platform: "darwin", node: "24.1.0" }), []);
-  const left = leftToLinux({ ci: true, platform: "win32", node: "22.12.0" });
-  assert.deepEqual(leftToLinux({ ci: true, platform: "darwin", node: "22.12.0" }), left);
+  assert.deepEqual(leftToOthers({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
+  assert.deepEqual(leftToOthers({ ci: false, platform: "darwin", node: "24.1.0" }), []);
+  const left = leftToOthers({ ci: true, platform: "win32", node: "22.12.0" });
+  assert.deepEqual(leftToOthers({ ci: true, platform: "darwin", node: "22.12.0" }), left);
   const { unit, integration } = frameworkFileGroups();
   const listed = LINUX_TESTS.map((path) => path.slice("packages/framework/".length));
   const all = [...unit, ...integration];
@@ -230,7 +229,12 @@ test("what does not depend on the system runs on Linux with the Node floor and n
   const onWindows = runsHere(all, { job: "windows" });
   assert.equal(onWindows.length, all.length - left.length);
   for (const path of LINUX_TESTS) assert.ok(left.includes(path), path);
-  // Every platform keeps the integration tests LINUX_TESTS does not name, and the tests of paths and files.
+  // Linux with the Node floor runs every unit test, and every file runs on it or on all of the others.
+  const onFloor = runsHere(all, { job: "linux" });
+  assert.deepEqual(unit.filter((file) => !onFloor.includes(file)), []);
+  assert.deepEqual(all.filter((file) => !onFloor.includes(file) && !onWindows.includes(file)), []);
+  assert.ok(onFloor.includes("src/bundler/layered-build.test.ts") && !onFloor.includes("src/cli/dev.test.ts"));
+  // The other platforms keep the integration tests LINUX_TESTS does not name, and the tests of paths and files.
   assert.deepEqual(integration.filter((file) => !onWindows.includes(file) && !listed.includes(file)), []);
   for (const file of ["src/cli/args.test.ts", "src/cli/dev.test.ts", "src/cli/run.test.ts", "src/bundler/layered-build.test.ts"]) assert.ok(onWindows.includes(file), file);
 });
