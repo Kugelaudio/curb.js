@@ -1,0 +1,62 @@
+---
+import Button from './Button.astro'
+import CopyPrompt from './CopyPrompt.astro'
+import WaveIcon from '../../icons/landing/wave.svg'
+import phoneDoorway from '../../assets/landing/phone-doorway.jpg'
+---
+
+<section class="w hero">
+  <div class="words">
+    <h1>Voice agents that stay reliable as they grow</h1>
+    <p class="lead">Curb is like a website for your agent. It opens the page it needs, and you test each page on its own.</p>
+    <div class="cta">
+      <Button href="#build">Start building</Button>
+      <CopyPrompt />
+    </div>
+  </div>
+  <div class="wall on-sky">
+    <img class="ph" src={phoneDoorway.src} alt="A person laughing on the phone in a doorway" />
+    <div class="talk">
+      <p class="say you">
+        <b class="sr">Caller: </b>
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+        <span class="bb">
+          <span>What does it cost for twelve?</span>
+        </span>
+      </p>
+      <p class="say nova">
+        <b class="sr">Nova: </b>
+        <span class="bb">
+          <span>€14 each, so €168.</span>
+        </span>
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+      </p>
+    </div>
+  </div>
+</section>
+<ul class="w pts four">
+  <li>
+    <h3>Open source</h3>
+    <p>Your agent is code you own. Run it with us or on your own servers.</p>
+  </li>
+  <li>
+    <h3>Easy to test</h3>
+    <p>Change one page and test one page.</p>
+  </li>
+  <li>
+    <h3>Hosted for you</h3>
+    <p>One command puts it online. There’s no server or backend for you to run.</p>
+  </li>
+  <li>
+    <h3>€0.05 a minute</h3>
+    <p>For hosting, voice and speech recognition together.</p>
+  </li>
+</ul>

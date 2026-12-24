@@ -1,0 +1,95 @@
+---
+import Button from './Button.astro'
+---
+
+<section class="blk fq" id="questions">
+  <div class="w faq">
+    <div class="fqh">
+      <h2>Questions</h2>
+      <p>Is yours not here? Ask us.</p>
+      <Button href="https://kugelaudio.com/contact">Talk to us</Button>
+    </div>
+    <div>
+      <details name="faq" open>
+        <summary>Is the agent fully predictable?</summary>
+        <p>
+          No, and we wouldn’t trust anyone who says so. The model still chooses its words. What it can do is decided by your code: an action
+          that isn’t on an open page can’t run, and one that needs a yes waits for it. For everything else, tests show you how often it goes
+          right.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>Why not just write a shorter prompt?</summary>
+        <p>
+          You’d have to decide before the call what to leave out, and some callers will ask about exactly that. With Curb, nothing is left
+          out. Each topic is its own page, called a skill. The agent opens it when a call needs it and keeps the last three open.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>How is this different from ElevenLabs Agents?</summary>
+        <p>
+          There, you set up your agent inside their product. With Curb, the agent is open-source code in your own repository. You can change
+          how any part works, test it like other software and run it on your own servers. Two things it can’t do yet: send keypad tones, and
+          leave a message on a mailbox.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>Is this a flow chart, like in other voice agent builders?</summary>
+        <p>
+          No. In a flow chart you draw every path a call can take, and callers rarely stay on it. With Curb the conversation can go
+          anywhere. Your code only decides what is in the prompt at each moment.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>Can I use my own AI models?</summary>
+        <p>Yes. Use ours, or change the speech recognition, language model or voice in your agent’s code.</p>
+      </details>
+      <details name="faq">
+        <summary>Do I have to write tests?</summary>
+        <p>
+          No. You can put an agent online without any. Your coding agent can write them for you, and you can add one whenever a call goes
+          wrong.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>Do I need to know React?</summary>
+        <p>
+          It helps if you want to edit the code yourself. If you work with a coding agent, you describe what you want and it writes the
+          components.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>When do I have to run every test?</summary>
+        <p>
+          When you change something every call uses, like Nova’s basic instructions. We’d also run them all before a big release. Your
+          calendar and payments give pretend answers in tests, so nothing gets booked for real.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>How does an A/B test pick the winner?</summary>
+        <p>
+          You choose what counts, such as a booked visit. Up to six versions can run side by side, and elbic only names a winner when the
+          lead is unlikely to be chance.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>Can I keep my phone number?</summary>
+        <p>Yes. Connect your Twilio or Telnyx numbers, or get a number from elbic. Phone numbers are part of Pro.</p>
+      </details>
+      <details name="faq">
+        <summary>Do I need my own backend?</summary>
+        <p>
+          Not for the agent. Its pages, tools and connections run with us. If you already have a system with your bookings or customers,
+          your agent can reach it over the internet.
+        </p>
+      </details>
+      <details name="faq">
+        <summary>What do I lose if I leave elbic?</summary>
+        <p>
+          Your agent, its pages, its tools and its tests come with you. Phone numbers, the website widget, call logs and A/B tests are part
+          of elbic, so you’d replace those yourself.
+        </p>
+      </details>
+    </div>
+  </div>
+</section>

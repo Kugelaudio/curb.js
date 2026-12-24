@@ -1,0 +1,91 @@
+---
+import Button from './Button.astro'
+import ForwardIcon from '../../icons/landing/forward.svg'
+import LinkIcon from '../../icons/landing/link.svg'
+import PhoneIcon from '../../icons/landing/phone.svg'
+import WaveIcon from '../../icons/landing/wave.svg'
+import twilio from '../../assets/landing/twilio.svg'
+import telnyx from '../../assets/landing/telnyx.svg'
+---
+
+<section class="w row flip" id="phone">
+  <div class="words">
+    <h2>Keep your phone number, or get a new one</h2>
+    <p class="lead">
+      Your customers call the number they already know, and your agent picks up. It can stay with Twilio, with Telnyx or on your own SIP
+      trunk. There’s nothing to port.
+    </p>
+    <Button href="#build">Start building</Button>
+    <p class="cap">
+      Phone numbers come with Pro. If you bring your own, your provider bills you for its part of the call, and we add a fee per minute.
+    </p>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare viv on-lilac">
+      <div class="win">
+        <div class="wh">
+          <span>Where Nova’s number comes from</span>
+          <span></span>
+        </div>
+        <div class="wb">
+          <div class="nmb" role="radiogroup" aria-label="Where the phone number comes from">
+            <label>
+              <input type="radio" name="num" id="num0" checked />
+              <span class="nml">
+                <img src={twilio.src} alt="" width="30" height="30" />
+              </span>
+              <span class="nmt">Twilio</span>
+              <span class="nmd">
+                <span>Connect your account with an API key, then pick one of your numbers.</span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="num" id="num1" />
+              <span class="nml">
+                <img src={telnyx.src} alt="" width="30" height="30" />
+              </span>
+              <span class="nmt">Telnyx</span>
+              <span class="nmd">
+                <span>Sign in to Telnyx, then pick one of your numbers.</span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="num" id="num2" />
+              <span class="nml">
+                <ForwardIcon />
+              </span>
+              <span class="nmt">Your own SIP trunk</span>
+              <span class="nmd">
+                <span>Point your carrier or phone system at us. It needs TLS, SRTP and fixed IP addresses.</span>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="num" id="num3" />
+              <span class="nml">
+                <PhoneIcon />
+              </span>
+              <span class="nmt">A new number from us</span>
+              <span class="nmd">
+                <span>Pick a German or US number for €2 a month. German ones need an address in that area.</span>
+              </span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="lnk">
+        <LinkIcon />
+      </div>
+      <p class="say nova">
+        <b class="sr">Nova: </b>
+        <span class="bb">
+          <span>Hi, this is Nova. How can I help?</span>
+        </span>
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+      </p>
+    </div>
+  </div>
+</section>

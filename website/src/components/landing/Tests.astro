@@ -1,0 +1,83 @@
+---
+import Button from './Button.astro'
+import DocIcon from '../../icons/landing/doc.svg'
+import FailedIcon from '../../icons/landing/failed.svg'
+import PassedIcon from '../../icons/landing/passed.svg'
+---
+
+<section class="w row flip" id="test">
+  <div class="words">
+    <h2>Change one page. Test one page.</h2>
+    <p class="lead">
+      A test plays the same call to Nova five times, because one good answer can be luck. It can be a real call you saved. The other pages
+      stay as they were, so their results still count.
+    </p>
+    <Button href="#build">Start building</Button>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare">
+      <div class="win list">
+        <div class="wh">
+          <span>Your agent’s tests</span>
+          <span></span>
+        </div>
+        <div class="wb">
+          <ul class="ts">
+            <li class="jt">
+              <span>
+                <DocIcon />
+                Prices<small>You changed this page and tested it again</small>
+              </span>
+              <em class="f">
+                <u class="five">
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                  <FailedIcon />
+                  <FailedIcon />
+                </u>
+                <b>Failed, 3 of 5</b>
+                <small>Nova still said €12 in two calls</small>
+              </em>
+            </li>
+            <li class="">
+              <span>
+                <DocIcon />
+                Booking<small>Not changed, nothing to do</small>
+              </span>
+              <em class="p">
+                <u class="five">
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                </u>
+                <b>Passed, 5 of 5</b>
+                <small>Earlier result still counts</small>
+              </em>
+            </li>
+            <li class="">
+              <span>
+                <DocIcon />
+                Opening hours<small>Not changed, nothing to do</small>
+              </span>
+              <em class="p">
+                <u class="five">
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                  <PassedIcon />
+                </u>
+                <b>Passed, 5 of 5</b>
+                <small>Earlier result still counts</small>
+              </em>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <p class="cap">Example result</p>
+  </div>
+</section>

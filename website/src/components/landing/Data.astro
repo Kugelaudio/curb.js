@@ -1,0 +1,149 @@
+---
+import Button from './Button.astro'
+import WaveIcon from '../../icons/landing/wave.svg'
+import phoneMarket from '../../assets/landing/phone-market.jpg'
+---
+
+<section class="w row" id="data">
+  <div class="words">
+    <h2>If a web page can do it, your agent can too</h2>
+    <p class="lead">
+      A page is code, so it connects to whatever you already use: your database, a calendar, a payment provider or an MCP server.
+    </p>
+    <div class="seg" role="radiogroup" aria-label="What the page connects to">
+      <label>
+        <input type="radio" name="d" id="d0" checked />
+        <span>Database</span>
+      </label>
+      <label>
+        <input type="radio" name="d" id="d1" />
+        <span>Calendar</span>
+      </label>
+      <label>
+        <input type="radio" name="d" id="d2" />
+        <span>Payment</span>
+      </label>
+    </div>
+    <Button href="#build">Start building</Button>
+  </div>
+  <div class="vis">
+    <div class="wall">
+      <img class="ph full" src={phoneMarket.src} alt="A person with earphones at a market stall" />
+      <div class="stk">
+        <div class="v0">
+          <div class="talk">
+            <p class="say you">
+              <b class="sr">Caller: </b>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+              <span class="bb">
+                <span>When’s our visit?</span>
+              </span>
+            </p>
+            <div class="win db">
+              <div class="wh">
+                <span>Your database</span>
+              </div>
+              <div class="wb">
+                <p>
+                  <span>Anna</span>
+                  <span>Saturday, 19:00</span>
+                  <span>12 people</span>
+                </p>
+              </div>
+            </div>
+            <p class="say nova">
+              <b class="sr">Nova: </b>
+              <span class="bb">
+                <span>Saturday at seven, for twelve.</span>
+              </span>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+            </p>
+          </div>
+        </div>
+        <div class="v1">
+          <div class="talk">
+            <p class="say you">
+              <b class="sr">Caller: </b>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+              <span class="bb">
+                <span>Is Sunday at three free?</span>
+              </span>
+            </p>
+            <div class="win db">
+              <div class="wh">
+                <span>Your calendar</span>
+              </div>
+              <div class="wb">
+                <p>
+                  <span>Sunday, 15:00</span>
+                  <span>Free</span>
+                </p>
+              </div>
+            </div>
+            <p class="say nova">
+              <b class="sr">Nova: </b>
+              <span class="bb">
+                <span>Yes, it’s free. Shall I book it?</span>
+              </span>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+            </p>
+          </div>
+        </div>
+        <div class="v2">
+          <div class="talk">
+            <p class="say you">
+              <b class="sr">Caller: </b>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+              <span class="bb">
+                <span>Can I pay now?</span>
+              </span>
+            </p>
+            <div class="win db">
+              <div class="wh">
+                <span>Your payment provider</span>
+              </div>
+              <div class="wb">
+                <p>
+                  <span>Payment link</span>
+                  <span>€168</span>
+                  <span>Sent to Anna</span>
+                </p>
+              </div>
+            </div>
+            <p class="say nova">
+              <b class="sr">Nova: </b>
+              <span class="bb">
+                <span>Sure. I’ve just sent you the link.</span>
+              </span>
+              <span class="wd" aria-hidden="true">
+                <i>
+                  <WaveIcon />
+                </i>
+              </span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
