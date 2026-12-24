@@ -210,7 +210,8 @@ over a host's media relay, Curb does two more things, with nothing to set:
   it is. If nothing follows, it plays on from where it stopped, so a cough or a clatter can be
   heard as a short gap. After two such gaps in one reply, the reply is no longer quieted early.
 - The agent's own voice, coming back through the caller's speaker, is taken out of what speech
-  recognition hears. It takes a few seconds of a call to learn the echo.
+  recognition hears. It learns the echo from the first second or two the agent speaks; in that
+  moment the caller can still be harder to make out.
 
 Neither happens on a phone call, or in a LiveKit room. A reply that cannot be interrupted is not
 quieted.

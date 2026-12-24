@@ -33,6 +33,12 @@ describe("the echo canceller", () => {
     expect(decibels(energy(pcm16(microphone), 6000, 9000), energy(out, 6000, 9000))).toBeGreaterThan(10);
   });
 
+  it("has learned the echo by the second second of a call", () => {
+    const microphone = mixed(echo);
+    const out = run(microphone);
+    expect(decibels(energy(pcm16(microphone), 1000, 2000), energy(out, 1000, 2000))).toBeGreaterThan(8);
+  });
+
   it("leaves the caller who talks over the agent", () => {
     const out = run(mixed(echo, caller));
     const said = pcm16(mixed(caller));
