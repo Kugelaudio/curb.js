@@ -324,8 +324,8 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     describe("on a call with the noise guard on", () => {
       const setupGuarded = () => setupReply(PHONE, {}, undefined, undefined, true, false, true);
       /** `loud` is -12.2 dBFS, and the threshold -21. */
-      const measured = { speechDbfs: expect.closeTo(-12.2, 0), thresholdDbfs: -21 };
-      const unmeasured = { speechDbfs: null, thresholdDbfs: -21 };
+      const measured = { speechDbfs: expect.closeTo(-12.2, 0), thresholdDbfs: -21, callerTurnsDbfs: expect.any(Array) };
+      const unmeasured = { speechDbfs: null, thresholdDbfs: -21, callerTurnsDbfs: expect.any(Array) };
 
       it.concurrent("records that it is on, and what it measured over the reply that was cut", async () => {
         const ctx = await setupGuarded();

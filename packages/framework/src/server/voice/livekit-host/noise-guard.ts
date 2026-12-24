@@ -68,6 +68,8 @@ export type ReplyLevel = { speechDbfs: number; thresholdDbfs: number };
 export type NoiseGuard = EchoGuard & {
   /** The level speech over the agent's voice has to reach now, in dBFS. */
   thresholdDbfs(): number;
+  /** The levels the threshold follows: one for each of the caller's last turns, in dBFS. */
+  callerTurnsDbfs(): number[];
 };
 
 const round = (db: number) => Math.round(db * 10) / 10;
@@ -260,6 +262,7 @@ export function createNoiseGuard(
 
   return {
     thresholdDbfs: () => round(threshold()),
+    callerTurnsDbfs: () => turns.map(round),
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
     transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),

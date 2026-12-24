@@ -152,6 +152,7 @@ describe("the noise guard", () => {
       await line.hear(256, 0, { speech: false });
       expect(line.guard.transcript(transcript("a turn of the caller's"))).toHaveLength(1);
     }
+    expect(line.guard.callerTurnsDbfs()).toEqual([-15, -25, -15]);
     // The detector counts the caller's "stop" before any final of it arrives.
     const counted = await line.hear(320, at(-25), { replying: true });
     expect(counted.at(-1)).toBeGreaterThan(0);

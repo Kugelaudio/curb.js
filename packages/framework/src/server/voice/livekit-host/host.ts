@@ -617,7 +617,9 @@ async function startCascadedCall(
     options.reporter?.event("voice_reply_interrupted", {
       replyId,
       cause: cuts.causeOf(speech),
-      ...(noise ? { noiseGuard: replyAudio.levelOf(replyId, speech?.id) ?? { speechDbfs: null, thresholdDbfs: noise.thresholdDbfs() } } : {}),
+      ...(noise
+        ? { noiseGuard: { ...(replyAudio.levelOf(replyId, speech?.id) ?? { speechDbfs: null, thresholdDbfs: noise.thresholdDbfs() }), callerTurnsDbfs: noise.callerTurnsDbfs() } }
+        : {}),
     });
   };
 
