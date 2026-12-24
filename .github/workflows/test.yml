@@ -1,9 +1,10 @@
 name: test
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
-# once instead of booting parallel shard runners. Node 24 Linux and macOS run in compat-nightly.yml
-# on a nightly schedule and on workflow_dispatch. Windows gates merges with what Linux runs of the
-# framework and scaffolder suites; publish.yml's windows job runs the rest of the two before a release.
+# once instead of booting parallel shard runners; the site's check, on Node 24, runs beside them.
+# Node 24 Linux and macOS run in compat-nightly.yml on a nightly schedule and on workflow_dispatch.
+# Windows gates merges with what Linux runs of the framework and scaffolder suites; publish.yml's
+# windows job runs the rest of the two before a release.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that examples, smoke and package run only for a change to what
@@ -55,8 +56,6 @@ jobs:
       contents: read
       # Reads the proofs, the artifacts of earlier runs.
       actions: read
-    outputs:
-      website-runs: ${{ steps.decide.outputs.website-runs }}
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -85,6 +84,15 @@ jobs:
               GITHUB_TOKEN: ${{ github.token }}
               CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
               CI_NODE: '22.12'
+            run: node scripts/ci-key.mjs
+          # The site's check has its own Node floor, 24, so its key and its answer are its own.
+          - id: site
+            env:
+              GITHUB_TOKEN: ${{ github.token }}
+              CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
+              CI_JOB: website
+              CI_SUITES: website
+              CI_NODE: '24'
             run: node scripts/ci-key.mjs
           # As in the windows job: decide runs on the image's own Node, and 22.12 downloads beside it.
           - id: node
@@ -123,6 +131,22 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      # The site builds with Node 24, from its own lockfile. Before 22.12 takes the PATH, so only its
+      # step sees it.
+      - if: ${{ steps.site.outputs.checks != ' ' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - id: node24
+        if: ${{ steps.site.outputs.checks != ' ' }}
+        run: echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
+      - id: website-modules
+        if: ${{ steps.site.outputs.checks != ' ' }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: website/node_modules
+          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
       # From here on, node and npm are 22.12's.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
@@ -169,7 +193,7 @@ jobs:
       # examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
-      # smoke, examples and package do nothing but compute, so they run at the lowest priority:
+      # smoke, examples, package and website do nothing but compute, so they run at the lowest priority:
       # the framework suite plays voice calls in real time and gets a core whenever it asks for one.
       # GOGC=off keeps esbuild, a Go program that lives for one build here, from collecting garbage: a
       # third less CPU per bundle for about 200 MB more memory. Not for the framework suite, whose
@@ -224,6 +248,24 @@ jobs:
           CURB_EXAMPLES_CONCURRENCY: '2'
           GOGC: 'off'
         run: nice -n 19 npm run check:examples
+      # Installs inside the step: a site that cannot install fails its own check and no other.
+      - id: website
+        name: test and build the site
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.site.outputs.checks, ' website ') }}
+        working-directory: website
+        env:
+          NODE_DIR: ${{ steps.node24.outputs.dir }}
+          INSTALLED: ${{ steps.website-modules.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          renice -n 19 $$ > /dev/null
+          export PATH="$NODE_DIR:$PATH"
+          [ "$INSTALLED" = true ] || npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
+          npm test &
+          test_pid=$!
+          npm run build
+          wait "$test_pid"
       - wait: scripts
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
@@ -315,6 +357,13 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
+          - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.site.outputs.key_website }}
+              path: ${{ runner.temp }}/pass.txt
+              retention-days: 90
+              overwrite: true
       - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.types.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -327,75 +376,12 @@ jobs:
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-
-  # The site has its own lockfile and Node 24 floor, so it runs only when test's decide step says
-  # the website suite is affected and unproven.
-  website:
-    name: website (Node 24)
-    needs: test
-    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'failure') && needs.test.outputs.website-runs == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      # Reads the proofs, the artifacts of earlier runs.
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The merge commit and its base, which a pull request's change is measured against.
-          fetch-depth: 2
-          persist-credentials: false
-      - id: decide
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
-          CI_JOB: website
-          CI_SUITES: website
-          CI_NODE: '24'
-        run: node scripts/ci-key.mjs
-      - if: ${{ steps.decide.outputs.checks != ' ' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - id: website-modules
-        if: ${{ steps.decide.outputs.checks != ' ' }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: website/node_modules
-          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
-      - id: website-install
-        if: ${{ steps.decide.outputs.checks != ' ' && steps.website-modules.outputs.cache-hit != 'true' }}
-        working-directory: website
-        run: npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
-      - if: ${{ github.event_name != 'pull_request' && steps.website-install.outcome == 'success' }}
+      - if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.website.outcome == 'success' && steps.website-modules.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: website/node_modules
           key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
-      # Each check's proof, pass-<key>, uploads only when that check passed; scripts/ci-key.mjs
-      # looks it up by name. Runs only when checkout, Node and the install succeeded.
-      - id: ready
-        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      - id: website
-        name: test and build the site
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' website ') }}
-        working-directory: website
-        run: |
-          set -euo pipefail
-          npm test &
-          test_pid=$!
-          npm run build
-          wait "$test_pid"
-      - if: ${{ !cancelled() && steps.website.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.decide.outputs.key_website }}
-          path: ${{ runner.temp }}/pass.txt
-          retention-days: 90
-          overwrite: true
 
   windows:
     name: test (Windows, Node 22.12)
@@ -527,8 +513,8 @@ jobs:
   # Starts a runner only when something did not pass. A skipped job counts as a passed required check,
   # so a green run needs no second machine, and a failed or cancelled one still fails here.
   gate:
-    needs: [test, website, windows]
-    if: ${{ always() && !(needs.test.result == 'success' && needs.windows.result == 'success' && (needs.website.result == 'success' || needs.website.result == 'skipped')) }}
+    needs: [test, windows]
+    if: ${{ always() && !(needs.test.result == 'success' && needs.windows.result == 'success') }}
     permissions:
       contents: read
       # On main, to tell the merged pull request's author that main failed after it.
@@ -538,13 +524,11 @@ jobs:
     steps:
       - env:
           TEST: ${{ needs.test.result }}
-          WEBSITE: ${{ needs.website.result }}
           WINDOWS: ${{ needs.windows.result }}
         run: |
-          echo "test: $TEST, website: $WEBSITE, windows: $WINDOWS"
+          echo "test: $TEST, windows: $WINDOWS"
           [ "$TEST" = success ]
           [ "$WINDOWS" = success ]
-          [ "$WEBSITE" = success ] || [ "$WEBSITE" = skipped ]
       # Main runs the unit tests on the merged result, so a failure here belongs to the pull request
       # that merged it: its author gets a comment with this run.
       - name: Tell the merged pull request's author

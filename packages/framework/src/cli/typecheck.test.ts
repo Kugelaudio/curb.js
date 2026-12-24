@@ -157,7 +157,8 @@ export default scenario({ turns: ["Hi"], expect: ({ calld }) => [calld("book_mee
   });
 });
 
-describe("Node's types in the type check", () => {
+// A real type check, cold: past the default 5 s on a busy runner.
+describe("Node's types in the type check", { timeout: 120_000 }, () => {
   // A project with no node_modules at all: whatever Node types the check finds are curb's own.
   const root = mkdtempSync(join(tmpdir(), "curb-node-types-"));
   mkdirSync(join(root, "src"));

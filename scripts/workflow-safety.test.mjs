@@ -1,6 +1,6 @@
 // A fork's pull request is code nobody here has reviewed, and a self-hosted runner persists between
 // jobs. So every job has to name a GitHub-hosted runner. Skipping a job for a fork is no way out:
-// gate passes a skipped website job, so a fork could merge untested. The checks below read every
+// gate passes a skipped job, so a fork could merge untested. The checks below read every
 // workflow as text, as publish-workflow.test.mjs does.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";

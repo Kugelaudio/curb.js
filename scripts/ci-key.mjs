@@ -398,7 +398,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     event === "pull_request"
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
-  // publish.yml and the website job name the suites they decide.
+  // publish.yml and test.yml's website decision name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
   const affected = runSuites({ event, changed, named: suites });
   const checks = checksOf({ checks: checksFor({ event }), job: process.env.CI_JOB, named: suites });
