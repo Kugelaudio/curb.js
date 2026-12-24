@@ -2,8 +2,7 @@
 
 The site for **curbjs.com**: a landing page and the docs, built with Astro. The docs come from the
 Curb agent guide at `packages/framework/docs/agent-guide/`, so editing a guide
-page updates them. A small script adds copy buttons, the theme switch, the search and the hero's
-call; without it the page reads the same and nothing is hidden.
+page updates them. A small script adds copy buttons, the theme switch and the search; without it the page reads the same and nothing is hidden.
 
 ## Analytics
 
@@ -21,8 +20,7 @@ so no recorder, survey or toolbar code is ever fetched, and a blocked request ch
 | `landing_viewed`, `docs_viewed` | With the page view of the landing page or a guide page |
 | `cli_command_copied` | A copied shell block runs `npm create curb.js` or `curb`: `command` is that line only, `cli_command` its subcommand |
 | `code_copied` | Any other copied code block, with its `language` and never its text |
-| `agent_prompt_copied`, `email_copied` | The landing page's prompt and address buttons |
-| `hosting_access_opened` | "Ask for access" opened |
+| `agent_prompt_copied` | A prompt button on the landing page was used |
 | `outbound_link_clicked` | An `http(s)` link off the site (never `mailto:` or `tel:`), with `destination_host`, `destination_path` and `company_site` |
 | `analytics_consent_set` | The cookie question answered, with `consent` |
 
@@ -32,9 +30,10 @@ already. The rules are in `src/analytics.ts`, the browser side in `src/scripts/a
 
 | Path | What it holds |
 |---|---|
-| `src/pages/index.astro` | The landing page, the only text this site writes itself besides the prompt below. Its headline and description are `SITE_HEADLINE` and `SITE_DESCRIPTION` in `src/seo.ts`, which a test holds equal to the READMEs and the package descriptions |
-| `src/components/Scene.astro` | The hero's picture: a call that plays once, beside the agent's behavior, knowledge and tools |
-| `src/agent-prompt.ts` | The prompt the hero's button copies for coding agents. A test checks its URLs, commands and Node version against the repository |
+| `src/pages/index.astro` | The landing page, the only text this site writes itself besides the prompt below. It puts together the sections in `src/components/landing/`. The site's headline (page title and footer) and description are `SITE_HEADLINE` and `SITE_DESCRIPTION` in `src/seo.ts`, which a test holds equal to the READMEs and the package descriptions |
+| `src/components/landing/` | The landing page, one file per section in the order they appear, with its buttons and prompts. Every picture works without JavaScript |
+| `src/styles/landing.css` | The landing page's styles, all under `.landing`. The page is light only |
+| `src/agent-prompt.ts` | The prompts the landing page's buttons copy for coding agents. A test checks its URLs, commands and Node version against the repository |
 | `src/guide.ts` | The one table of pages in reading order, with each page's group and description. A test fails when a guide page is missing from it |
 | `src/search-index.ts`, `src/pages/search-index.json.ts`, `src/scripts/search.ts` | Docs search: an index built from the guide, and a dialog opened with `/` or Cmd+K |
 | `public/sidebar.js` | Keeps the sidebar's open sections and scroll position from page to page, for the tab's session. Blocking, so it runs before the first paint |

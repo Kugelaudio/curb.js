@@ -1,0 +1,105 @@
+---
+import Button from './Button.astro'
+import LinkIcon from '../../icons/landing/link.svg'
+---
+
+<section class="w row" id="open">
+  <div class="words">
+    <h2>Leave whenever you like</h2>
+    <p class="lead">
+      Curb is open source and your code stays yours. Move your agent to your own servers, or switch to another model by changing one line.
+    </p>
+    <div class="seg" role="radiogroup" aria-label="Where the agent runs">
+      <label>
+        <input type="radio" name="o" id="o0" checked />
+        <span>On elbic</span>
+      </label>
+      <label>
+        <input type="radio" name="o" id="o1" />
+        <span>On your own servers</span>
+      </label>
+    </div>
+    <div class="cta">
+      <Button href="#build">Start building</Button>
+      <p class="mr">
+        <a class="tl" href="https://github.com/Kugelaudio/curb.js" target="_blank" rel="noopener">
+          Read the code on GitHub
+        </a>
+      </p>
+    </div>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare">
+      <div class="stk">
+        <div class="v0">
+          <div class="win code">
+            <div class="wh">
+              <span>agent.tsx</span>
+              <span>The same code</span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-t">&lt;Agent</i></span>
+<span class="ln n2"><i class="k-a">llm</i><i class="k-p">=&#123;</i><i class="k-f">anthropic</i><i class="k-p">(</i><i class="k-s">"claude-haiku-5-5"</i><i class="k-p">)&#125;</i></span>
+<span class="ln n2"><i class="k-a">stt</i><i class="k-p">=&#123;</i>kugelaudio<i class="k-p">.</i><i class="k-f">stt</i><i class="k-p">(&#123;</i> <i class="k-a">language</i>: <i class="k-s">"en"</i> <i class="k-p">&#125;)&#125;</i></span>
+<span class="ln n2"><i class="k-a">tts</i><i class="k-p">=&#123;</i>kugelaudio<i class="k-p">.</i><i class="k-f">tts</i><i class="k-p">(&#123;</i> <i class="k-a">language</i>: <i class="k-s">"en"</i> <i class="k-p">&#125;)&#125;</i></span>
+<span class="ln n0"><i class="k-t">&gt;</i></span>
+<span class="ln n2"><i class="k-t">&lt;SystemPrompt</i><i class="k-t">&gt;</i></span>
+<span class="ln n4">You are Nova. You answer the phone.</span>
+<span class="ln n2"><i class="k-t">&lt;/SystemPrompt</i><i class="k-t">&gt;</i></span>
+<span class="ln n0"><i class="k-t">&lt;/Agent</i><i class="k-t">&gt;</i></span>
+</pre>
+            </div>
+          </div>
+          <div class="lnk">
+            <LinkIcon />
+          </div>
+          <div class="win dst">
+            <div class="wh">
+              <span>Runs on elbic</span>
+              <span></span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-t">npx</i> curb deploy</span>
+</pre>
+              <p class="od">With phone numbers, call logs and A/B tests.</p>
+            </div>
+          </div>
+        </div>
+        <div class="v1">
+          <div class="win code">
+            <div class="wh">
+              <span>agent.tsx</span>
+              <span>The same code</span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-t">&lt;Agent</i></span>
+<span class="ln n2"><i class="k-a">llm</i><i class="k-p">=&#123;</i><i class="k-f">anthropic</i><i class="k-p">(</i><i class="k-s">"claude-haiku-5-5"</i><i class="k-p">)&#125;</i></span>
+<span class="ln n2"><i class="k-a">stt</i><i class="k-p">=&#123;</i>kugelaudio<i class="k-p">.</i><i class="k-f">stt</i><i class="k-p">(&#123;</i> <i class="k-a">language</i>: <i class="k-s">"en"</i> <i class="k-p">&#125;)&#125;</i></span>
+<span class="ln n2"><i class="k-a">tts</i><i class="k-p">=&#123;</i>kugelaudio<i class="k-p">.</i><i class="k-f">tts</i><i class="k-p">(&#123;</i> <i class="k-a">language</i>: <i class="k-s">"en"</i> <i class="k-p">&#125;)&#125;</i></span>
+<span class="ln n0"><i class="k-t">&gt;</i></span>
+<span class="ln n2"><i class="k-t">&lt;SystemPrompt</i><i class="k-t">&gt;</i></span>
+<span class="ln n4">You are Nova. You answer the phone.</span>
+<span class="ln n2"><i class="k-t">&lt;/SystemPrompt</i><i class="k-t">&gt;</i></span>
+<span class="ln n0"><i class="k-t">&lt;/Agent</i><i class="k-t">&gt;</i></span>
+</pre>
+            </div>
+          </div>
+          <div class="lnk">
+            <LinkIcon />
+          </div>
+          <div class="win dst">
+            <div class="wh">
+              <span>Runs on your own servers</span>
+              <span></span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-t">npm</i> start</span>
+</pre>
+              <p class="od">With your own LiveKit and phone provider.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

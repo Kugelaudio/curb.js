@@ -1,0 +1,22 @@
+---
+import Button from './Button.astro'
+import react from '../../assets/landing/react.svg'
+import livekit from '../../assets/landing/livekit.svg'
+---
+
+<section class="w base" id="base">
+  <h2>Built on React and LiveKit</h2>
+  <Button href="/docs/">Read the docs</Button>
+  <ul>
+    <li>
+      <img src={react.src} alt="" width="44" height="44" />
+      <h3>React describes the agent</h3>
+      <p>Every page is a React component, so your coding agent already knows how to write it.</p>
+    </li>
+    <li>
+      <img src={livekit.src} alt="" width="44" height="44" />
+      <h3>LiveKit carries the call</h3>
+      <p>Audio, turn-taking and interruptions run on LiveKit Agents, which is open source too.</p>
+    </li>
+  </ul>
+</section>

@@ -1,0 +1,22 @@
+---
+import Button from './Button.astro'
+import CopyPrompt from './CopyPrompt.astro'
+import laundromat from '../../assets/landing/laundromat.jpg'
+---
+
+<section class="blk mid">
+  <div class="w">
+    <div class="ep">
+      <img src={laundromat.src} alt="A person waiting in a laundromat" />
+      <div>
+        <h2 class="xl">Start with one page. Add the rest later.</h2>
+        <div class="cta">
+          <Button href="#build" glass>
+            Start building
+          </Button>
+          <CopyPrompt class="gzcp" />
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

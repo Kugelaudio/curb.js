@@ -7,6 +7,14 @@ const inRepo = (path: string) => new URL(path, repo)
 const prompt = agentPrompt(new URL('https://curbjs.com'))
 
 describe('the prompt for coding agents', () => {
+  it('starts with the agent it asks for, and is otherwise the same', () => {
+    const arena = agentPrompt(new URL('https://curbjs.com'), 'arena')
+    expect(prompt).toMatch(/^Help me build a voice AI agent with Curb\./)
+    expect(arena).toMatch(/^Build an agent that answers the phone for our laser tag arena\./)
+    const shared = (text: string) => text.split('\n').filter((line, index) => index > 0 && !line.startsWith('Your first step:'))
+    expect(shared(arena)).toEqual(shared(prompt))
+  })
+
   it('names the Node floor the framework declares', () => {
     expect(NODE_FLOOR).toMatch(/^\d+\.\d+$/)
     expect(prompt).toContain(`${NODE_FLOOR} or newer`)

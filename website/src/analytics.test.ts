@@ -152,7 +152,6 @@ describe('copied', () => {
 
   it('names the prompt and the address buttons without their text', () => {
     expect(copiedEvent('prompt', 'a long prompt')).toEqual({ event: 'agent_prompt_copied', properties: {} })
-    expect(copiedEvent('email', 'someone@example.com')).toEqual({ event: 'email_copied', properties: {} })
   })
 })
 

@@ -1,0 +1,333 @@
+---
+import BackIcon from '../../icons/landing/back.svg'
+import BranchesIcon from '../../icons/landing/branches.svg'
+import Button from './Button.astro'
+import CopyPrompt from './CopyPrompt.astro'
+import DocIcon from '../../icons/landing/doc.svg'
+import DoneIcon from '../../icons/landing/done.svg'
+import HandArrowIcon from '../../icons/landing/hand-arrow.svg'
+import NextIcon from '../../icons/landing/next.svg'
+import ToolIcon from '../../icons/landing/tool.svg'
+import TreeIcon from '../../icons/landing/tree.svg'
+---
+
+<section class="w brain" id="brain">
+  <div class="hd">
+    <h2 class="xl">Open your agent’s brain</h2>
+    <p class="lead">
+      Nova quoted the wrong price. The preview shows the conversation next to everything Nova can see, so you can find the line that caused
+      it.
+    </p>
+    <div class="cta">
+      <Button href="#build">Start building</Button>
+      <CopyPrompt />
+    </div>
+  </div>
+  <div class="wall pale bare viv wide on-lilac">
+    <div class="win prv">
+      <div class="wh">
+        <span class="pt">
+          <b>Curb</b>
+          <span>Nova</span>
+        </span>
+      </div>
+      <div class="pvb">
+        <div class="nv" role="radiogroup" aria-label="Move around the preview">
+          <input type="radio" name="e" id="eh" aria-label="Context" checked />
+          <input type="radio" name="e" id="ei" aria-label="Instructions" />
+          <input type="radio" name="e" id="e0" aria-label="Prices" />
+          <input type="radio" name="e" id="e1" aria-label="Opening hours" />
+          <input type="radio" name="e" id="e2" aria-label="Booking" />
+          <input type="radio" name="e" id="t0" aria-label="Try Check the calendar" />
+          <input type="radio" name="e" id="t1" aria-label="Try Book the visit" />
+          <input type="radio" name="e" id="eg" aria-label="Graph" />
+        </div>
+        <div class="cn">
+          <p class="cu">
+            <b class="sr">Caller: </b>Are you open on Sunday?
+          </p>
+          <label for="e1" class="op">
+            <DocIcon />
+            Open skill <b>Opening hours</b>
+            <NextIcon />
+          </label>
+          <p class="ca">
+            <b class="sr">Nova: </b>Yes, from ten in the morning.
+          </p>
+          <p class="cu">
+            <b class="sr">Caller: </b>What does it cost for twelve?
+          </p>
+          <label for="e0" class="op">
+            <DocIcon />
+            Open skill <b>Prices</b>
+            <NextIcon />
+          </label>
+          <p class="ca">
+            <b class="sr">Nova: </b>It’s €12 each.
+          </p>
+        </div>
+        <div class="cx">
+          <div class="vw v-eh">
+            <p class="ct">
+              <b>Context</b>
+              <span>
+                <label for="eg" class="gr">
+                  <TreeIcon />
+                  Graph
+                </label>
+                <i class="lv"></i>Live
+              </span>
+            </p>
+            <p class="cg">Always open</p>
+            <label for="ei" class="sr0 rw">
+              <DocIcon />
+              <span>
+                Instructions<small>You are Nova. You answer the phone.</small>
+              </span>
+              <NextIcon />
+            </label>
+            <p class="cg">Skills, opened when needed</p>
+            <div class="sk">
+              <label for="e0" class="sr0 rw">
+                <DocIcon />
+                <span>
+                  Prices<small>What a visit costs</small>
+                </span>
+                <em>
+                  <i class="lv"></i>In use
+                </em>
+                <NextIcon />
+              </label>
+              <div class="skb">
+                <p>1 to 9 people: €16 each</p>
+                <p class="odl">
+                  <mark>10 people or more: €12 each</mark>
+                  <span class="hand">
+                    outdated!
+                    <HandArrowIcon />
+                  </span>
+                </p>
+              </div>
+            </div>
+            <div class="sk">
+              <label for="e1" class="sr0 rw">
+                <DocIcon />
+                <span>
+                  Opening hours<small>When the arena is open</small>
+                </span>
+                <em>Read</em>
+                <NextIcon />
+              </label>
+            </div>
+            <div class="sk">
+              <label for="e2" class="sr0 rw">
+                <DocIcon />
+                <span>
+                  Booking<small>Book or move a visit</small>
+                </span>
+                <em>2 tools</em>
+                <NextIcon />
+              </label>
+            </div>
+          </div>
+          <div class="vw v-ei">
+            <label for="eh" class="bk">
+              <BackIcon />
+              Context
+            </label>
+            <p class="vh">Instructions</p>
+            <p class="vd">Nova reads this before every reply.</p>
+            <div class="pg">
+              <p>You are Nova. You answer the phone at a laser tag arena.</p>
+              <p>Be friendly. Keep it short.</p>
+              <p>Look up prices and times before you answer.</p>
+            </div>
+          </div>
+          <div class="vw v-e0">
+            <label for="eh" class="bk">
+              <BackIcon />
+              Context
+            </label>
+            <p class="vh">Prices</p>
+            <p class="vd">What a visit costs</p>
+            <p class="vs">
+              <i class="lv"></i>In use, Nova is reading this now
+            </p>
+            <div class="pg">
+              <p>1 to 9 people: €16 each</p>
+              <p class="odl">
+                <mark>10 people or more: €12 each</mark>
+                <span class="hand">
+                  outdated!
+                  <HandArrowIcon />
+                </span>
+              </p>
+            </div>
+          </div>
+          <div class="vw v-e1">
+            <label for="eh" class="bk">
+              <BackIcon />
+              Context
+            </label>
+            <p class="vh">Opening hours</p>
+            <p class="vd">When the arena is open</p>
+            <p class="vs">Read earlier in this call</p>
+            <div class="pg">
+              <p>Monday to Friday: 14:00 to 22:00</p>
+              <p>
+                <mark>Saturday and Sunday: 10:00 to 22:00</mark>
+              </p>
+            </div>
+          </div>
+          <div class="vw v-e2">
+            <label for="eh" class="bk">
+              <BackIcon />
+              Context
+            </label>
+            <p class="vh">Booking</p>
+            <p class="vd">Book or move a visit</p>
+            <p class="vs">Not opened in this call</p>
+            <div class="pg">
+              <p>Check the calendar first.</p>
+              <p>Say the time and the price.</p>
+              <p>Wait for a yes, then book.</p>
+              <p class="cg">Tools</p>
+              <div class="tr0">
+                <ToolIcon />
+                <span>Check the calendar</span>
+                <label for="t0" class="ty">
+                  Try
+                </label>
+              </div>
+              <div class="tr0">
+                <ToolIcon />
+                <span>Book the visit</span>
+                <label for="t1" class="ty">
+                  Try
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="vw v-t0">
+            <label for="e2" class="bk">
+              <BackIcon />
+              Booking
+            </label>
+            <p class="vh">Try “Check the calendar”</p>
+            <p class="vd">Looks up whether a time is free. The conversation doesn’t change.</p>
+            <dl class="fd">
+              <div>
+                <dt>Day</dt>
+                <dd>Saturday</dd>
+              </div>
+              <div>
+                <dt>Time</dt>
+                <dd>19:00</dd>
+              </div>
+              <div>
+                <dt>People</dt>
+                <dd>12</dd>
+              </div>
+            </dl>
+            <div class="rr">
+              <label class="rn">
+                <input type="checkbox" id="r0" />
+                Run
+              </label>
+              <div class="rs">
+                <p>
+                  <DoneIcon />
+                  Done
+                </p>
+                <p>Saturday, 19:00 is free</p>
+              </div>
+            </div>
+          </div>
+          <div class="vw v-t1">
+            <label for="e2" class="bk">
+              <BackIcon />
+              Booking
+            </label>
+            <p class="vh">Try “Book the visit”</p>
+            <p class="vd">Books a time for a group. The conversation doesn’t change.</p>
+            <dl class="fd">
+              <div>
+                <dt>Day</dt>
+                <dd>Saturday</dd>
+              </div>
+              <div>
+                <dt>Time</dt>
+                <dd>19:00</dd>
+              </div>
+              <div>
+                <dt>People</dt>
+                <dd>12</dd>
+              </div>
+            </dl>
+            <div class="rr">
+              <label class="rn">
+                <input type="checkbox" id="r1" />
+                Run
+              </label>
+              <div class="rs">
+                <p>
+                  <DoneIcon />
+                  Done
+                </p>
+                <p>Saturday, 19:00 is booked for 12</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="gvw v-eg">
+          <p class="ct">
+            <b>Graph</b>
+            <label for="eh" class="gr">
+              Close
+            </label>
+          </p>
+          <p class="vd">The skills Nova can open. Press one to see what’s inside.</p>
+          <div class="gx">
+            <label for="ei" class="gc ga">
+              <b>Nova</b>
+              <small>
+                <DocIcon />
+                Instructions
+              </small>
+            </label>
+            <BranchesIcon />
+            <div class="gk">
+              <label for="e0" class="gc on">
+                <b>
+                  <DocIcon />
+                  Prices
+                </b>
+                <small>
+                  <i class="lv"></i>In use
+                </small>
+              </label>
+              <label for="e1" class="gc">
+                <b>
+                  <DocIcon />
+                  Opening hours
+                </b>
+                <small>Read</small>
+              </label>
+              <label for="e2" class="gc">
+                <b>
+                  <DocIcon />
+                  Booking
+                </b>
+                <small>2 tools</small>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">
+    Press anything to look inside. This is a simplified view of the Curb preview, which runs on your own computer while you build. We added
+    the red note by hand.
+  </p>
+</section>

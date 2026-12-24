@@ -1,0 +1,62 @@
+---
+import Button from './Button.astro'
+import ClockIcon from '../../icons/landing/clock.svg'
+import LocationIcon from '../../icons/landing/location.svg'
+import LockIcon from '../../icons/landing/lock.svg'
+import ServersIcon from '../../icons/landing/servers.svg'
+import TeamIcon from '../../icons/landing/team.svg'
+import UndoIcon from '../../icons/landing/undo.svg'
+---
+
+<section class="w" id="enterprise">
+  <div class="panel">
+    <div class="ph2">
+      <h2>Ready for bigger teams</h2>
+      <Button href="https://kugelaudio.com/contact">Talk to us</Button>
+    </div>
+    <ul>
+      <li>
+        <span class="ic">
+          <UndoIcon />
+        </span>
+        <h3>Undo in one click</h3>
+        <p>Go back to any earlier version.</p>
+      </li>
+      <li>
+        <span class="ic">
+          <ServersIcon />
+        </span>
+        <h3>Testing and production apart</h3>
+        <p>Each has its own numbers and secrets.</p>
+      </li>
+      <li>
+        <span class="ic">
+          <TeamIcon />
+        </span>
+        <h3>Everyone has a role</h3>
+        <p>Require two-factor login if you like.</p>
+      </li>
+      <li>
+        <span class="ic">
+          <LockIcon />
+        </span>
+        <h3>Secrets stay secret</h3>
+        <p>Nobody can read them back.</p>
+      </li>
+      <li>
+        <span class="ic">
+          <LocationIcon />
+        </span>
+        <h3>Hosted in the EU</h3>
+        <p>Each agent runs in its own sandbox.</p>
+      </li>
+      <li>
+        <span class="ic">
+          <ClockIcon />
+        </span>
+        <h3>You decide what’s kept</h3>
+        <p>Calls stay 30 days, or less on Enterprise.</p>
+      </li>
+    </ul>
+  </div>
+</section>

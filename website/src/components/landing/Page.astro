@@ -1,0 +1,92 @@
+---
+import Button from './Button.astro'
+import DocIcon from '../../icons/landing/doc.svg'
+---
+
+<section class="w row" id="page">
+  <div class="words">
+    <h2>Write each procedure once, on its own page</h2>
+    <p class="lead">
+      Nova only reads it when a caller wants to book. If the order matters, your code gives Nova one step at a time and holds the booking
+      until the caller says yes.
+    </p>
+    <div class="seg" role="radiogroup" aria-label="Show the page or its code">
+      <label>
+        <input type="radio" name="c" id="c0" checked />
+        <span>What Nova sees</span>
+      </label>
+      <label>
+        <input type="radio" name="c" id="c1" />
+        <span>What you write</span>
+      </label>
+    </div>
+    <Button href="#build">Start building</Button>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare">
+      <div class="stk">
+        <div class="v0">
+          <div class="pgs">
+            <div class="tile">
+              <DocIcon />
+              Prices
+            </div>
+            <div class="win pg">
+              <div class="wh">
+                <span class="pn">
+                  <DocIcon />
+                  Booking
+                </span>
+                <span>open</span>
+              </div>
+              <div class="wb">
+                <ol>
+                  <li>Check the calendar first.</li>
+                  <li>Say the time and the price.</li>
+                  <li>Wait for a yes, then book.</li>
+                </ol>
+                <p class="hn">If they’re flexible, try for a Tuesday. It’s quieter then.</p>
+                <p class="can">
+                  <small>Nova can</small>
+                  <span>Check the calendar</span>
+                  <span>Book a visit</span>
+                </p>
+              </div>
+            </div>
+            <div class="tile">
+              <DocIcon />
+              Opening hours
+            </div>
+          </div>
+        </div>
+        <div class="v1">
+          <div class="win code">
+            <div class="wh">
+              <span>booking/skill.tsx</span>
+              <span></span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-k">export</i> <i class="k-k">default</i> <i class="k-k">function</i> <i class="k-f">Booking</i><i class="k-p">()</i> <i class="k-p">&#123;</i></span>
+<span class="ln n2"><i class="k-k">return</i> <i class="k-p">(</i></span>
+<span class="ln n4"><i class="k-t">&lt;&gt;</i></span>
+<span class="ln n6"><i class="k-t">&lt;Instruction</i><i class="k-t">&gt;</i><i class="k-p">&#123;`</i></span>
+<span class="ln n8"><i class="k-s">1. Check the calendar first.</i></span>
+<span class="ln n8"><i class="k-s">2. Say the time and the price.</i></span>
+<span class="ln n8"><i class="k-s">3. Wait for a yes, then book.</i></span>
+<span class="ln n0"><i class="k-s"></i></span>
+<span class="ln n8"><i class="k-s">If they’re flexible, try for</i></span>
+<span class="ln n8"><i class="k-s">a Tuesday. It’s quieter then.</i></span>
+<span class="ln n6"><i class="k-p">`&#125;</i><i class="k-t">&lt;/Instruction</i><i class="k-t">&gt;</i></span>
+<span class="ln n6"><i class="k-t">&lt;Tool</i> <i class="k-p">&#123;...</i>checkCalendar<i class="k-p">&#125;</i> <i class="k-t">/&gt;</i></span>
+<span class="ln n6"><i class="k-t">&lt;Tool</i> <i class="k-p">&#123;...</i>bookVisit<i class="k-p">&#125;</i> <i class="k-t">/&gt;</i></span>
+<span class="ln n4"><i class="k-t">&lt;/&gt;</i></span>
+<span class="ln n2"><i class="k-p">);</i></span>
+<span class="ln n0"><i class="k-p">&#125;</i></span>
+</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

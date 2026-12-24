@@ -1,15 +1,8 @@
-/** Copy buttons, the theme switch, dialogs and motion. Without JavaScript the page reads the same and nothing is hidden. */
-
-const moves = window.matchMedia('(prefers-reduced-motion: no-preference)').matches
-
-/** Runs a callback whenever an element enters or leaves the viewport. */
-function inView(element: Element, onChange: (visible: boolean) => void): void {
-  new IntersectionObserver(([entry]) => onChange(entry!.isIntersecting)).observe(element)
-}
+/** Copy buttons and the theme switch. Without JavaScript the page reads the same and nothing is hidden. */
 
 /** What a copy button copied, announced as `curb:copied` on the document for `analytics.ts`. */
 interface Copied {
-  kind: 'code' | 'prompt' | 'email'
+  kind: 'code'
   language?: string
 }
 
@@ -33,8 +26,24 @@ function flash(button: HTMLButtonElement, message: string, label: string): void 
   window.setTimeout(() => (button.textContent = label), 1600)
 }
 
-for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
-  copyButton(button, () => button.dataset.copy ?? '', { kind: button.dataset.copyKind === 'prompt' ? 'prompt' : 'email' })
+/** The home page's prompt buttons. Each one opens its prompt as a popover by itself; the clipboard, when it works, replaces that. */
+for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy-prompt]')) {
+  const popover = document.getElementById(button.getAttribute('popovertarget') ?? '')
+  let timer = 0
+  button.addEventListener('click', (event) => {
+    if (!popover || !navigator.clipboard) return
+    event.preventDefault()
+    const text = popover.querySelector('pre')?.textContent ?? ''
+    navigator.clipboard.writeText(text).then(
+      () => {
+        button.classList.add('done')
+        window.clearTimeout(timer)
+        timer = window.setTimeout(() => button.classList.remove('done'), 2200)
+        document.dispatchEvent(new CustomEvent('curb:copied', { detail: { kind: 'prompt', text } }))
+      },
+      () => popover.showPopover(),
+    )
+  })
 }
 
 for (const pre of document.querySelectorAll<HTMLElement>('.prose pre')) {
@@ -48,12 +57,6 @@ for (const pre of document.querySelectorAll<HTMLElement>('.prose pre')) {
   pre.replaceWith(block)
   block.append(pre, button)
   copyButton(button, () => pre.querySelector('code')?.textContent ?? '', { kind: 'code', language: pre.dataset.language ?? '' })
-}
-
-if (moves) {
-  for (const diagram of document.querySelectorAll('.diagram')) {
-    inView(diagram, (visible) => diagram.classList.toggle('is-live', visible))
-  }
 }
 
 /** The docs' table of contents follows the reading position. */
@@ -78,7 +81,7 @@ if (tocLinks.size > 0) {
 
 /** Light or dark: the system decides until the reader picks one, and the pick is kept from page to page. */
 const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]')
-if (toggle) {
+if (toggle && !('lightOnly' in document.documentElement.dataset)) {
   const system = window.matchMedia('(prefers-color-scheme: dark)')
   const current = (): 'light' | 'dark' => {
     const mode = document.documentElement.dataset.mode
@@ -97,71 +100,5 @@ if (toggle) {
       // Storage is off: the choice holds until the page changes.
     }
     label()
-  })
-}
-
-/**
- * The hero's scene: one call, played once while it is in view. Each line stays once it has appeared,
- * and so do the knowledge and tools a moment used. Leaving the view pauses it; it never starts over.
- */
-function enhanceScene(root: HTMLElement): void {
-  if (!moves) return
-  const exchanges = [...root.querySelectorAll<HTMLElement>('[data-exchange]')]
-  const pills = [...root.querySelectorAll<HTMLElement>('[data-key]')]
-  const link = root.querySelector<HTMLElement>('.scene-link')
-  const uses = exchanges.map((exchange) => (exchange.dataset.uses ?? '').split(' ').filter(Boolean))
-  /** How long each phase stays: the caller's line, the dot on its way, the knowledge and tools, the answer. */
-  const waits = [900, 800, 700, 1500]
-  const last = waits.length - 1
-  let call = 0
-  let phase = -1
-  let timer = 0
-  let visible = false
-
-  const render = (): void => {
-    exchanges.forEach((exchange, index) => {
-      exchange.querySelector('.call-caller')?.classList.toggle('is-on', index < call || (index === call && phase >= 0))
-      exchange.querySelector('.call-agent')?.classList.toggle('is-on', index < call || (index === call && phase >= last))
-    })
-    const lit = new Set(uses.slice(0, phase >= 2 ? call + 1 : call).flat())
-    for (const pill of pills) pill.classList.toggle('is-on', lit.has(pill.dataset.key ?? ''))
-    link?.classList.toggle('is-run', phase === 1)
-  }
-  const tick = (): void => {
-    if (!visible) return
-    if (phase >= last) {
-      if (call >= exchanges.length - 1) return
-      call += 1
-      phase = -1
-    }
-    phase += 1
-    render()
-    timer = window.setTimeout(tick, waits[phase])
-  }
-
-  render()
-  root.dataset.live = ''
-  inView(root, (inside) => {
-    visible = inside
-    window.clearTimeout(timer)
-    if (inside) timer = window.setTimeout(tick, 500)
-  })
-}
-
-document.querySelectorAll<HTMLElement>('[data-scene]').forEach(enhanceScene)
-
-/** "Ask for access" opens a dialog with the address to write to. Without JavaScript the button is a mail link. */
-const access = document.querySelector<HTMLDialogElement>('[data-access]')
-if (access) {
-  for (const opener of document.querySelectorAll<HTMLAnchorElement>('[data-access-open]')) {
-    opener.addEventListener('click', (event) => {
-      event.preventDefault()
-      access.showModal()
-    })
-  }
-  access.querySelector('[data-access-close]')?.addEventListener('click', () => access.close())
-  // A click on the backdrop lands on the dialog itself.
-  access.addEventListener('click', (event) => {
-    if (event.target === access) access.close()
   })
 }

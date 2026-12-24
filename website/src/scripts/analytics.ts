@@ -163,13 +163,12 @@ for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href^="https:
 document.addEventListener('click', (event) => {
   const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
   if (!link) return
-  if (link.matches('[data-access-open]')) return capture('hosting_access_opened')
   const outbound = outboundLink(link.href, window.location.origin)
   if (outbound) capture('outbound_link_clicked', outbound)
 })
 
 document.addEventListener('curb:copied', (event) => {
-  const { kind, text, language } = (event as CustomEvent<{ kind: 'code' | 'prompt' | 'email'; text: string; language?: string }>).detail
+  const { kind, text, language } = (event as CustomEvent<{ kind: 'code' | 'prompt'; text: string; language?: string }>).detail
   const copied = copiedEvent(kind, text, language)
   capture(copied.event, copied.properties)
 })
