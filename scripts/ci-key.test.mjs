@@ -474,7 +474,7 @@ test("every check has exactly one step and one proof in its job", () => {
   const jobs = Object.fromEntries(
     testYml.slice(testYml.indexOf("\njobs:\n")).split(/^ {2}(?=[\w-]+:\n)/m).slice(1).map((body) => [body.split(":")[0], body]),
   );
-  const jobOf = { linux: "test", website: "website", windows: "windows" };
+  const jobOf = { linux: "test", website: "test", windows: "windows" };
   for (const name of Object.values(jobOf)) {
     // ready is a plain step (default success()), after the install and before every check.
     assert.match(jobs[name], /- id: ready\n {8}run: /, `${name} has its ready step`);
@@ -482,7 +482,8 @@ test("every check has exactly one step and one proof in its job", () => {
   for (const event of ["pull_request", "push"]) {
     for (const { job, suite } of checksFor({ event })) {
       const body = jobs[jobOf[job]];
-      const from = "steps\\.decide\\.outputs";
+      // The site's check is decided by a step of its own in the Linux job, for its own Node.
+      const from = `steps\\.${job === "website" ? "site" : "decide"}\\.outputs`;
       assert.equal((body.match(new RegExp(`- id: ${suite}\\n`, "g")) ?? []).length, 1, `${job} runs ${suite} once`);
       assert.match(body, new RegExp(`contains\\(${from}\\.checks, ' ${suite} '\\)`), `${job} runs ${suite} only when asked`);
       assert.equal((body.match(new RegExp(`name: pass-\\$\\{\\{ ${from}\\.key_${suite} \\}\\}`, "g")) ?? []).length, 1, `${job} proves ${suite} once`);
