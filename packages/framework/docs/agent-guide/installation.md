@@ -37,6 +37,9 @@ npm create curb.js my-agent -- --template support
 | `default` | Juno, a personal assistant that shows how Curb works |
 | `support` | Mara, customer support: order lookup, returns and shipping policies, tickets |
 | `booking` | Lena, appointment booking: free slots, booking and cancelling, a price list |
+| `nova` | Nova, the phone of a laser tag arena: free times, bookings, a birthday cake |
+| `milo` | Milo, a smart home by voice: lights, blinds, film, wake-up (pretend devices) |
+| `lane` | Lane, a ride-along in the car: food on the route, route change, messages (pretend devices) |
 
 The sample company, orders and calendar are made up: replace them with your own. An unknown name
 fails and lists the templates.

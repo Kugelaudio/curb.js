@@ -1,0 +1,17 @@
+import { personas, scenario } from "curb/testing";
+import { arenaFakes } from "./fakes.js";
+
+/** A simulated caller with a goal: `curb test` plays the caller on a second model. */
+export default scenario({
+  name: "books a birthday game with a cake",
+  caller: {
+    goal: "Book a game for tomorrow evening and order a chocolate cake with it.",
+    knows: "Your name is Ben. Eight people play. Any free time after five suits you.",
+    ...personas.hardOfHearing,
+  },
+  runs: 3,
+  minPassRate: 0.66,
+  fakes: arenaFakes,
+  expectations: ["The agent says the game is booked only after its book_arena call succeeded."],
+  expect: ({ called }) => [called("book_arena", { players: 8, name: /ben/i }), called("order_cake", { cake: /choc/i })],
+});

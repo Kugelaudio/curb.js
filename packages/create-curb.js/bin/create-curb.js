@@ -46,8 +46,10 @@ Options:
   --stt-model <id>     STT model id (deepgram, elevenlabs, or openai only)
   --tts-model <id>     TTS model id (provider default otherwise)
   --llm-base-url <url> Endpoint for --llm openai-compatible
-  --template <name>    default | support | booking (default default): Juno, a demo
-                       assistant; Mara, customer support; Lena, appointment booking.
+  --template <name>    default | booking | lane | milo | nova | support (default
+                       default): Juno, a demo assistant; Lena, appointment booking;
+                       Lane, a ride-along in the car; Milo, a smart home; Nova, the phone
+                       of a laser tag arena; Mara, customer support.
   --framework <spec>   Dependency spec for the "curb" package (a version or
                        file:/path). Defaults to the local framework checkout,
                        else the curb.js release that matches this package.

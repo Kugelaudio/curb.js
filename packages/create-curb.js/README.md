@@ -50,6 +50,9 @@ The project starts as a demo assistant. `--template` starts it closer to what yo
 | `default` | Juno, a personal assistant that shows how Curb works |
 | `support` | Mara, customer support: order lookup, returns and shipping policies, tickets |
 | `booking` | Lena, appointment booking: free slots, booking and cancelling, a price list |
+| `nova` | Nova, the phone of a laser tag arena: free times, bookings, a birthday cake |
+| `milo` | Milo, a smart home by voice: lights, blinds, film, wake-up (pretend devices) |
+| `lane` | Lane, a ride-along in the car: food on the route, route change, messages (pretend devices) |
 
 ```bash
 npm create curb.js my-agent -- --template support
