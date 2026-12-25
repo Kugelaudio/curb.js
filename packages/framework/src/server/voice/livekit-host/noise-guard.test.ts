@@ -167,6 +167,14 @@ describe("the noise guard", () => {
     expect(line.guard.thresholdDbfs()).toBe(-34);
   });
 
+  it("takes no turn from a final with nothing voiced, whatever the minimum duration", async () => {
+    const line = call({ minSpeechMs: 0 });
+    line.guard.transcript(transcript("a final with no audio"));
+    await line.hear(192, at(-60), { voiced: false });
+    line.guard.transcript(transcript("a final over quiet"));
+    expect(line.guard.thresholdDbfs()).toBe(MIN_LEVEL_DB);
+  });
+
   it("measures the caller by their speech, not by the pauses in it", async () => {
     const line = call();
     await line.hear(320, at(-27));

@@ -11,8 +11,8 @@
 // speech has lasted, and LiveKit lets the reply play on.
 //
 // The threshold follows the caller. Each final the guard lets through is a turn of theirs, and
-// the median level of the windows in it that are speech joins a running estimate of how loud they speak (the mean of the
-// last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
+// the median level of the windows in it that are speech joins a running estimate of how loud they
+// speak (the mean of the last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
 // `minLevelDb`: a caller who has spoken at -25 dBFS before still stops the reply at -25 dBFS, and
 // before their first turn the threshold is `minLevelDb`.
 //
@@ -150,7 +150,7 @@ export function createNoiseGuard(
     if (!caller) return false;
     const voiced = heard.filter((window) => window.voiced && Number.isFinite(window.db));
     // Less than that is what a second final of one turn is left with, not a turn of its own.
-    if (voiced.reduce((ms, window) => ms + window.ms, 0) >= minSpeechMs) {
+    if (voiced.length > 0 && voiced.reduce((ms, window) => ms + window.ms, 0) >= minSpeechMs) {
       const speech = voiced.map((window) => window.db);
       turns.push(speech.sort((a, b) => a - b)[Math.floor((speech.length - 1) / 2)]!);
       if (turns.length > CALLER_TURNS) turns.shift();
