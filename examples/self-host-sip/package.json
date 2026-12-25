@@ -11,7 +11,7 @@
     "sip:setup": "node --env-file-if-exists=.env --import tsx src/sip/setup.ts"
   },
   "dependencies": {
-    "@livekit/agents-plugin-openai": "1.11.1",
+    "@livekit/agents-plugin-openai": "1.12.0",
     "curb": "*",
     "livekit-server-sdk": "2.20.2",
     "react": "^19.3.1",
