@@ -44,14 +44,14 @@ function call(options?: NoiseGuardOptions) {
   let speechDuration = 0;
   let speaking = false;
   /** The speech each detector window still counts towards an interruption. */
-  async function hear(ms: number, amplitude: number, { speech = true, replying = false } = {}) {
+  async function hear(ms: number, amplitude: number, { speech = true, replying = false, voiced = true } = {}) {
     const counted: number[] = [];
     for (let t = 0; t < ms; t += WINDOW_MS) {
       if (replying) await output.captureFrame(new AudioFrame(new Int16Array(SAMPLES).fill(100), RATE, 1, SAMPLES));
       const frame = new AudioFrame(new Int16Array(SAMPLES).map((_, i) => (i % 2 === 0 ? amplitude : -amplitude)), RATE, 1, SAMPLES);
       const push = (type: VADEventType) =>
         detector.events.push({
-          type, samplesIndex: 0, timestamp: 0, speechDuration, silenceDuration: speech ? 0 : WINDOW_MS, frames: [frame], probability: speech ? 0.9 : 0.01,
+          type, samplesIndex: 0, timestamp: 0, speechDuration, silenceDuration: speech ? 0 : WINDOW_MS, frames: [frame], probability: speech && voiced ? 0.9 : 0.01,
           inferenceDuration: 0, speaking, rawAccumulatedSilence: 0, rawAccumulatedSpeech: speechDuration,
         });
       if (speech) speechDuration += WINDOW_MS;
@@ -155,6 +155,32 @@ describe("the noise guard", () => {
     // The detector counts the caller's "stop" before any final of it arrives.
     const counted = await line.hear(320, at(-25), { replying: true });
     expect(counted.at(-1)).toBeGreaterThan(0);
+  });
+
+  it("takes no turn from the quiet a late final is left with", async () => {
+    const line = call();
+    await line.hear(640, at(-27));
+    line.guard.transcript(transcript("the caller's question"));
+    // The detector has not ended the speech yet: these windows are its trailing silence.
+    await line.hear(192, at(-60), { voiced: false });
+    line.guard.transcript(transcript("its second final"));
+    expect(line.guard.thresholdDbfs()).toBe(-34);
+  });
+
+  it("takes no turn from a final with nothing voiced, whatever the minimum duration", async () => {
+    const line = call({ minSpeechMs: 0 });
+    line.guard.transcript(transcript("a final with no audio"));
+    await line.hear(192, at(-60), { voiced: false });
+    line.guard.transcript(transcript("a final over quiet"));
+    expect(line.guard.thresholdDbfs()).toBe(MIN_LEVEL_DB);
+  });
+
+  it("measures the caller by their speech, not by the pauses in it", async () => {
+    const line = call();
+    await line.hear(320, at(-27));
+    await line.hear(640, at(-60), { voiced: false });
+    line.guard.transcript(transcript("a turn with a pause"));
+    expect(line.guard.thresholdDbfs()).toBe(-34);
   });
 
   it("never sets the threshold above the fixed level, however loud the caller", async () => {

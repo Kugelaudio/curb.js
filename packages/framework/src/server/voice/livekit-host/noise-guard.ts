@@ -11,8 +11,8 @@
 // speech has lasted, and LiveKit lets the reply play on.
 //
 // The threshold follows the caller. Each final the guard lets through is a turn of theirs, and
-// the median level of its speech joins a running estimate of how loud they speak (the mean of the
-// last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
+// the median level of the windows in it that are speech joins a running estimate of how loud they
+// speak (the mean of the last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
 // `minLevelDb`: a caller who has spoken at -25 dBFS before still stops the reply at -25 dBFS, and
 // before their first turn the threshold is `minLevelDb`.
 //
@@ -49,6 +49,9 @@ export const CALLER_MARGIN_DB = 7;
 const CALLER_TURNS = 5;
 /** Windows kept since the last final for the level of the caller's turn: 32 s of them. */
 const SPAN_WINDOWS = 1000;
+/** A window whose speech probability is above this is speech. The others a detector counts into a
+ * stretch of speech are its pauses and trailing silence, which say nothing of how loud someone is. */
+const VOICED_PROBABILITY = 0.5;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
 
@@ -73,8 +76,9 @@ export type NoiseGuard = EchoGuard & {
 const round = (db: number) => Math.round(db * 10) / 10;
 
 type Window = { ms: number; db: number };
-/** A detector window since the last final, and whether the detector called it speech. */
-type Heard = Window & { speech: boolean };
+/** A detector window since the last final, and whether it is speech itself, not only part of a
+ * stretch the detector called speech. */
+type Heard = Window & { voiced: boolean };
 
 function windowOf(frames: AudioFrame[]): Window {
   let energy = 0;
@@ -144,8 +148,10 @@ export function createNoiseGuard(
     span = [];
     spanReplying = spanLoud = spanSpeechOffReply = false;
     if (!caller) return false;
-    const speech = heard.filter((window) => window.speech && Number.isFinite(window.db)).map((window) => window.db);
-    if (speech.length > 0) {
+    const voiced = heard.filter((window) => window.voiced && Number.isFinite(window.db));
+    // Less than that is what a second final of one turn is left with, not a turn of its own.
+    if (voiced.length > 0 && voiced.reduce((ms, window) => ms + window.ms, 0) >= minSpeechMs) {
+      const speech = voiced.map((window) => window.db);
       turns.push(speech.sort((a, b) => a - b)[Math.floor((speech.length - 1) / 2)]!);
       if (turns.length > CALLER_TURNS) turns.shift();
     }
@@ -163,7 +169,6 @@ export function createNoiseGuard(
       while (start > 0 && counted < event.speechDuration) counted += recent[--start]!.ms;
       current = { windows: recent.slice(start), loud: false };
       if (!speaking) spanSpeechOffReply = true;
-      for (let at = Math.max(0, span.length - current.windows.length); at < span.length; at++) span[at]!.speech = true;
       check();
       return held(event);
     }
@@ -175,7 +180,7 @@ export function createNoiseGuard(
     const window = windowOf(event.frames);
     recent.push(window);
     if (recent.length > RECENT_WINDOWS) recent = recent.slice(-RECENT_WINDOWS);
-    span.push({ ...window, speech: current !== null });
+    span.push({ ...window, voiced: event.probability > VOICED_PROBABILITY });
     if (span.length > SPAN_WINDOWS) span.shift();
     if (speaking) {
       // The microphone's level over the reply alone, speech or not: a word too short for the
