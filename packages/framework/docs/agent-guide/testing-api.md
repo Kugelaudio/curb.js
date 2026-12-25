@@ -510,6 +510,7 @@ export default scenario({
 | `expectations` | `string[]` | | Sentences about the call that a judge answers with yes, no or unknown. A no fails the run. At most 12 |
 | `findings` | `Record<string, string>` | none | Findings of your own, by id, one sentence each, asked with the built-in ones. At most 12 |
 | `failOn` | `(JudgeFinding \| string)[]` | none | Judge findings that fail a run when found: built-in ones and those of `findings` |
+| `leaveOut` | `string[]` | none | Built-in checks this scenario leaves out, by the name the report gives them, such as `"no sentence repeated within a turn"`. A left-out check still runs and shows in the report as left out, but fails nothing; every other built-in check stays as strict as before. Suits a typed scenario (`spoken: false`) whose reply may say a note beside a tool call and again after its result. The goal check is not one to leave out |
 | `style` | `StyleLimits` | none | The highest value accepted per style number, such as `{ wordsP90: 40 }` |
 | `expect` | function | | Your own checks, run on the finished conversation |
 | `expectRuns` | function | | Your own checks across all runs, called once after the last |

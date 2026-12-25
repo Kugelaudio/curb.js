@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { assessConversation, assessmentSettings } from "../cli/scenarios/assess.js";
+import { judge, record, turn } from "../test-fixtures/conversations.js";
+import { BUILT_IN_CHECKS } from "./checks.js";
+import { modelOn } from "./model.js";
 import { personas } from "./personas.js";
 import { scenario, type ScenarioDefinition } from "./scenario.js";
 
@@ -28,7 +32,7 @@ describe("scenario()", () => {
 
     expect(() => scenario(definition)).toThrow(
       [
-        'scenario(): Unknown field "steps" in a scenario; it takes name, caller, turns, maxTurns, client, experiments, fakes, hermetic, runs, minPassRate, expectations, findings, failOn, style, expect, expectRuns, start, spoken, now.',
+        'scenario(): Unknown field "steps" in a scenario; it takes name, caller, turns, maxTurns, client, experiments, fakes, hermetic, runs, minPassRate, expectations, findings, failOn, style, expect, expectRuns, start, spoken, now, leaveOut.',
         "Give caller (a simulated caller) or turns (scripted caller lines), not both.",
         'Unknown field "mood" in caller; it takes goal, knows, language, persona, behaviours.',
         'caller.goal must say what the caller wants from the call, e.g. "Book a follow-up call for next week".',
@@ -131,6 +135,52 @@ describe("scenario()", () => {
         'style: "wordsP99" is no style number; the numbers are wordsP50, wordsP90, questionShare, repeatedOpeningShare, repeatedClosingShare, sameGoodbyeShare, stepsPerTurn, stepsPerTurnMax, refusedToolCallsPerRun.',
         'style: wordsP90 must be a number, 0 or more; got "short".',
       ].join(" "),
+    );
+  });
+
+  it("leaves out the built-in checks it names, reports them, and keeps every other check", async () => {
+    // A typed reply written beside a tool call: the text before it and the text after repeat a sentence.
+    const noted = record([
+      turn({ turn: 1, caller: "File it.", reply: "This is a bug report. This is a bug report. Done.", toolCalls: [{ name: "file_issue", input: {}, ok: true, result: { ok: true } }], steps: 2 }),
+    ]);
+    const assess = (definition: ScenarioDefinition) =>
+      assessConversation({
+        record: noted,
+        settings: assessmentSettings(scenario(definition)),
+        judge: modelOn(judge({ goal: { answer: "yes", turn: 1, quote: "Done", reason: "Filed." } }), "openai:gpt-5.4-mini"),
+      });
+    const REPEATED = "no sentence repeated within a turn" as const;
+    const typed = { turns: ["File it."], spoken: false } as const;
+
+    const kept = await assess(typed);
+    expect(kept.outcome).toBe("fail");
+
+    const left = await assess({ ...typed, leaveOut: [REPEATED] });
+    expect(left.outcome).toBe("pass");
+    expect(left.checks.find((check) => check.name === REPEATED)).toMatchObject({
+      pass: false,
+      reportOnly: true,
+      detail: 'left out by the scenario (leaveOut); turn 1 says "This is a bug report." more than once',
+    });
+    // Only the named check is left out: an empty reply still fails.
+    const empty = record([turn({ turn: 1, reply: "" })]);
+    const strict = await assessConversation({
+      record: empty,
+      settings: assessmentSettings(scenario({ ...typed, leaveOut: [REPEATED] })),
+      judge: modelOn(judge(), "openai:gpt-5.4-mini"),
+    });
+    expect(strict.checks.filter((check) => !check.pass && !check.reportOnly).map((check) => check.name)).toContain("no empty agent reply");
+  });
+
+  const CHECKS = Object.values(BUILT_IN_CHECKS)
+    .filter((name) => name !== BUILT_IN_CHECKS.goal)
+    .join(", ");
+  it("names a leaveOut entry that is no built-in check", () => {
+    expect(() => scenario({ turns: ["Hi"], leaveOut: ["tone", "the caller reaches its goal"] } as unknown as ScenarioDefinition)).toThrow(
+      'scenario(): leaveOut names "tone", "the caller reaches its goal", which is no built-in check to leave out; the checks are ' + CHECKS + ".",
+    );
+    expect(() => scenario({ turns: ["Hi"], leaveOut: "no sentence repeated within a turn" } as unknown as ScenarioDefinition)).toThrow(
+      "scenario(): leaveOut must be a list of built-in checks, by the name the report gives them: " + CHECKS + ".",
     );
   });
 
