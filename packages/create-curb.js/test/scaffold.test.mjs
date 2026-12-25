@@ -26,7 +26,7 @@ const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
 const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
 const templates = fileURLToPath(new URL("../templates", import.meta.url));
 const template = join(templates, "default");
-const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena" };
+const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena", nova: "Nova", milo: "Milo", lane: "Lane" };
 const ALL_TEMPLATES = ["default", ...Object.keys(BUSINESS_TEMPLATES)].map((name) => join(templates, name));
 
 function scaffold(t, flags = []) {
@@ -326,7 +326,9 @@ textTest("no template hard-codes a date or clock time", () => {
   const dated =
     /\b(19|20)\d\d\b|\b\d{1,2}:\d\d\b|\b(January|February|March|April|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/;
   const offenders = ALL_TEMPLATES.flatMap((dir) =>
-    [...files(join(dir, "src")), ...files(join(dir, "context"))]
+    [join(dir, "src"), join(dir, "context")]
+      .filter((part) => existsSync(part))
+      .flatMap((part) => [...files(part)])
       .filter((path) => !path.endsWith(".scenario.ts"))
       .filter((path) => dated.test(readFileSync(path, "utf8"))),
   );
@@ -630,7 +632,7 @@ textTest("--template with a name no template has is refused, naming the choices"
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const result = run(root, [join(root, "app"), "--template", "nope"]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Invalid --template "nope"\. Choose one of: default, booking, support\./);
+  assert.match(result.stderr, /Invalid --template "nope"\. Choose one of: default, booking, lane, milo, nova, support\./);
 });
 
 test("the default template is untouched: --template default writes the same tree as no flag, and AGENTS.md as shipped", (t) => {
@@ -668,4 +670,48 @@ textTest("booking numbers are never reused after a cancellation", () => {
   const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { ids: ["B-1", "B-2", "B-3"], ids3: ["B-2", "B-3"], afterCancelB2: ["B-3"], removed: true });
+});
+
+/** What `source`, a module body that may import a template's .ts file, prints as JSON. */
+function templateModule(path, source) {
+  const module = new URL(`../templates/${path}`, import.meta.url).href;
+  const script = `import * as m from ${JSON.stringify(module)};\nconsole.log(JSON.stringify((() => { ${source} })()));`;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+textTest("Nova's arena gives a group the smallest free arena and never books it twice", () => {
+  const out = templateModule("nova/src/agent/arena.ts", `
+    const request = { date: "2030-01-02", time: m.START_TIMES[5], players: 8, name: "Ben" };
+    const first = m.bookArena([], request);
+    return [first.booking.arena, m.bookArena([first.booking], request).ok, m.bookArena([first.booking], { ...request, players: 4 }).booking.arena,
+      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok];
+  `);
+  assert.deepEqual(out, ["big", false, "small", false, false]);
+});
+
+textTest("Milo's home starts the wake-up ten minutes early and calls itself pretend", () => {
+  const out = templateModule("milo/src/agent/home.ts", `
+    return [m.minutesBefore("07:00", 10), m.minutesBefore("00:05", 10), m.describeHome(m.START_HOME)];
+  `);
+  assert.deepEqual(out.slice(0, 2), ["06:50", "23:55"]);
+  assert.match(out[2], /pretend/);
+});
+
+textTest("Lane's ride offers only places with a seat, and knows no place off the route", () => {
+  const out = templateModule("lane/src/agent/car.ts", `
+    return [m.placesWithSeats().map((p) => p.name), m.withStop(m.START_TRIP, " kiko ramen ").minutesHome, m.withStop(m.START_TRIP, "Nowhere")];
+  `);
+  assert.deepEqual(out, [["Kiko Ramen", "Green Fork"], 24, null]);
+});
+
+// Milo and Lane act on pretend devices, and every call says so before anything else.
+textTest("Milo and Lane open every call by saying they are an AI and their devices are pretend", () => {
+  for (const name of ["milo", "lane"]) {
+    const agent = readFileSync(join(templates, name, "src/agent/agent.tsx"), "utf8");
+    const opening = agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "";
+    assert.match(opening, /\bAI\b/, name);
+    assert.match(opening, /pretend until real ones are connected/, name);
+  }
 });
