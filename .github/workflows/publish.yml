@@ -149,6 +149,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      # Lets the nightly skip this job while its inputs, Node and image stay the same.
+      - id: proof
+        env:
+          CURB_PROOFS: 'off'
+        run: node scripts/compat-proof.mjs linux
       - parallel:
           - id: modules
             continue-on-error: true
@@ -202,6 +207,13 @@ jobs:
               wait "$self_host" || failed=1
               exit "$failed"
           - run: nice -n 19 npm run check:browser
+      - continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
 
   macos:
     name: compat (macOS, Node 22.12)
@@ -219,6 +231,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
+      # Lets the nightly skip this job while its inputs, Node and image stay the same.
+      - id: proof
+        env:
+          CURB_PROOFS: 'off'
+          CI_NODE: '22.12'
+        run: node scripts/compat-proof.mjs macos
       - parallel:
           - id: modules
             continue-on-error: true
@@ -249,6 +267,13 @@ jobs:
       - parallel:
           - run: npm test --workspace packages/framework
           - run: npm test --workspace packages/create-curb.js
+      - continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
 
   # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
   # build projects, and the scaffolder's tests. The unit tests run here only when no pull request or
@@ -277,6 +302,12 @@ jobs:
           done
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # Lets the nightly skip this job while its inputs, Node and image stay the same.
+      - id: proof
+        env:
+          CURB_PROOFS: 'off'
+          CI_NODE: '22.12'
+        run: node scripts/compat-proof.mjs windows
       # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
           - id: decide
@@ -357,6 +388,13 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
+      - continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
 
   # The suites on the engines floor that have no green result for these inputs (scripts/ci-key.mjs),
   # all on one machine. The pull request usually proved types, scripts and the framework's unit tests,

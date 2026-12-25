@@ -4,6 +4,8 @@ name: compat-nightly
 # test.yml stays a single fast Linux Node 22.12 job while still proving cross-version and
 # cross-OS compatibility nightly and on manual dispatch. test.yml runs the unit tests on Windows for
 # every pull request; the whole framework and scaffolder suites run there here and before a release.
+# A scheduled run skips a job that is already green for the files it reads, its Node version and its
+# runner image (scripts/compat-proof.mjs); a dispatch runs everything.
 
 on:
   schedule:
@@ -22,6 +24,10 @@ jobs:
     name: compat (Linux, Node 24)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      # Reads the pass-<key> proofs of earlier runs.
+      actions: read
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
     steps:
@@ -31,8 +37,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      # Already green for these inputs, this Node and this image (scripts/compat-proof.mjs)?
+      - id: proof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ github.event_name != 'schedule' && 'off' || 'on' }}
+        run: node scripts/compat-proof.mjs linux
       - parallel:
           - id: modules
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -41,7 +54,8 @@ jobs:
                 packages/*/node_modules
                 examples/*/node_modules
               key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-          - continue-on-error: true
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-vitest
@@ -49,11 +63,11 @@ jobs:
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ steps.modules.outputs.cache-hit != 'true' && steps.proof.outputs.proven != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
-      - if: ${{ steps.install.outcome == 'success' }}
+      - if: ${{ steps.install.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -68,13 +82,17 @@ jobs:
       # Node, so test.yml's Node 22.12 answers for them.
       - parallel:
           - id: framework
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
-          - env:
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            run: npm test --workspace packages/create-curb.js
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            env:
               CURB_EXAMPLES_CONCURRENCY: '2'
               GOGC: 'off'
             run: nice -n 19 npm run check:examples
-          - env:
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            env:
               GOGC: 'off'
             run: |
               failed=0
@@ -83,18 +101,31 @@ jobs:
               nice -n 19 npm run smoke:examples || failed=1
               wait "$self_host" || failed=1
               exit "$failed"
-          - run: nice -n 19 npm run check:browser
-      - if: ${{ steps.framework.outcome == 'success' }}
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            run: nice -n 19 npm run check:browser
+      - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+      - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
 
   macos-node22:
     name: compat (macOS, Node 22.12)
     runs-on: macos-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      # Reads the pass-<key> proofs of earlier runs.
+      actions: read
     defaults:
       run:
         shell: bash
@@ -107,8 +138,16 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
+      # Already green for these inputs, this Node and this image (scripts/compat-proof.mjs)?
+      - id: proof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ github.event_name != 'schedule' && 'off' || 'on' }}
+          CI_NODE: '22.12'
+        run: node scripts/compat-proof.mjs macos
       - parallel:
           - id: modules
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -116,7 +155,8 @@ jobs:
                 node_modules
                 packages/*/node_modules
               key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-          - continue-on-error: true
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-vitest
@@ -124,9 +164,9 @@ jobs:
               restore-keys: |
                 vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ steps.modules.outputs.cache-hit != 'true' && steps.proof.outputs.proven != 'true' }}
         run: node scripts/install-tested-packages.mjs
-      - if: ${{ steps.install.outcome == 'success' }}
+      - if: ${{ steps.install.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -136,19 +176,33 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
       - parallel:
           - id: framework
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
-      - if: ${{ steps.framework.outcome == 'success' }}
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            run: npm test --workspace packages/create-curb.js
+      - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/curb-vitest
           key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+      - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
 
   windows-node22:
     name: compat (Windows, Node 22.12)
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      # Reads the pass-<key> proofs of earlier runs.
+      actions: read
     defaults:
       run:
         shell: bash
@@ -165,6 +219,13 @@ jobs:
           done
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # Already green for these inputs, this Node and this image (scripts/compat-proof.mjs)?
+      - id: proof
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURB_PROOFS: ${{ github.event_name != 'schedule' && 'off' || 'on' }}
+          CI_NODE: '22.12'
+        run: node scripts/compat-proof.mjs windows
       # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
           - id: node
@@ -181,6 +242,7 @@ jobs:
               7z x node.7z -y -bso0 -bsp0
               echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
           - id: modules
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -188,7 +250,8 @@ jobs:
                 node_modules
                 packages/*/node_modules
               key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-          - continue-on-error: true
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-vitest
@@ -197,15 +260,27 @@ jobs:
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
       # the runner's own temp folder is on the slower system disk.
-      - env:
+      - if: ${{ steps.proof.outputs.proven != 'true' }}
+        env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
         run: |
           echo "$NODE_DIR" >> "$GITHUB_PATH"
           printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ steps.modules.outputs.cache-hit != 'true' && steps.proof.outputs.proven != 'true' }}
         run: node scripts/install-tested-packages.mjs
-      - run: node --version | grep -F v22.12.
+      - if: ${{ steps.proof.outputs.proven != 'true' }}
+        run: node --version | grep -F v22.12.
       - parallel:
-          - run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            run: npm test --workspace packages/framework
+          - if: ${{ steps.proof.outputs.proven != 'true' }}
+            run: npm test --workspace packages/create-curb.js
+      - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ steps.proof.outputs.key }}
+          path: package.json
+          retention-days: 90
+          overwrite: true
