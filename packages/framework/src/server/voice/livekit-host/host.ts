@@ -419,18 +419,20 @@ async function startCascadedCall(
 
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
+  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
   const echoGuard = createEchoGuard({
     playout: {
       // Not what may not be interrupted, the greeting above all.
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
       release: () => room.releaseReply?.(),
     },
+    // The noise guard rejects quiet voices, which would hold the reply for nothing.
+    holdForWords: !noiseGuard,
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
   // Nor, on a call that turns it on, are people further away from the caller's microphone
   // (noise-guard.ts).
-  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
   // What it hears over a reply goes on that reply's audio, for the call's record.
   const noise = noiseGuard ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level)) : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;

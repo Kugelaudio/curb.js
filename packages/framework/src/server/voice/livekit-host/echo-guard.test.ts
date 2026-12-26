@@ -326,12 +326,13 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
   afterEach(() => void vi.restoreAllMocks());
 
   /** A guard fed one detector window at a time, and when it held and released the reply. */
-  function listening(onPhone = false) {
+  function listening(onPhone = false, holdForWords?: boolean) {
     let clock = 0;
     const calls: string[] = [];
     const guard = createEchoGuard({
       onPhone: () => onPhone,
       now: () => clock,
+      holdForWords,
       playout: {
         hold: () => (calls.push(`hold ${clock}`), true),
         release: () => void calls.push(`release ${clock}`),
@@ -350,7 +351,9 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
         await stream.next();
       }
     };
-    return { calls, windows, guard };
+    /** How long the reply was held the first time. */
+    const heldMs = () => Number(calls[1]!.split(" ")[1]) - Number(calls[0]!.split(" ")[1]);
+    return { calls, windows, guard, heldMs };
   }
 
   it("holds at the first window that may be speech, and releases once it has passed", async () => {
@@ -372,11 +375,34 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(calls.filter((call) => call.startsWith("hold"))).toHaveLength(2);
   });
 
-  it("lets a sound that goes on forever go after a second", async () => {
-    const { calls, windows } = listening();
+  // A short or faint word stops nothing by its sound: only its transcript can, a second later.
+  it("keeps a reply held for a voice past its end, for its transcript to cut it", async () => {
+    const { calls, windows, heldMs } = listening();
+    await windows(6, 0.9);
+    await windows(30, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(20, 0.1);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1500);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  it("lets a voice that goes on forever go after a second and a half", async () => {
+    const { calls, windows, heldMs } = listening();
     await windows(60, 0.9);
     expect(calls).toHaveLength(2);
-    expect(Number(calls[1]!.split(" ")[1]) - Number(calls[0]!.split(" ")[1])).toBeLessThanOrEqual(1024);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  it("does not wait for a transcript where something else rejects quiet voices", async () => {
+    const short = listening(false, false);
+    await short.windows(6, 0.9);
+    await short.windows(10, 0.1);
+    expect(short.calls).toHaveLength(2);
+    expect(short.heldMs()).toBeLessThan(400);
+    const endless = listening(false, false);
+    await endless.windows(60, 0.9);
+    expect(endless.heldMs()).toBeLessThanOrEqual(1024);
   });
 
   it.each([

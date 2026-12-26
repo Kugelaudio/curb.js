@@ -51,6 +51,15 @@ const RELEASE_AFTER_MS = 96;
 /** ... and at the latest after this long, when nothing has interrupted it: what keeps the
  * detector up then is not somebody stopping the agent. */
 const MAX_HOLD_MS = 1000;
+/** A held sound with this much voice that is not the agent's echo is somebody speaking. Such a
+ * reply does not play on in a gap: it stays held for `MAX_VOICE_HOLD_MS`, so that the transcript
+ * of a word too short or faint for the detector to interrupt on can still cut it. */
+const HELD_VOICE_MS = 150;
+/** Time enough for that transcript. A silence of 2 s sounds like the agent stopped, and a hold can
+ * run into the pause between two sentences. */
+const MAX_VOICE_HOLD_MS = 1500;
+/** How long before the hold the voice may have begun. */
+const HELD_ONSET_MS = 200;
 /** A reply held this often for speech that stopped nothing is held no more: an echo cancellation
  * cannot reach would otherwise break it up to its end. */
 const MAX_EMPTY_HOLDS = 2;
@@ -77,6 +86,9 @@ export function createEchoGuard(options: {
   now?: () => number;
   /** Holds the reply playing now, and lets it go on. `hold` is false when it did not. */
   playout?: { hold(): boolean; release(): void };
+  /** Keeps a reply held for a voice until its transcript can cut it (`MAX_VOICE_HOLD_MS`). Off
+   * where something else rejects quiet voices, as the noise guard does. */
+  holdForWords?: boolean;
 }): EchoGuard & {
   /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
    * frame the session hears must come through here once this is used. */
@@ -88,8 +100,9 @@ export function createEchoGuard(options: {
   /** The microphone before cancellation, not yet heard by the matcher. */
   const raw: Int16Array[] = [];
   let rawLength = 0;
-  /** When the reply was held and the detector last heard speech; null while it plays. */
-  let hold: { since: number; heardAt: number } | null = null;
+  /** When the reply was held and the detector last heard speech, and whether what it heard is a
+   * voice (`HELD_VOICE_MS`); null while the reply plays. */
+  let hold: { since: number; heardAt: number; voice: boolean } | null = null;
   /** A hold ran out: no other until the detector has been quiet since this. */
   let holdSpent: number | null = null;
   /** Ends a hold when no window of audio does: a muted or departed caller sends none. */
@@ -128,25 +141,34 @@ export function createEchoGuard(options: {
     unfreeze();
     options.playout?.release();
   };
+  /** The hold ran out. */
+  const expire = () => {
+    holdSpent = now();
+    release();
+  };
+  const expireIn = (ms: number) => {
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(expire, ms);
+    holdTimer.unref?.();
+  };
   const holdOnSpeech = (probability: number) => {
     const at = now();
     if (probability >= HOLD_PROBABILITY) {
       if (holdSpent !== null) holdSpent = at;
       else if (hold) hold.heardAt = at;
       else if (emptyHolds < MAX_EMPTY_HOLDS && options.playout?.hold()) {
-        hold = { since: at, heardAt: at };
+        hold = { since: at, heardAt: at, voice: false };
         freeze();
-        holdTimer = setTimeout(() => {
-          holdSpent = now();
-          release();
-        }, MAX_HOLD_MS);
-        holdTimer.unref?.();
+        expireIn(MAX_HOLD_MS);
       }
     } else if (holdSpent !== null && at - holdSpent >= RELEASE_AFTER_MS) holdSpent = null;
-    if (hold && at - hold.since >= MAX_HOLD_MS) {
-      holdSpent = at;
-      release();
-    } else if (hold && at - hold.heardAt >= RELEASE_AFTER_MS) release();
+    if (!hold) return;
+    if (options.holdForWords !== false && !hold.voice && matcher.evidence(hold.since - HELD_ONSET_MS).unexplainedMs >= HELD_VOICE_MS) {
+      hold.voice = true;
+      expireIn(MAX_VOICE_HOLD_MS - (at - hold.since));
+    }
+    if (at - hold.since >= (hold.voice ? MAX_VOICE_HOLD_MS : MAX_HOLD_MS)) expire();
+    else if (!hold.voice && at - hold.heardAt >= RELEASE_AFTER_MS) release();
   };
 
   /** The oldest `length` raw samples, as far as there are that many. */
