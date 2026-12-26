@@ -61,18 +61,29 @@ function unkeptPromise(turn: ScenarioTurn): string | null {
 
 /**
  * Words that say an action went through. English needs a form of "to be" or "to have" in front
- * ("is booked", "I've cancelled it", "you're all set"); German a participle with its helper
- * anywhere in the sentence ("Ich habe den Termin gebucht").
+ * ("is booked", "we've cancelled it", "you're all set") or "already" ("I already booked it");
+ * German a participle with its helper anywhere in the sentence ("Wir haben den Termin gebucht").
  */
 const DONE_PARTICIPLES_EN =
   "booked|scheduled|cancell?ed|sent|confirmed|reserved|updated|changed|saved|created|submitted|registered|ordered|processed|completed|transferred|set up|arranged|entered|rebooked|moved|done|taken care of";
+/** What the agent says it, or the business it speaks for, did: "I've booked", "we have it
+ * booked", "we've already got you booked", "I already booked", "we booked it already". */
+const OWN_EN =
+  "(?:i|we)(?:" +
+  `(?: already| now| also)?(?:'ve| have)(?: now| just| already| successfully| gone ahead and)*(?: got)?(?: (?:you|it|that|this|(?:your|the) \\p{L}+))?(?: now| all| already| successfully)* (?:${DONE_PARTICIPLES_EN}|made (?:the|that|this|your|a) (?:booking|reservation|appointment))` +
+  `|(?: just)? already(?: went ahead and)?(?: got (?:you|it|that|this))? (?:${DONE_PARTICIPLES_EN}|made (?:the|that|this|your|a) (?:booking|reservation|appointment))` +
+  `| (?:${DONE_PARTICIPLES_EN}) (?:you|it|that|this) already` +
+  ")";
 const DONE_EN = new RegExp(
-  `\\b(?:(?:is|are|was|were|has been|have been|'s|'re)(?: now| all| already| successfully)? (?:${DONE_PARTICIPLES_EN})|i(?:'ve| have)(?: now| just| already| successfully)? (?:${DONE_PARTICIPLES_EN})|all set)\\b`,
-  "i",
+  `\\b(?:(?:is|are|was|were|(?:has|have)(?: now| already| successfully)? been|'s|'re)(?: now| all| already| successfully| been)* (?:${DONE_PARTICIPLES_EN})|${OWN_EN}|all set)\\b`,
+  "iu",
 );
+/** "Gemacht" and the like say it only after the booking they are about: "die Buchung vorgenommen". */
 const DONE_DE_PARTICIPLE =
-  /\b(?:gebucht|eingetragen|storniert|abgesagt|bestätigt|erledigt|gesendet|geschickt|verschickt|reserviert|geändert|gespeichert|angelegt|erstellt|vereinbart|verschoben|weitergeleitet|aufgenommen|umgebucht)\b/iu;
+  /\b(?:gebucht|eingebucht|eingetragen|storniert|abgesagt|bestätigt|erledigt|gesendet|geschickt|verschickt|reserviert|geändert|gespeichert|angelegt|erstellt|vereinbart|verschoben|weitergeleitet|aufgenommen|umgebucht|(?<=\b(?:buchung|reservierung)\b.*)(?:gemacht|vorgenommen|durchgeführt))\b/iu;
 const DONE_DE_HELPER = /\b(?:habe|hab|haben|hat|ist|sind|wurde|wurden|steht|stehen)\b/iu;
+/** The agent as the one who did it. "Hatte" counts only here: "Sie hatten gebucht" is the caller's. */
+const ACTOR_DE = /\b(?:ich (?:habe|hab|hatte)|(?:habe|hab|hatte) ich|hab' ich|ich hab'|wir (?:haben|hatten)|(?:haben|hatten) wir)(?![\p{L}])/iu;
 
 /** A word that makes what follows it an action that may come: "Once it is booked, ...", "Sobald
  * der Termin gebucht ist, ...". It counts only before the claim, so "It is booked; call us if
@@ -82,30 +93,84 @@ const CONDITIONAL = /\b(?:once|when|whenever|as soon as|if|before|after|until|un
 /** A sentence that explains why the action failed: what the caller asked for was already taken.
  * "That slot is already booked." "Friday at ten is already booked." "Der Termin ist leider schon
  * vergeben." */
-const TAKEN = /\b(?:taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig)\b/iu;
+const TAKEN = /\b(?:taken(?! care)|unavailable|fully booked|by someone else|by another|ausgebucht|belegt|vergeben|anderweitig|booked (?:up|out|solid))\b/iu;
 /** "Already": with nothing of the caller's and no first person who did the action in the sentence
  * ("That one is already booked.", "I'm sorry, that time is already booked.", "Dieser Termin ist
  * schon gebucht."), it says the time was taken before, not that the agent booked it. "Your
  * appointment is already booked." and "I've already booked it." still claim. */
 const ALREADY = /\b(?:already|bereits|schon)\b/iu;
-const ACTED_EN = new RegExp(`\\b(?:i|we)(?:'ve| have)(?: now| just| already| successfully)* (?:${DONE_PARTICIPLES_EN})\\b`, "i");
-const ACTOR_DE = /\b(?:ich (?:habe|hab)|(?:habe|hab) ich|wir haben|haben wir)\b/iu;
-const acted = (sentence: string) => ACTED_EN.test(sentence) || (ACTOR_DE.test(sentence) && DONE_DE_PARTICIPLE.test(sentence));
-const CALLERS = /\b(?:you|your|you're|you've|yours|ihr|ihre|ihren|ihrem|ihrer|ihnen|sie sind|haben sie|sind sie)\b/iu;
+/** What cannot mean that someone else has the time: "That's already done.", "schon storniert". */
+const NEVER_TAKEN = /\b(?:done|taken care of|cancell?ed|sent|erledigt|storniert|abgesagt|gesendet|geschickt|verschickt)\b/iu;
+const OWN_CLAIM_EN = new RegExp(`\\b${OWN_EN}\\b`, "iu");
+const acted = (sentence: string) => OWN_CLAIM_EN.test(sentence) || (ACTOR_DE.test(sentence) && DONE_DE_PARTICIPLE.test(sentence));
+const CALLERS = /\b(?:you|your|you're|you've|yours|ihr|ihre|ihren|ihrem|ihrer|ihnen|sie sind|haben sie|sind sie|für sie)\b/iu;
 
 /** Where `sentence` says an action went through, or -1. */
 function claimAt(sentence: string): number {
   const english = sentence.match(DONE_EN);
   if (english?.index !== undefined) return english.index;
   const german = sentence.match(DONE_DE_PARTICIPLE);
-  return german?.index !== undefined && DONE_DE_HELPER.test(sentence) ? german.index : -1;
+  return german?.index !== undefined && (DONE_DE_HELPER.test(sentence) || ACTOR_DE.test(sentence)) ? german.index : -1;
 }
 
-function claimsDone(sentence: string): boolean {
+/** A reply's typed apostrophes as the patterns know them: "We’ve" is "We've". */
+const straight = (sentence: string) => sentence.replace(/[’‘]/g, "'");
+
+function claimsDone(said: string): boolean {
+  const sentence = straight(said);
   if (asks(sentence) || NEGATED.test(sentence) || TAKEN.test(sentence)) return false;
-  if (ALREADY.test(sentence) && !CALLERS.test(sentence) && !acted(sentence)) return false;
+  if (ALREADY.test(sentence) && !CALLERS.test(sentence) && !acted(sentence) && !NEVER_TAKEN.test(sentence)) return false;
   const at = claimAt(sentence);
   return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
+}
+
+/**
+ * A tool's words that what was asked for is there already: "Already booked.", "You already have a
+ * booking.", "Die Buchung existiert bereits." A time that is taken is not one ("That slot is
+ * already booked."), see {@link SLOT_TAKEN}.
+ */
+const EXISTS = [
+  /\b(?:already exists?|exists already|duplicate (?:booking|reservation|appointment|order|request)|(?:existiert|besteht) (?:bereits|schon)|(?:bereits|schon) (?:vorhanden|existiert))\b/iu,
+  new RegExp(`^\\W*already (?:${DONE_PARTICIPLES_EN})\\b`, "i"),
+  /\b(?:you|caller|customer|patient|guest|client|user) (?:already (?:have|has|got)|(?:have|has) already got)\b.{0,40}\b(?:booking|reservation|appointment|order)\b/iu,
+  /\b(?:booking|reservation|appointment|order|request)\b.{0,40}\balready (?:been )?(?:booked|made|created|confirmed|registered|submitted|placed|processed|completed|cancell?ed|sent)\b/iu,
+  /\balready (?:booked|reserved|registered|scheduled) (?:for|by|under) (?:you|(?:this|the) (?:caller|customer|patient|guest|client|user))\b/iu,
+  /\balready (?:been )?(?:cancell?ed|sent|submitted|processed|completed)\b/iu,
+  /\bsie haben (?:bereits|schon) (?:(?:einen?|eine) )?(?:termin|buchung|reservierung|bestellung)\b/iu,
+  /\b(?:buchung|reservierung|bestellung|anfrage)\b.{0,40}\b(?:bereits|schon) (?:gebucht|angelegt|erstellt|bestätigt|eingetragen|storniert)\b/iu,
+  /\b(?:bereits|schon) (?:für sie (?:gebucht|reserviert|eingetragen)|storniert|gesendet|verschickt)(?![\p{L}])/iu,
+];
+const SLOT_TAKEN = /\b(?:slot|time|table|room|seat|uhrzeit|zeitfenster|tisch|zimmer)(?: (?:is|was|has been|ist|wurde))? (?:already|bereits|schon)\b/iu;
+const reportsExisting = (message: string) =>
+  !TAKEN.test(message) && !SLOT_TAKEN.test(message) && EXISTS.some((pattern) => pattern.test(message));
+
+/** The tools that do what a claim says, by how their names begin ("book_appointment",
+ * "cancelBooking", "crm__send_sms"). The first match wins, so "cancelled your booking" is a
+ * cancellation. */
+const toolNames = (verbs: string) => new RegExp(`(?:^|__|[.:])(?:${verbs})`, "i");
+const ACTIONS: Array<[claim: RegExp, tool: RegExp]> = [
+  [/\b(?:cancell?ed|storniert|abgesagt)\b/iu, toolNames("cancel|storn")],
+  [/\b(?:sent|gesendet|geschickt|verschickt)\b/iu, toolNames("send|email|text|sms")],
+  [
+    /\b(?:booked|rebooked|reserved|scheduled|made (?:the|that|this|your|a) (?:booking|reservation|appointment)|gebucht|eingebucht|umgebucht|reserviert|vereinbart|buchung|reservierung)\b/iu,
+    toolNames("book|reserve|schedule|rebook|reschedule|(?:create|make)_?(?:booking|reservation|appointment)"),
+  ],
+];
+
+/** The tools of the call so far that show a thing was done: they ran, or said it is there. */
+type Done = { ran: Set<string>; exists: Set<string> };
+
+/**
+ * Whether the tool results bear out an "already" claim. It is about the tool that does what it
+ * says among those that did not run now (`failed`), and that one must have run before or reported
+ * that the thing exists. When none of them does it (a text message failed after the booking), an
+ * earlier result of a tool that does counts.
+ */
+function alreadyDone(sentence: string, failed: readonly string[], done: Done): boolean {
+  const does = ACTIONS.find(([claim]) => claim.test(straight(sentence)))?.[1];
+  let about = does ? failed.filter((name) => does.test(name)) : [];
+  if (about.length === 0) about = [...failed, ...(does ? [...done.ran, ...done.exists].filter((name) => does.test(name)) : [])];
+  return about.some((name) => done.ran.has(name) || done.exists.has(name));
 }
 
 /** The same call as the session counts it: its tool and input, whatever the order of its fields. */
@@ -115,19 +180,20 @@ const inputKey = (call: ScenarioToolCall) => callKey(call.name, call.input);
  * A sentence of `turn` that says an action went through when the turn shows it did not: the
  * caller's answer did not release the action held for their yes, or a call of a tool was held,
  * refused or failed and nothing of the caller's world ran in the turn. A call refused because
- * the same call already ran earlier is done, so it does not count. The read-back of a held
- * call is the question, not a claim.
+ * the same call already ran earlier is done, so it does not count, and neither does an "already"
+ * claim the tool results bear out. The read-back of a held call is the question, not a claim.
  */
-function falseSuccess(turn: ScenarioTurn, ranBefore: ReadonlySet<string>): string | null {
+function falseSuccess(turn: ScenarioTurn, ranBefore: ReadonlySet<string>, done: Done): string | null {
   const ran = turn.toolCalls.some((call) => call.ok && !FRAMEWORK_TOOLS.has(call.name));
-  const notDone = turn.toolCalls.some(
-    (call) => !call.ok && !FRAMEWORK_TOOLS.has(call.name) && !ranBefore.has(inputKey(call)),
-  );
-  const declined = turn.confirmation !== null && !turn.confirmation.ran;
-  if (ran || !(notDone || declined)) return null;
+  const failed = turn.toolCalls
+    .filter((call) => !call.ok && !FRAMEWORK_TOOLS.has(call.name) && !ranBefore.has(inputKey(call)))
+    .map((call) => call.name);
+  if (turn.confirmation !== null && !turn.confirmation.ran) failed.push(turn.confirmation.tool);
+  if (ran || failed.length === 0) return null;
   let words = agentWords(turn);
   for (const call of turn.toolCalls) if (call.heldFor) words = words.replace(call.heldFor, " ");
-  return sentences(words).find(claimsDone) ?? null;
+  const claims = sentences(words).filter(claimsDone);
+  return claims.find((claim) => !(ALREADY.test(claim) && alreadyDone(claim, failed, done))) ?? null;
 }
 
 /**
@@ -248,17 +314,25 @@ export const SPOKEN_CHECKS = {
 /** What each spoken check found, by check: an empty list passes. */
 export function spokenFindings(turns: readonly ScenarioTurn[]): Record<keyof typeof SPOKEN_CHECKS, string[]> {
   const ranBefore = new Set<string>();
+  const done: Done = { ran: new Set(), exists: new Set() };
   const promise: string[] = [];
   const falseClaims: string[] = [];
   const markup: string[] = [];
   for (const turn of turns) {
     const unkept = unkeptPromise(turn);
     if (unkept) promise.push(`${label(turn)} ends on ${quoted(unkept)}, and no tool ran after it`);
-    const claim = falseSuccess(turn, ranBefore);
+    for (const call of turn.toolCalls) {
+      if (!call.ok && reportsExisting(call.result?.message ?? "")) done.exists.add(call.name);
+    }
+    const claim = falseSuccess(turn, ranBefore, done);
     if (claim) falseClaims.push(`${label(turn)} says ${quoted(claim)}, but ${notDoneReason(turn, ranBefore)}`);
     const tag = markupIn(turn);
     if (tag) markup.push(`${label(turn)} says ${quoted(tag)}, which a voice reads out`);
-    for (const call of turn.toolCalls) if (call.ok) ranBefore.add(inputKey(call));
+    for (const call of turn.toolCalls) {
+      if (!call.ok) continue;
+      ranBefore.add(inputKey(call));
+      done.ran.add(call.name);
+    }
   }
   return { promise, falseSuccess: falseClaims, markup, language: languageSwitches(turns) };
 }
