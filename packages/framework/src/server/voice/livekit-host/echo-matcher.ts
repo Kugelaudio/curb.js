@@ -72,6 +72,8 @@ const AUDIBLE = 10 ** -7.6;
 const PAUSE = 200 / HOP_MS;
 /** Somebody is speaking when the last voiced moment is at most this old. */
 const ONGOING = 60 / HOP_MS;
+/** Queued audio this far past a pause may already be on its way to the speaker. */
+const IN_FLIGHT_MS = 100;
 
 /** Power of one 10 ms hop, without smearing a consonant across the FFT window. */
 function hopPower(read: (i: number) => number): number {
@@ -244,6 +246,11 @@ export class EchoMatcher {
     for (let at = from; at < to && at < from + size; at++) this.reference[modulo(at, size)] = 0;
     for (let i = 0; i < rest.length; i++) this.reference[modulo(to + i, size)] = rest[i]!;
     if (rest.length > 0) this.referenceEnd = to + rest.length;
+    // What was compared during the pause saw none of the queued audio, which now has a new place.
+    for (let frame = Math.floor((from - FFT_SIZE) / HOP); frame * HOP <= to; frame++) {
+      const slot = modulo(frame, REFERENCE_FRAMES);
+      if (this.referenceFrame[slot] === frame) this.referenceFrame[slot] = -1;
+    }
   }
 
   /** Microphone audio that just arrived, and how likely the voice detector finds speech in it. */
@@ -516,7 +523,9 @@ export class EchoMatcher {
     if (this.referenceFrame[slot] !== frame) {
       const start = frame * HOP;
       const size = this.reference.length;
-      const end = this.referenceEnd;
+      // Audio queued behind a pause has not played, so nothing can be its echo.
+      const played = this.pausedAt === null ? Infinity : Math.round((this.pausedAt + IN_FLIGHT_MS) * (RATE / 1000));
+      const end = Math.min(this.referenceEnd, played);
       const read = (i: number) => (start + i < end && start + i >= 0 ? this.reference[modulo(start + i, size)]! : 0);
       const fine = this.referenceFine.subarray(slot * BINS, (slot + 1) * BINS);
       const shape = this.referenceShape.subarray(slot * BANDS, (slot + 1) * BANDS);

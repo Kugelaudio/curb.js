@@ -401,3 +401,59 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(calls).toEqual([]);
   });
 });
+
+describe("the echo guard over a held reply", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  const PAUSE_MS = 2000;
+  const DELAY_MS = 200;
+
+  /**
+   * The whole reply is queued at once, as a voice that generates faster than it speaks does, and
+   * is paused at `PAUSE_MS`. Returns when the microphone, carrying `microphone`, first counts as
+   * somebody speaking.
+   */
+  async function firstHeard(microphone: Float32Array) {
+    let clock = 0;
+    const guard = createEchoGuard({ onPhone: () => false, now: () => clock });
+    const detector = new ScriptedVAD();
+    const stream = guard.vad(detector).stream();
+    const output = guard.output(new Speaker());
+    const queued = pcm16(reply);
+    await output.captureFrame(new AudioFrame(queued, VOICE_RATE, 1, queued.length));
+    let paused = false;
+    for (let ms = 0; ms < 3200; ms += STEP_MS) {
+      clock = ms + STEP_MS;
+      if (!paused && clock >= PAUSE_MS) {
+        paused = true;
+        output.pause();
+      }
+      const data = pcm16(microphone, ms, STEP_MS);
+      const event: VADEvent = {
+        type: VADEventType.INFERENCE_DONE, samplesIndex: 0, timestamp: 0, speechDuration: ms, silenceDuration: 0,
+        frames: [new AudioFrame(data, VOICE_RATE, 1, data.length)], probability: data.reduce((sum, sample) => sum + sample ** 2, 0) / data.length > 60 ** 2 ? 1 : 0, inferenceDuration: 0,
+        speaking: true, rawAccumulatedSilence: 0, rawAccumulatedSpeech: ms,
+      };
+      if (ms === 7 * STEP_MS) detector.events.push({ ...event, type: VADEventType.START_OF_SPEECH });
+      detector.events.push(event);
+      while (detector.events.length > 0) {
+        const { value } = await stream.next();
+        if (value!.type === VADEventType.INFERENCE_DONE && ms >= 1000 && value!.speechDuration >= VAD_INTERRUPTION_MS) return clock;
+      }
+    }
+    return null;
+  }
+
+  it("takes a voice like the queued audio, which never played, for the caller", async () => {
+    const at = await firstHeard(returned(reply, 0.25, () => DELAY_MS));
+    expect(at).toBeGreaterThan(PAUSE_MS + DELAY_MS);
+    expect(at!).toBeLessThan(PAUSE_MS + DELAY_MS + 500);
+  });
+
+  it("keeps taking the echo still on its way at the pause for the agent", async () => {
+    const played = returned(reply, 0.25, () => DELAY_MS);
+    played.fill(0, ((PAUSE_MS + 100 + DELAY_MS) * VOICE_RATE) / 1000);
+    expect(await firstHeard(played)).toBeNull();
+  });
+});
