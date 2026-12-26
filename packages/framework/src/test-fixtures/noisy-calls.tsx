@@ -18,7 +18,7 @@ import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
  * the reply, and the caller must still stop it, with a short word or a sentence, at a normal
  * level or a quieter one, over the same noise. Without the guard, whatever a speech-to-text
  * writes down reaches the agent; with it, a final of speech heard only over the reply and below
- * the caller's level is dropped.
+ * the caller's level is dropped, unless it only says to stop.
  *
  * Every sound is made from numbers (`noisy-microphone.ts`, `synthetic-voice.ts`), so each run
  * hears the same room. With `BARGE_IN_REPORT=1` each file prints what each case did.
@@ -36,8 +36,9 @@ import { openRelayCall } from "../server/voice/relay-host/relay-call-room.js";
  * - Without the guard each file plays one room with words in it, whose words must reach the agent
  *   there, and one interruption: a call without it takes the same path for every room.
  * That is twelve cases a file, what vitest.config.ts lets one worker run together (maxConcurrency),
- * so a file takes as long as one call. CI runs both on one platform (LINUX_TESTS in
- * scripts/ci-graph.mjs).
+ * so a file takes as long as one call. The browser file has one more, for the stop word of a
+ * caller who drops their voice, which waits for a place. CI runs both on one platform (LINUX_TESTS
+ * in scripts/ci-graph.mjs).
  */
 
 process.on("unhandledRejection", (reason) => {
@@ -261,7 +262,8 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           // Either the detector stops the reply while the caller speaks, or the final does.
           await ctx.relay.microphone(spoken);
           const stoppedByDetector = ctx.relay.count("audio_clear") > 0;
-          await ctx.heard("stop, wait a moment");
+          // Not only stop words, which would get through at any level.
+          await ctx.heard("stop, that is not right");
           await waitFor(() => expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0), 2000).catch(() => undefined);
           const stopped = ctx.relay.count("audio_clear") > 0;
           const latencyMs = stopped ? Math.round(ctx.relay.receivedAt[ctx.relay.received.findIndex((m) => m.type === "audio_clear")]! - sentAt - onsetMs) : null;
@@ -274,6 +276,29 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           // The same short word in a quiet room and in a noisy one: neither waits for the transcript.
           if (DETECTED.includes(name)) expect(stoppedByDetector).toBe(true);
           expect(callerTurns).toBe(1);
+        } finally {
+          await ctx.cleanup();
+        }
+      },
+      30_000,
+    );
+
+    // The noise guard does not know what kind of call it is on: one file is enough.
+    if (guarded && path === "browser") it.concurrent(
+      "stops for a stop word said 13 dB quieter than the caller opened with, and not for a sentence that quiet",
+      async () => {
+        const ctx = await setupReply(participant, 1, guardEnv);
+        try {
+          const quietly = (words: number, ms: number) => pcm16(mixed(scaled(voice(words, ms), 10 ** (-13 / 20)), silence(ms + 300)));
+          await ctx.relay.microphone(quietly(39, 800));
+          await ctx.heard("we moved it to Thursday");
+          await ctx.relay.microphone(quietly(40, 420));
+          expect(ctx.relay.count("audio_clear")).toBe(0);
+          await ctx.heard("Stopp.");
+          await waitFor(() => expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0), 2000);
+          ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
+          await ctx.relay.microphone(pcm16(silence(600)));
+          await waitFor(() => expect(ctx.newTurns()).toEqual(["Stopp."]), TURN_MS);
         } finally {
           await ctx.cleanup();
         }

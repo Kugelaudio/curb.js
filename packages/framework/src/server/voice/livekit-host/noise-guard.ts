@@ -20,14 +20,24 @@
 // it: if no `minSpeechMs` of it over the reply reached the threshold and the detector heard no
 // speech start in it while the reply was not playing, nobody near the phone said it (a colleague
 // across the room over the reply, then silence or room tone until the final), and the agent never
-// sees it. Every other transcript goes through as it would without the guard; no audio is muted,
-// buffered or delayed.
+// sees it, unless it says to stop (below). Every other transcript goes through as it would without
+// the guard; no audio is muted, buffered or delayed.
+//
+// Level cannot tell a caller who drops their voice to say "stop" from somebody across the room,
+// so what they said does: a final that is nothing but stop words ("Stopp", "warte mal", "hold
+// on") goes through at any level, and LiveKit stops the reply at it. A sentence with such a word
+// in it does not. Speech-to-text can hear a short word right at first and wrong in its final
+// (Kugel hears "Warte" and then writes "Valter"), so the last interim counts too, when the final
+// has no more words than it. Such a final is no turn to learn the caller's level from.
 //
 // Known limits, to be tuned on real recordings:
 // - A caller who speaks much more quietly than they have so far, over the reply, is taken for
-//   someone further away: the reply plays on and the final is dropped.
+//   someone further away, unless they only say to stop: the reply plays on and the final is
+//   dropped. A stop word stops the reply only at its final, a second or so after it was said.
+// - Stop words are known in English and German only.
+// - Somebody further away who says nothing but a stop word stops the reply too.
 // - Distant speech louder than the threshold interrupts and is answered.
-// - Interims are not judged; only finals are.
+// - Interims are not held back; only finals are.
 
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
@@ -54,6 +64,19 @@ const SPAN_WINDOWS = 1000;
 const VOICED_PROBABILITY = 0.5;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
+
+/** The words that tell the agent to stop, in English and German. */
+const STOP_WORDS = new Set(["stop", "stopp", "halt", "wait", "warte", "wart", "warten", "moment", "second", "sec", "minute", "sekunde"]);
+/** The words people put around one. */
+const AROUND_STOP = new Set(["a", "one", "just", "it", "please", "hey", "no", "ok", "okay", "nein", "bitte", "mal", "kurz", "sie", "ein", "eine", "einen"]);
+
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/\b(hold|hang) on\b/g, "wait").match(/\p{L}+/gu) ?? [];
+
+/** Whether `text` says to stop and nothing else. */
+function asksToStop(text: string): boolean {
+  const words = wordsOf(text);
+  return words.some((word) => STOP_WORDS.has(word)) && words.every((word) => STOP_WORDS.has(word) || AROUND_STOP.has(word));
+}
 
 export type NoiseGuardOptions = {
   /** Default `MIN_SPEECH_MS`. */
@@ -134,6 +157,8 @@ export function createNoiseGuard(
   let spanSpeechOffReply = false;
   /** The last windows heard while the reply has been playing without a break. */
   let overReply: Window[] = [];
+  /** The last interim since the last final. */
+  let interim = "";
 
   const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
@@ -267,7 +292,17 @@ export function createNoiseGuard(
     thresholdDbfs: () => round(threshold()),
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
-    transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),
+    transcript(event) {
+      const text = event.alternatives?.[0]?.text ?? "";
+      if (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT) {
+        if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) interim = text;
+        return [event];
+      }
+      const stop = asksToStop(text) || (asksToStop(interim) && wordsOf(text).length <= wordsOf(interim).length);
+      interim = "";
+      // Judge every final, also one that goes through as a stop: the next is judged from here on.
+      return judgeFinal() || stop ? [event] : [];
+    },
     close() {
       for (const close of closers.splice(0)) close();
     },

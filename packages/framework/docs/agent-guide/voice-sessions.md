@@ -39,7 +39,7 @@ it starts.
 | Skills open at once | `defineAgent({ maxLoadedSkills })` |
 | When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn's level, `endOfTurn: kugelaudio.turn({ level })` ([Turn-taking](./voice.md#turn-taking)) |
 | The silence check-in | `VOICE_SILENCE_FOLLOWUP_MS` in `.env` |
-| Keeping background speech from interrupting | `VOICE_NOISE_GUARD=1` in `.env` (off by default; while it is on, a much quieter caller can go unheard) |
+| Keeping background speech from interrupting | `VOICE_NOISE_GUARD=1` in `.env` (off by default; while it is on, a much quieter caller is heard only when they say a stop word such as "stop" or "Stopp") |
 
 ## How a call opens
 
