@@ -1,4 +1,5 @@
 name: test
+# Temporary: makes every suite run once for timing.
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners; the site's check, on Node 24, runs beside them.
