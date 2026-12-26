@@ -29,9 +29,11 @@
 // skill, which is what catches a bundle that compiles and then does nothing.
 //
 // `curb check` type-checks a project, loads its agent and renders every skill. `curb build` bundles
-// the framework with it, and an agent that imports nothing but the framework's main entries bundles
-// the same modules as examples/insurance-agent. So a project is built only when it has a dependency
-// of its own or imports curb/orchestration, and not when a smoke script builds it (SMOKE_BUILDS).
+// the framework with the agent, and from one checkout every project resolves the same installed
+// packages, so two agents that import the same packages get the same artifact but for their own
+// sources. A project is therefore built only when its agent imports something no bundle holds already
+// (needsBuild), and not when a smoke script builds it (SMOKE_BUILDS). What a project declares in
+// package.json does not count: a provider plugin is bundled for every agent here.
 // Of the frozen projects only the oldest is built (builtFrozen); each is checked.
 //
 // Every example gets its commands even after a failure, so one CI run names every
@@ -55,6 +57,8 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { format, parseArgs } from 'node:util'
 
+import { buildSync } from 'esbuild'
+
 const CURB_ROOT = path.resolve(import.meta.dirname, '..')
 const CURB_CLI = path.join(CURB_ROOT, 'packages/framework/bin/curb.js')
 const SELF = fileURLToPath(import.meta.url)
@@ -70,28 +74,52 @@ const DEFAULT_CONCURRENCY = 4
 const RUNS_CURB = /(^|[\s;&|])curb(\s|$)/
 
 /** The examples a smoke script runs `curb build` on, verification on (scripts/self-host-smoke.mjs). A second
- * build beside it would write the same .curb/build, so none is made here. scripts/reference-examples-smoke.mjs
- * runs its two examples from source and builds neither, so those are built here. */
+ * build beside it would write the same .curb/build, so none is made here. */
 export const SMOKE_BUILDS = ['insurance-agent']
 
-// What every project has, under both names a project has imported the framework by.
-const COMMON_DEPENDENCIES = new Set(['curb', 'framework', 'react', 'react-dom'])
+// What every bundle holds, whatever the agent says.
+const ALWAYS_BUNDLED = /^(curb|curb\/providers|react|react\/jsx(-dev)?-runtime)$/
+const SOURCE = /\.[cm]?[jt]sx?$/
+const NOT_BUNDLED = /\.(d|test|scenario)\.[cm]?[jt]sx?$/
+
+/** The packages a project's agent imports at run time, through its own files too. A type import is
+ * gone by then. Sources esbuild cannot read count as one, so that `curb build` says what is wrong. */
+export function agentImports(dir) {
+  const agent = path.join(dir, 'src', 'agent')
+  const entryPoints = readdirSync(agent, { recursive: true })
+    .filter((file) => SOURCE.test(file) && !NOT_BUNDLED.test(file))
+    .map((file) => path.join(agent, file))
+  if (entryPoints.length === 0) return []
+  try {
+    const { metafile } = buildSync({
+      entryPoints,
+      absWorkingDir: dir,
+      outdir: 'unwritten',
+      write: false,
+      bundle: true,
+      packages: 'external',
+      platform: 'node',
+      format: 'esm',
+      jsx: 'automatic',
+      metafile: true,
+      logLevel: 'silent',
+    })
+    const imports = Object.values(metafile.inputs).flatMap((input) => input.imports)
+    return [...new Set(imports.filter((i) => i.external).map((i) => i.path))].sort()
+  } catch {
+    return ['(unreadable)']
+  }
+}
 
 /** Whether a project's bundle holds something no other build here covers (see the header). */
 export function needsBuild({ name, dir }) {
-  if (SMOKE_BUILDS.includes(name)) return false
-  const manifest = path.join(dir, 'package.json')
-  const dependencies = existsSync(manifest) ? Object.keys(JSON.parse(readFileSync(manifest, 'utf8')).dependencies ?? {}) : []
-  if (dependencies.some((dependency) => !COMMON_DEPENDENCIES.has(dependency))) return true
-  return readdirSync(path.join(dir, 'src'), { recursive: true })
-    .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
-    .some((file) => /['"]curb\/orchestration['"]/.test(readFileSync(path.join(dir, 'src', file), 'utf8')))
+  return !SMOKE_BUILDS.includes(name) && agentImports(dir).some((imported) => !ALWAYS_BUNDLED.test(imported))
 }
 
 const byVersion = (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true })
 
 /** The one frozen project that is built: the oldest, whose shape is furthest from today's. A frozen
- * project imports only the framework's main entries, so the others bundle what this one does. */
+ * project's agent imports only what every bundle holds, so the others bundle what this one does. */
 export function builtFrozen(projects) {
   return [...projects].sort(byVersion)[0]?.name
 }
