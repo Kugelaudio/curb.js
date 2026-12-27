@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, pastDate } from "./arena.js";
+import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -10,12 +10,24 @@ import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, i
 
 export const useArena = createAgentStore<{
   bookings: Booking[];
+  /** The times the caller has heard offered, as YYYY-MM-DDTHH:00. Only these can be booked. */
+  offered: string[];
+  offer: (offer: Parameters<typeof offerTimes>[1]) => ReturnType<typeof offerTimes>;
   book: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   orderCake: (id: string, cake: string) => void;
 }>("nova", (set, get) => ({
   bookings: [],
+  offered: [],
+  offer: (offer) => {
+    const result = offerTimes(get().bookings, offer, new Date());
+    if (result.ok) set((state) => ({ offered: [...state.offered, ...result.times.map((time) => `${offer.date}T${time}`)] }));
+    return result;
+  },
   // Checks again against the bookings and the clock of this very moment: a time listed earlier may be gone.
   book: (request) => {
+    if (!get().offered.includes(`${request.date}T${request.time}`)) {
+      return { ok: false, message: "Not booked: the caller has not been offered this time yet. Offer it with offer_times and wait for their yes." };
+    }
     const result = bookArena(get().bookings, request, new Date());
     if (result.ok) set((state) => ({ bookings: [...state.bookings, result.booking] }));
     return result;
@@ -27,6 +39,14 @@ const day = z.iso.date().describe("The day, as YYYY-MM-DD. Work it out from toda
 const players = z.number().int().min(1).max(12).describe("How many people will play.");
 
 const freeSchema = z.object({ date: day, players });
+const start = z.string().regex(/^\d{2}:00$/, "A start time as HH:00.");
+const offerSchema = z.object({
+  date: day,
+  players,
+  times: z.array(start).describe("The free start times to offer, 24-hour HH:00. Empty only when nothing is free that day."),
+  asked: start.optional().describe("The time the caller asked for, if they asked for one."),
+  name: z.string().optional().describe("The caller's name, only if they have said it."),
+});
 const bookSchema = z.object({
   date: day,
   time: z.string().describe("The start time, 24-hour HH:00, one of the free times."),
@@ -41,6 +61,7 @@ const cakeSchema = z.object({
 /** The bookings of this call, in Nova's context. */
 function Bookings() {
   const bookings = useArena((s) => s.bookings);
+  const offer = useArena((s) => s.offer);
   const book = useArena((s) => s.book);
   const orderCake = useArena((s) => s.orderCake);
 
@@ -57,6 +78,12 @@ function Bookings() {
       <Text>{freeList(bookings, new Date())}</Text>
       <GlobalTools>
         <Tool
+          schema={offerSchema}
+          name="offer_times"
+          description="Offer the caller free start times, or say that a day is full. It speaks the offer to the caller itself: call it at once and write no text with it."
+          onSubmit={(input) => offer(input)}
+        />
+        <Tool
           schema={freeSchema}
           name="check_free_times"
           description="List the free start times on a day for a group of a given size. Only for a day that is not in the list of free start times in your context."
@@ -71,7 +98,7 @@ function Bookings() {
         <Tool
           schema={bookSchema}
           name="book_arena"
-          description="Book a game at a free time, after the caller said yes to the day and time."
+          description="Book a game at a time offered with offer_times, after the caller said yes to it."
           onSubmit={(input) => {
             const result = book(input);
             if (!result.ok) return result;
@@ -107,7 +134,7 @@ export function App() {
         - book a game,
         - order a birthday cake for a booked game.
 
-        A time is free only when the list of free start times in your context or check_free_times says so. For a day in that list, answer from the list at once and do not call check_free_times. Offer the time and ask whether to book it: call book_arena only after the caller said yes to that offer, also when their first words already say day, time and name. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Book only after the caller said yes to an offered time, also when their first words already say day, time and name. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
         Offer a birthday cake when someone has a birthday, and ask which flavour before you order it. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       <Bookings />
