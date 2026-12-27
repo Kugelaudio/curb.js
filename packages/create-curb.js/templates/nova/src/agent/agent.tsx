@@ -126,8 +126,17 @@ function Bookings() {
 export function App() {
   // The providers Nova talks through. Another language sets `language` on both stt and tts,
   // and translates the lines `offerTimes` in arena.ts says: they are spoken word for word.
+  // `boostedPhrases` are English headcounts, which a short sentence can otherwise lose:
+  // translate them with the language, or leave them out.
   return (
-    <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
+    <Agent
+      llm={kugelaudio.llm({ model: "auto" })}
+      stt={kugelaudio.stt({
+        language: "en",
+        boostedPhrases: ["two of us", "three of us", "four of us", "five of us", "six of us", "seven of us", "eight of us", "nine of us", "ten of us", "eleven of us", "twelve of us"],
+      })}
+      tts={kugelaudio.tts()}
+    >
       <SystemPrompt>{`
         You are Nova, the AI assistant who answers the phone at a laser tag arena.
 
