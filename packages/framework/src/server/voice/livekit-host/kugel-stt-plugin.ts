@@ -187,6 +187,8 @@ export class KugelSTT extends stt.STT {
   readonly config: KugelSttPluginConfig;
   /** The highest speaker number this call has used, over all its sockets. */
   speakersHeard = 0;
+  /** A stream of this call has connected: from then on a refusal is only LiveKit's to retry. */
+  hasConnected = false;
 
   constructor(config: KugelSttPluginConfig) {
     // manualFlush: LiveKit flushes the stream when its voice detector hears the caller stop,
@@ -463,6 +465,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
           resolveClosed,
         };
         this.links.add(link);
+        this.plugin.hasConnected = true;
         ws.on("error", (error) =>
           this.fail(new APIConnectionError({ message: `Kugel STT socket error: ${error.message}` })),
         );
@@ -553,11 +556,11 @@ export class KugelSpeechStream extends stt.SpeechStream {
   }
 
   /**
-   * LiveKit reports a retryable refusal only after the stream's last try, seconds later. The call
-   * needs each one to tell a caller in time (`failed-call.ts`).
+   * LiveKit reports a retryable refusal only after the stream's last try, seconds later. A call
+   * that never connected needs each one to tell its caller in time (`failed-call.ts`).
    */
   private reportRefusal(error: unknown): void {
-    if (!(error instanceof APIStatusError) || !error.retryable) return;
+    if (this.plugin.hasConnected || !(error instanceof APIStatusError) || !error.retryable) return;
     // An `error` event nobody listens to would throw.
     if (this.plugin.listenerCount("error") === 0) return;
     this.plugin.emit("error", { type: "stt_error", timestamp: Date.now(), label: this.plugin.label, error, recoverable: true });

@@ -8,8 +8,8 @@
  * stream in a row. Before the caller's first transcript that is too long: about 17 s for a fast
  * 429, and longer when every refusal itself takes seconds. So at the start of a call it is enough
  * that one stream used up its tries, or that the service still refuses the connect after
- * {@link SPEECH_CONNECT_MS} (`kugel-stt-plugin.ts` reports every refusal). Nothing says that a
- * later try connected, so a refusal (an HTTP status) counts, and a dropped socket alone does not.
+ * {@link SPEECH_CONNECT_MS} (`kugel-stt-plugin.ts` reports each refusal until a stream has
+ * connected once). Only a refusal (an HTTP status) counts, a dropped socket alone does not.
  */
 
 import { APIError, APIStatusError, type tts, type voice } from "@livekit/agents";
