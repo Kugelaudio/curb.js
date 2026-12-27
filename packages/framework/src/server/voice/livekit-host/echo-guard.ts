@@ -46,8 +46,10 @@ const HOLD_PROBABILITY = 0.55;
  * the detector hears there is what is left of the agent. */
 const HOLD_SHARE = 0.25;
 /** A held reply plays on after this long without another such window. Short: the caller hears a
- * gap this long, and the way there and back of an echo on top of it. */
-const RELEASE_AFTER_MS = 96;
+ * gap this long, and the way there and back of an echo on top of it. Not shorter: a soft "Stopp"
+ * stays under the threshold for 180 ms between its "St" and "opp", and a reply that played on there
+ * was heard again until the word interrupted it. */
+const RELEASE_AFTER_MS = 224;
 /** ... and at the latest after this long, when nothing has interrupted it: what keeps the
  * detector up then is not somebody stopping the agent. */
 const MAX_HOLD_MS = 1000;
