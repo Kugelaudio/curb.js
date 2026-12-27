@@ -114,7 +114,7 @@ class PausableOutput extends livekitVoice.AudioOutput {
 
 // The calls play in real time, four seconds and more each, and wait longer on a busy runner than
 // Vitest's five seconds. What each step may take is `waitFor`'s limit.
-describe("a reply that comes back through the caller's microphone", { timeout: 20_000 }, () => {
+describe("a reply that comes back through the caller's microphone", { timeout: 60_000 }, () => {
   let spies: { mockRestore(): void }[] = [];
   beforeAll(() => {
     initializeLogger({ pretty: false, level: "silent" });
