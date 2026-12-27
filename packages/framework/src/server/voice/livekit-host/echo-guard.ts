@@ -59,8 +59,9 @@ const MAX_HOLD_MS = 1000;
 const HELD_VOICE_MS = 150;
 /** Time enough for that transcript. A silence of 2 s sounds like the agent stopped, and a hold can
  * run into the pause between two sentences. Where the noise guard reads the words as they come
- * (`heardWords`), a hold only has to last to the first interim and ends at `MAX_HOLD_MS`: it comes
- * 0.7 to 0.9 s after the word began, and the hold began about 0.2 s after it. */
+ * (`heardWords`), a voice still going at `MAX_HOLD_MS` lets the reply on, so that the talk of a
+ * café does not keep it quiet. One that has ended, as a single word has, is still waited for in
+ * full: its first words can take longer than that. */
 const MAX_VOICE_HOLD_MS = 1500;
 /** A reply held for words that say to stop waits this long for the final that cuts it, which
  * comes 1 to 2.5 s after the word. */
@@ -168,9 +169,12 @@ export function createEchoGuard(options: {
     freeze();
     expireIn(MAX_HOLD_MS);
   };
-  const voiceHoldMs = options.wordsHeard ? MAX_HOLD_MS : MAX_VOICE_HOLD_MS;
-  /** The longest the hold going on may last. */
-  const limit = ({ voice, stop }: { voice: boolean; stop: boolean }) => (stop ? MAX_STOP_HOLD_MS : voice ? voiceHoldMs : MAX_HOLD_MS);
+  /** The longest the hold going on may last, as things stand at `at`. */
+  const limit = ({ voice, stop, heardAt }: { voice: boolean; stop: boolean; heardAt: number }, at: number) => {
+    if (stop) return MAX_STOP_HOLD_MS;
+    const goesOn = at - heardAt < RELEASE_AFTER_MS;
+    return !voice || (options.wordsHeard && goesOn) ? MAX_HOLD_MS : MAX_VOICE_HOLD_MS;
+  };
   const holdOnSpeech = (probability: number) => {
     const at = now();
     if (probability >= HOLD_PROBABILITY) {
@@ -181,9 +185,10 @@ export function createEchoGuard(options: {
     if (!hold) return;
     if (!hold.voice && matcher.evidence(hold.since - HELD_ONSET_MS).unexplainedMs >= HELD_VOICE_MS) {
       hold.voice = true;
-      expireIn(limit(hold) - (at - hold.since));
+      // The longest a voice is held: the windows end it sooner where it goes on.
+      expireIn(MAX_VOICE_HOLD_MS - (at - hold.since));
     }
-    if (at - hold.since >= limit(hold)) expire();
+    if (at - hold.since >= limit(hold, at)) expire();
     else if (!hold.voice && at - hold.heardAt >= RELEASE_AFTER_MS) release();
   };
 
