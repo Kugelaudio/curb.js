@@ -92,7 +92,7 @@ function spokenTime(time: string): string {
   return `${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
 }
 
-/** `date` as it is said, seen from `now`: "Today", "Tomorrow" or "On Saturday, 2 January". */
+/** `date` as it is said, seen from `now`: today, tomorrow, or the weekday with the day of the month. */
 function spokenDay(date: string, now: Date): string {
   const today = arenaTime(now).slice(0, 10);
   const ahead = (Date.parse(date) - Date.parse(today)) / 86_400_000;
