@@ -287,7 +287,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
     const ctx = await setupReply(participant, info);
     try {
       await ctx.relay.microphone(pcm16(echo, 0, 2600));
-      expect(ctx.relay.count("audio_clear")).toBe(1);
+      await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
       ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
@@ -313,7 +313,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
         // The caller speaks over the reply: 400 ms is enough here, and LiveKit's own default
         // would have let it play on until 500 ms.
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
@@ -423,7 +423,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
         expect(ctx.relay.received.filter((message) => message.type === "reply_audio")).toEqual([{ type: "reply_audio", replyId }]);
         expect(ctx.relay.sequence.indexOf("reply_audio")).toBe(ctx.relay.sequence.indexOf("voice") - 1);
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
       } finally {
@@ -516,7 +516,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       const ctx = await setupReply(PHONE);
       try {
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         // The relay has not said where the reply stopped, and now never does.
         expect(ctx.events("voice_reply_interrupted")).toEqual([]);
         ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
@@ -621,7 +621,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       try {
         const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 800 });
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
         // The caller's words get their answer, and the cut stays reported once.
