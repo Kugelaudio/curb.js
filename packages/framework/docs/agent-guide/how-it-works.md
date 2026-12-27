@@ -93,6 +93,12 @@ decide what the caller hears:
   right now. Please try again later." in the agent's language instead of being
   asked to repeat themselves, since saying it again cannot help. The
   provider's message never reaches the caller's ears.
+- **A voice call whose speech recognition is refused says so and ends.** When the
+  service refuses to connect from the start of a call (a key or payment, a rate
+  limit, an outage), or a speech or model provider fails for good, the caller
+  hears the same "please try again later" line within seconds and the call
+  ends. A voice whose key was refused goes last, behind the recording shipped
+  with Curb.
 - **A speech-to-speech model that cannot take the call says so first.** On
   `<Agent s2s>` the model is the only voice, so when it cannot start (a refused
   key or payment, an outage) or keeps dropping the call, the caller hears the
