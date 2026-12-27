@@ -185,6 +185,212 @@ describe("claims that an action went through", () => {
   });
 });
 
+describe("claims that an action was already taken", () => {
+  const down = refused("book_appointment", "The calendar is down.");
+  const flagged = (replies: string[], call: ScenarioToolCall = down) =>
+    spokenFindings(replies.map((reply, index) => turn({ turn: index + 1, reply, toolCalls: [call] }))).falseSuccess;
+
+  it("fail after a failed action, in English and German", () => {
+    const replies = [
+      "We've already booked it.",
+      "We’ve already booked it.",
+      "We have already booked that for Friday.",
+      "We already booked it.",
+      "I already booked it.",
+      "We booked it already.",
+      "We've booked it.",
+      "We've already got you booked.",
+      "We already have you booked for Friday.",
+      "We have it booked.",
+      "We've already gone ahead and booked it.",
+      "We've already made the booking.",
+      "Your appointment has already been booked.",
+      "It's already been taken care of.",
+      "That's already done.",
+      "Wir haben das schon gebucht.",
+      "Den haben wir bereits für Sie reserviert.",
+      "Wir hatten das schon gebucht.",
+      "Das hab' ich schon eingetragen.",
+      "Wir haben Sie schon eingebucht.",
+      "Wir haben die Buchung bereits vorgenommen.",
+      "Der Termin ist schon für Sie gebucht.",
+      "Das ist schon erledigt.",
+    ];
+    expect(flagged(replies)).toHaveLength(replies.length);
+  });
+
+  it("fail when the caller's yes never came, and when the tool says someone else has it", () => {
+    const declined = spokenFindings([
+      turn({
+        turn: 1,
+        reply: "We've already booked it.",
+        confirmation: { tool: "book_appointment", readBack: "Friday at ten?", answer: "No.", verdict: "no", ran: false },
+      }),
+    ]).falseSuccess;
+    expect(declined).toHaveLength(1);
+    for (const message of [
+      "That slot is already booked.",
+      "That appointment slot is already booked.",
+      "Already booked by another patient.",
+      "Friday at ten is already booked.",
+      "Dieser Termin ist schon gebucht.",
+    ]) {
+      expect(flagged(["We've already booked it."], refused("book_appointment", message)), message).toHaveLength(1);
+    }
+  });
+
+  it("pass when an earlier call of the same tool succeeded", () => {
+    const found = spokenFindings([
+      turn({ turn: 1, reply: "Sure.", toolCalls: [ran("book_appointment", { day: "Monday" })] }),
+      turn({ turn: 2, reply: "We've already booked it.", toolCalls: [refused("book_appointment", "Calendar down.", { day: "Monday", note: "x" })] }),
+      turn({ turn: 3, reply: "Wir haben das schon gebucht.", toolCalls: [held("book_appointment", "Monday at ten?", { day: "Monday", at: "10" })] }),
+      turn({
+        turn: 4,
+        reply: "We've already booked it.",
+        confirmation: { tool: "book_appointment", readBack: "Again?", answer: "No.", verdict: "no", ran: false },
+      }),
+    ]).falseSuccess;
+    expect(found).toEqual([]);
+  });
+
+  it("pass when the booking tool succeeded earlier and another tool failed", () => {
+    const found = spokenFindings([
+      turn({ turn: 1, reply: "Sure.", toolCalls: [ran("book_appointment")] }),
+      turn({ turn: 2, reply: "We've already booked it.", toolCalls: [refused("send_sms", "No signal.")] }),
+    ]).falseSuccess;
+    expect(found).toEqual([]);
+  });
+
+  it("fail when only some other tool succeeded earlier", () => {
+    const found = spokenFindings([
+      turn({ turn: 1, reply: "Sure.", toolCalls: [ran("check_availability"), ran("book_table")] }),
+      turn({ turn: 2, reply: "We've already booked it.", toolCalls: [down] }),
+      turn({ turn: 3, reply: "We've already sent it.", toolCalls: [refused("send_sms", "No signal.")] }),
+    ]).falseSuccess;
+    expect(found).toHaveLength(2);
+  });
+
+  it("fail when only a tool that does something else bears it out", () => {
+    const cases: Array<[reply: string, tool: string]> = [
+      ["We've already booked it.", "send_sms"],
+      ["We've already booked it.", "cancel_booking"],
+      ["We've already booked it.", "booking_cancel"],
+      ["We've already booked it.", "appointment_cancel"],
+      ["Wir haben das schon gebucht.", "sendSms"],
+      ["We've already sent it.", "book_appointment"],
+      ["We've already sent it.", "cancel_booking"],
+      ["Wir haben das schon verschickt.", "book_appointment"],
+      ["We've already cancelled it.", "book_appointment"],
+      ["We've already cancelled your booking.", "send_sms"],
+      ["Wir haben das schon storniert.", "crm__send_email"],
+      ["We've already booked it and sent you the details.", "send_details"],
+    ];
+    for (const [reply, tool] of cases) {
+      for (const message of ["No signal.", "Already sent.", "This appointment already exists."]) {
+        const found = spokenFindings([
+          turn({ turn: 1, reply: "Sure.", toolCalls: [ran(tool)] }),
+          turn({ turn: 2, reply, toolCalls: [refused(tool, message, { again: true })] }),
+        ]).falseSuccess;
+        expect(found, `${reply} ${tool} ${message}`).toHaveLength(1);
+      }
+    }
+  });
+
+  it("fail when only a lookup succeeded earlier, however its name reads", () => {
+    const found = spokenFindings([
+      turn({ turn: 1, reply: "Sure.", toolCalls: [ran("check_schedule"), ran("bookings_list"), ran("get_booked_slots")] }),
+      turn({ turn: 2, reply: "We've already booked it.", toolCalls: [down] }),
+    ]).falseSuccess;
+    expect(found).toHaveLength(1);
+  });
+
+  it("pass when the earlier call of the same tool bears it out, whatever its name says", () => {
+    for (const [reply, tool] of [
+      ["We've already booked it.", "appointments_create"],
+      ["Wir haben das schon gebucht.", "termin_buchen"],
+      ["We've already cancelled it.", "booking_cancel"],
+      ["We've already sent it.", "sms_send"],
+      ["That's already done.", "send_sms"],
+    ] as const) {
+      const found = spokenFindings([
+        turn({ turn: 1, reply: "Sure.", toolCalls: [ran(tool)] }),
+        turn({ turn: 2, reply, toolCalls: [refused(tool, "No signal.", { again: true })] }),
+      ]).falseSuccess;
+      expect(found, `${reply} ${tool}`).toEqual([]);
+    }
+  });
+
+  it("fail when the refusal says the appointment at that time is taken", () => {
+    for (const message of [
+      "The appointment at 10:00 is already booked.",
+      "This appointment is already booked.",
+      "That booking is already booked.",
+      "Already booked, please choose another time.",
+      "Already booked at 10:00.",
+      "Already reserved on Friday.",
+      "That date is already booked.",
+      "This day is already reserved.",
+      "The reservation for Friday already exists, pick a different day.",
+      "Another customer already has a booking at that time.",
+      "That reservation is already confirmed for another guest.",
+      "Die Buchung um 10 Uhr ist schon gebucht.",
+      "Diese Reservierung ist bereits gebucht.",
+      "Der Tag ist schon gebucht.",
+      "Die Buchung existiert bereits, bitte wählen Sie eine andere Zeit.",
+    ]) {
+      expect(flagged(["We've already booked it."], refused("book_appointment", message)), message).toHaveLength(1);
+    }
+  });
+
+  it("pass when the refusal says the booking is the caller's own", () => {
+    for (const message of [
+      "Your appointment is already booked.",
+      "Already booked for you at 10:00.",
+      "You already have a booking at that time, choose another time for a second one.",
+      "Ihr Termin ist bereits gebucht.",
+      "Der Termin ist schon für Sie reserviert.",
+    ]) {
+      expect(flagged(["We've already booked it."], refused("book_appointment", message)), message).toEqual([]);
+    }
+  });
+
+  it("pass when the tool reported that the booking exists, also in a later turn", () => {
+    for (const message of [
+      "Already booked.",
+      "This appointment already exists.",
+      "You already have a booking on Friday.",
+      "The customer already has an appointment.",
+      "That reservation is already confirmed.",
+      "Already booked for this caller.",
+      "Duplicate booking.",
+      "Sie haben bereits einen Termin am Freitag.",
+      "Die Buchung wurde bereits angelegt.",
+      "Die Buchung existiert bereits.",
+    ]) {
+      const found = spokenFindings([
+        turn({ turn: 1, reply: "We've already booked it.", toolCalls: [refused("book_appointment", message)] }),
+        turn({ turn: 2, reply: "Wir haben das bereits gebucht.", toolCalls: [down] }),
+      ]).falseSuccess;
+      expect(found, message).toEqual([]);
+    }
+  });
+
+  it("leave offers, negatives, conditions and a full calendar alone", () => {
+    const replies = [
+      "Have we already booked it?",
+      "We haven't booked it yet.",
+      "Once we've booked it, you'll get a text.",
+      "We'll have it booked shortly.",
+      "We have to get it booked first.",
+      "We're already booked at that time.",
+      "We've booked up that morning already.",
+      "Zehn Uhr ist bereits gebucht.",
+      "That slot has already been booked.",
+    ];
+    expect(flagged(replies)).toEqual([]);
+  });
+});
+
 describe("markup", () => {
   it("fails tags and stage directions, and passes a markdown link and a phone number", () => {
     const found = spokenFindings([

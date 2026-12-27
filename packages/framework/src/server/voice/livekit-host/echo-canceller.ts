@@ -5,6 +5,8 @@
 // agent played turns up in the microphone, up to `TAIL_MS` later, and subtracts that. Two
 // copies of it run: one adapts all the time, and the one heard takes its weights only when it
 // has been doing better. A caller talking over the agent derails the first, never the second.
+// A block that comes out far below the echo taken from it holds only the filter's error, and is
+// turned down.
 //
 // Nothing is delayed: every frame comes back as long as it went in.
 
@@ -26,6 +28,20 @@ const BETTER = 0.8;
  * itself to the caller's first syllable is taken over, which lets the echo back in under it.
  */
 const BETTER_BLOCKS = 10;
+/**
+ * The first blocks with echo to learn from are each learned from `PASSES` times, so that a caller
+ * can talk over the call's opening. Once through that, once is enough, at a quarter of the cost.
+ */
+const LEARNING_BLOCKS = 500;
+const PASSES = 4;
+/** Partitions whose weights are cut back to one block in each pass; a few a time keeps it cheap. */
+const CONSTRAINED = 4;
+/**
+ * Less left than this share of the echo taken out (-15 dB) is turned down by `RESIDUE_GAIN`. A
+ * caller as loud as the echo, or well below it, is far above the line.
+ */
+const RESIDUE = 0.03;
+const RESIDUE_GAIN = 0.1;
 
 const cosines = Float64Array.from({ length: FFT_SIZE / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / FFT_SIZE));
 const sines = Float64Array.from({ length: FFT_SIZE / 2 }, (_, i) => Math.sin((2 * Math.PI * i) / FFT_SIZE));
@@ -89,7 +105,10 @@ export class EchoCanceller {
   private readonly adapting = Array.from({ length: PARTITIONS }, spectrum);
   private readonly heard = Array.from({ length: PARTITIONS }, spectrum);
   private better = 0;
-  /** The partition whose weights are cut back to one block next; one a block keeps it cheap. */
+  private learned = 0;
+  /** How fast each partition learns, around 1. */
+  private readonly gains = new Float64Array(PARTITIONS);
+  /** The partition whose weights are cut back to one block next. */
   private constrain = 0;
   private readonly estimate = spectrum();
   private readonly error = spectrum();
@@ -193,9 +212,15 @@ export class EchoCanceller {
     }
     // A filter that adds sound is wrong about the room: leave the caller's audio alone.
     if (chosen.energy < micEnergy) {
-      for (let i = 0; i < length; i++) out[offset + i] = Math.max(-32768, Math.min(32767, Math.round(chosen.samples[i]! * 32768)));
+      let echo = 0;
+      for (let i = 0; i < length; i++) echo += (mic[offset + i]! / 32768 - chosen.samples[i]!) ** 2;
+      const gain = chosen.energy < RESIDUE * echo ? RESIDUE_GAIN : 1;
+      for (let i = 0; i < length; i++) out[offset + i] = Math.max(-32768, Math.min(32767, Math.round(gain * chosen.samples[i]! * 32768)));
     }
-    if (length === BLOCK) this.adapt(adapted.samples);
+    if (length !== BLOCK) return;
+    const passes = this.learned++ < LEARNING_BLOCKS ? PASSES : 1;
+    this.adapt(adapted.samples);
+    for (let pass = 1; pass < passes; pass++) this.adapt(this.residual(this.adapting, mic, offset, length).samples);
   }
 
   private residual(weights: Spectrum[], mic: Int16Array, offset: number, length: number): { samples: Float64Array; energy: number } {
@@ -230,9 +255,21 @@ export class EchoCanceller {
     im.fill(0);
     re.set(residual, FFT_SIZE - BLOCK);
     fft(this.error);
+    // Echo sits in a few partitions, around its delay. Those that already hold some of it learn
+    // faster than the empty ones, which finds it in a second or two rather than ten.
+    let total = 0;
+    for (let p = 0; p < PARTITIONS; p++) {
+      const w = this.adapting[p]!;
+      let sum = 0;
+      for (let k = 0; k < BINS; k++) sum += w.re[k]! ** 2 + w.im[k]! ** 2;
+      this.gains[p] = Math.sqrt(sum);
+      total += this.gains[p]!;
+    }
+    for (let p = 0; p < PARTITIONS; p++) this.gains[p] = total > 0 ? 0.5 + (PARTITIONS * this.gains[p]!) / (2 * total) : 1;
     this.power.fill(0);
-    for (const x of this.past) {
-      for (let k = 0; k < BINS; k++) this.power[k]! += x.re[k]! ** 2 + x.im[k]! ** 2;
+    for (let p = 0; p < PARTITIONS; p++) {
+      const x = this.past[modulo(this.head - p, PARTITIONS)]!;
+      for (let k = 0; k < BINS; k++) this.power[k]! += this.gains[p]! * (x.re[k]! ** 2 + x.im[k]! ** 2);
     }
     let mean = 0;
     for (let k = 0; k < BINS; k++) mean += this.power[k]! / BINS;
@@ -242,20 +279,22 @@ export class EchoCanceller {
       const w = this.adapting[p]!;
       for (let k = 0; k < BINS; k++) {
         // A bin the agent barely plays would otherwise take its weight from noise.
-        const step = STEP / (this.power[k]! + 0.1 * mean);
+        const step = (STEP * this.gains[p]!) / (this.power[k]! + 0.1 * mean);
         w.re[k]! += step * (x.re[k]! * re[k]! + x.im[k]! * im[k]!);
         w.im[k]! += step * (x.re[k]! * im[k]! - x.im[k]! * re[k]!);
       }
     }
-    const w = this.adapting[this.constrain]!;
-    this.constrain = (this.constrain + 1) % PARTITIONS;
-    for (let k = BINS; k < FFT_SIZE; k++) {
-      w.re[k] = w.re[FFT_SIZE - k]!;
-      w.im[k] = -w.im[FFT_SIZE - k]!;
+    for (let n = 0; n < CONSTRAINED; n++) {
+      const w = this.adapting[this.constrain]!;
+      this.constrain = (this.constrain + 1) % PARTITIONS;
+      for (let k = BINS; k < FFT_SIZE; k++) {
+        w.re[k] = w.re[FFT_SIZE - k]!;
+        w.im[k] = -w.im[FFT_SIZE - k]!;
+      }
+      fft(w, true);
+      w.re.fill(0, BLOCK);
+      w.im.fill(0);
+      fft(w);
     }
-    fft(w, true);
-    w.re.fill(0, BLOCK);
-    w.im.fill(0);
-    fft(w);
   }
 }

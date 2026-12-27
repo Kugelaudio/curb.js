@@ -18,9 +18,9 @@
  *   `firstTurn: { say }` the conversation's fixed first line, spoken as written
  *   with no model call and no interruption.
  * - skip_turn: the model's zero-reply turn (llmNode emits nothing).
- * - silence follow-up: after skip_turn, ~6s of continued quiet triggers a
- *   short check-in via `session.generateReply` (recorded as a synthetic
- *   user message so UIs can hide it).
+ * - silence follow-up: after skip_turn, continued quiet (2.5s, or 15s when the
+ *   caller asked for time) triggers a short check-in via `session.generateReply`
+ *   (recorded as a synthetic user message so UIs can hide it).
  * - end_call: the model hangs up itself. The tool is only in context while
  *   this host is attached, and the disconnect waits for the closing line to
  *   finish playing (see `../end-call.ts`).
@@ -63,7 +63,7 @@ import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./ca
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
 import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
-import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
+import { createSilenceFollowup, skipFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
   VoiceSessionStartOptions,
@@ -79,6 +79,7 @@ import { callTraceOf } from "../../../call-trace.js";
 import { traceCall } from "../call-tracing.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
+import { tellCallerCallFailed, watchFailedCall } from "./failed-call.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
@@ -116,7 +117,7 @@ try {
 
 /** Synthetic input for the silence follow-up (same contract as before). */
 const SILENCE_FOLLOWUP_PROMPT =
-  "(The user has been quiet for about six seconds since you skipped your turn. Check in now with one short, natural line — vary it, never reuse an earlier check-in. If they had asked you to wait, acknowledge the wait — something like \"No rush — I'm here.\" Otherwise something like \"Still there?\", or pick up their trailing thought. Do not call skip_turn.)";
+  "(The user has said nothing since you skipped your turn. If what they said before holds a request or a question you have not answered, answer it now, without mentioning the silence. Otherwise check in with one short, natural line — vary it, never reuse an earlier check-in: if they had asked you to wait, something like \"No rush — I'm here.\", else something like \"Still there?\". Do not call skip_turn.)";
 
 /**
  * How long the agent waits for a caller who has never arrived.
@@ -352,7 +353,7 @@ async function startCascadedCall(
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),
   });
   const silence = createSilenceFollowup({
-    delayMs: silenceFollowupDelayMs(env),
+    delayMs: skipFollowupDelayMs(env, false),
     handedOff: () => handoff.handedOff(),
     callerAway: () => callerSide(room.participants()).length === 0,
     reply: () => session?.generateReply({ userInput: SILENCE_FOLLOWUP_PROMPT }),
@@ -419,20 +420,23 @@ async function startCascadedCall(
 
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
+  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
   const echoGuard = createEchoGuard({
     playout: {
       // Not what may not be interrupted, the greeting above all.
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
       release: () => room.releaseReply?.(),
     },
+    wordsHeard: Boolean(noiseGuard),
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
   // Nor, on a call that turns it on, are people further away from the caller's microphone
   // (noise-guard.ts).
-  const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
   // What it hears over a reply goes on that reply's audio, for the call's record.
-  const noise = noiseGuard ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level)) : null;
+  const noise = noiseGuard
+    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words))
+    : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
@@ -446,7 +450,7 @@ async function startCascadedCall(
       clips,
       reporter: options.reporter,
       echo,
-      callbacks: { onSkipTurn: silence.arm },
+      callbacks: { onSkipTurn: (askedToWait) => silence.arm(skipFollowupDelayMs(env, askedToWait)) },
       ...swap,
     });
   const agent = createAgent({ id: "curb_agent_0" });
@@ -509,8 +513,15 @@ async function startCascadedCall(
   // a FINAL closes the current user debug clip (one clip per user message).
   session.on(voice.AgentSessionEventTypes.Close, silence.stop);
   session.on(voice.AgentSessionEventTypes.Close, echo.close);
+  const failed = watchFailedCall({
+    session,
+    events: voice.AgentSessionEventTypes,
+    roomName: options.roomName,
+    reporter: options.reporter,
+  });
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
     silence.cancel();
+    failed.callerTranscribed();
     if (event.isFinal) {
       finalsSeen += 1;
       clips.finish("user");
@@ -563,7 +574,7 @@ async function startCascadedCall(
   // into its event loop and could end every call this process serves, and once the session starts, where a throw (a
   // `firstTurn: { say }` function that returns no line) would fail a call that can go on.
   const openCall = (step: () => void = () => opening.update()) => runOpeningStep(step, options);
-  room.onParticipantConnected(() => openCall());
+  room.onParticipantConnected(() => (failed.failed() ? failed.end() : openCall()));
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
@@ -693,6 +704,7 @@ async function startCascadedCall(
     });
   });
 
+  failed.sessionStarting();
   await room.startSession({
     session,
     agent,
@@ -721,7 +733,7 @@ async function startCascadedCall(
     minSpeechMs: interruption?.minDuration ?? null,
     noiseGuard: noise !== null,
   });
-  openCall(() => opening.sessionStarted());
+  if (!failed.failed()) openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case
   // they moved between building the providers and starting the session.
@@ -846,6 +858,19 @@ async function startCascadedCall(
     attachTransferAudio(bundle.runtime.info, null);
     attachWarmTransferHost(bundle.runtime.info, null);
     cuts.callEnding();
+    if (failed.failed() && leaving === null && callerSide(room.participants()).length > 0) {
+      // Nothing else is heard or said from here: not a greeting still playing either.
+      session?.input.setAudioEnabled(false);
+      session?.output.setAudioEnabled(false);
+      await tellCallerCallFailed({
+        settings: bundle.runtime.settings,
+        env,
+        given: options.providers?.tts,
+        transferAudio,
+        roomName: options.roomName,
+        reporter: options.reporter,
+      });
+    }
     const results = await releaseCall();
     if (leaving === null) logInfo("voice", `voice agent left call ${options.roomName}`);
     options.onClosed?.();
@@ -858,6 +883,10 @@ async function startCascadedCall(
       logError("voice", `failed to close room ${options.roomName}: ${detail}`);
     });
   };
+
+  failed.onEnd(() => {
+    if (callerSide(room.participants()).length > 0) closeFromRoom();
+  });
 
   // The model's own hang-up: `end_call` exists in the compiled context only
   // while it is registered, so it appears with this call and leaves with it.

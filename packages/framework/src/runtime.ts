@@ -783,12 +783,19 @@ export class AgentSiteRuntime {
       description:
         "Call this INSTEAD OF replying when the user wants you to say nothing right now — " +
         "e.g. \"wait\", \"hold on\", \"one sec\", \"never mind\", \"don't say anything\". " +
+        "Never call it when they asked or told you something you can act on, even unfinished or ending in \"um\". " +
         "Ends your turn immediately with no spoken or written reply. Call it alone, with no " +
         "other text or tool calls in the same turn.",
       scope: "runtime",
       inputSchema: {
         type: "object",
-        properties: {},
+        properties: {
+          asked_to_wait: {
+            type: "boolean",
+            description: "true when the user asked for time or quiet (\"hold on\", \"let me think\"), so you wait longer before checking in.",
+          },
+        },
+        required: ["asked_to_wait"],
         additionalProperties: false,
       },
     };

@@ -229,7 +229,8 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
   it.concurrent("plays on, and the echo is not a turn", async () => {
     const ctx = await setupReply(BROWSER);
     try {
-      const speaking = ctx.relay.microphone(pcm16(echo, 0, 2600));
+      // What a held reply had not played yet cannot come back: the echo ends one delay later.
+      const speaking = ctx.relay.microphone(pcm16(echo.map((sample, i) => (i < 1.4 * VOICE_RATE ? sample : 0)), 0, 2600));
       // Held at its first sound, since this echo is later than cancellation reaches: the relay
       // answers at once, and the reply is sent again from there. Nothing is cut.
       await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));

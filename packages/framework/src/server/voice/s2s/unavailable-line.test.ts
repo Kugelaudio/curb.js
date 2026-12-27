@@ -110,21 +110,19 @@ describe("the line a caller hears when the model cannot take the call", () => {
 });
 
 describe("the voices the line may be said in", () => {
-  const live = openai.live();
-
-  it("puts a TTS on the model's own key last, behind KugelAudio's voice and the recorded line", () => {
-    const voices = fallbackVoices({ s2s: live, descriptor: openai.tts(), language: "de", env: { OPENAI_API_KEY: "sk-shared", KUGELAUDIO_API_KEY: "ka" } });
+  it("puts a TTS on the refused key last, behind KugelAudio's voice and the recorded line", () => {
+    const voices = fallbackVoices({ refusedKey: "sk-shared", descriptor: openai.tts(), language: "de", env: { OPENAI_API_KEY: "sk-shared", KUGELAUDIO_API_KEY: "ka" } });
     expect(voices.map((v) => v.name)).toEqual(["the KugelAudio TTS", "the recorded line", "the agent's openai TTS"]);
   });
 
-  it("keeps the agent's own voice first when its key is not the model's", () => {
-    const voices = fallbackVoices({ s2s: live, descriptor: kugelaudio.tts(), language: "en", env: { OPENAI_API_KEY: "sk", KUGELAUDIO_API_KEY: "ka" } });
+  it("keeps the agent's own voice first when its key is not the refused one", () => {
+    const voices = fallbackVoices({ refusedKey: "sk", descriptor: kugelaudio.tts(), language: "en", env: { OPENAI_API_KEY: "sk", KUGELAUDIO_API_KEY: "ka" } });
     expect(voices.map((v) => v.name)).toEqual(["the agent's kugelaudio TTS", "the recorded line"]);
   });
 
-  it("compares the keys, not their names: a model key under another name is still the same key", () => {
+  it("compares the keys, not their names", () => {
     const voices = fallbackVoices({
-      s2s: openai.live({ apiKeyEnv: "VOICE_KEY" }),
+      refusedKey: "same",
       descriptor: kugelaudio.tts(),
       language: "en",
       env: { VOICE_KEY: "same", KUGELAUDIO_API_KEY: "same" },
@@ -132,8 +130,8 @@ describe("the voices the line may be said in", () => {
     expect(voices.map((v) => v.name)).toEqual(["the recorded line", "the agent's kugelaudio TTS"]);
   });
 
-  it("with only the model's key, says the recorded line before the TTS on that key", () => {
-    const voices = fallbackVoices({ s2s: live, descriptor: openai.tts(), language: "en", env: { OPENAI_API_KEY: "sk" } });
+  it("with only the refused key, says the recorded line before the TTS on that key", () => {
+    const voices = fallbackVoices({ refusedKey: "sk", descriptor: openai.tts(), language: "en", env: { OPENAI_API_KEY: "sk" } });
     expect(voices.map((v) => v.name)).toEqual(["the recorded line", "the agent's openai TTS"]);
   });
 });

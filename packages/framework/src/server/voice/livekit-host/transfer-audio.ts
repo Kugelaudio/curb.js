@@ -128,6 +128,8 @@ export type CallTransferAudio = TransferAudio & {
   prepare(): Promise<void>;
   /** Play the hold tone until the returned function is called, or something else plays. */
   hold(): () => void;
+  /** The track itself, with whatever played on it stopped: for the call's last words. */
+  takeOver(): Promise<TransferAudioSink>;
   /** Stop whatever plays (the transfer target joined). */
   stop(): void;
   /** The call ended: stop, and play nothing again. */
@@ -227,6 +229,10 @@ export function createTransferAudio(options: TransferAudioOptions): CallTransfer
     },
     ringback: () => loop("ringback", ringbackFrames()),
     hold: () => loop("hold tone", holdFrames()),
+    takeOver: () => {
+      if (current) stopPlayback(current);
+      return ensureSink();
+    },
     stop: () => {
       if (current) stopPlayback(current);
     },

@@ -70,7 +70,7 @@ Today is Friday, October 30, 2026, 15:00 (UTC). The next days: …
 available_skill: Report a claim — Use when the caller wants to report damage.
 available_skill: Claim status — Use when the caller asks about an open claim.
 available_skill: Policy questions — Use for questions about cover.
-tool: skip_turn() [runtime]
+tool: skip_turn(asked_to_wait*) [runtime]
 tool: read_skill(skill*) [runtime]
 </current_context>
 ```
@@ -121,7 +121,7 @@ content: Attempts so far: 0.
 available_skill: Report a claim — Use when the caller wants to report damage.
 available_skill: Claim status — Use when the caller asks about an open claim.
 available_skill: Policy questions — Use for questions about cover.
-tool: skip_turn() [runtime]
+tool: skip_turn(asked_to_wait*) [runtime]
 tool: read_skill(skill*) [runtime]
 tool: verify_policy(policy*) [page]
 </current_context>

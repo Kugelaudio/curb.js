@@ -14,13 +14,16 @@
  * key go first: the agent's own TTS, then KugelAudio's voice for the agent's language, then the
  * line recorded in the package (`recorded-line.ts`), which needs no key at all. Each one that
  * fails before its first audio hands over to the next.
+ *
+ * A cascaded call whose speech recognition is refused ends the same way
+ * (`../livekit-host/failed-call.ts`).
  */
 
 import type { tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { AgentLanguage } from "../../../llm/localized.js";
-import { kugelaudio, type S2sDescriptor, type TtsDescriptor } from "../../../providers.js";
-import { s2sKey, SPEECH_KEYS } from "../../../provider-keys.js";
+import { kugelaudio, type TtsDescriptor } from "../../../providers.js";
+import { SPEECH_KEYS } from "../../../provider-keys.js";
 import { synthesizedFrames, type TransferAudioSink } from "../livekit-host/transfer-audio.js";
 import { buildVoiceTts } from "../providers.js";
 import { recordedFrames, recordedLine } from "./recorded-line.js";
@@ -62,17 +65,18 @@ export function recordedVoice(language: AgentLanguage): FallbackVoice {
 /**
  * The voices to try, in order: the agent's TTS (`given`, a host's engine for it, or one built from
  * `descriptor`), KugelAudio's voice for `language` when the agent's is another provider's and
- * `KUGELAUDIO_API_KEY` is set, then the recorded line. A TTS whose key is the model's comes after
+ * `KUGELAUDIO_API_KEY` is set, then the recorded line. A TTS with the refused key comes after
  * the recording: it is the likeliest to be refused for the same reason.
  */
 export function fallbackVoices(options: {
-  s2s: S2sDescriptor;
+  /** The key of what was refused: the model's, or the speech recognition's. */
+  refusedKey: string | undefined;
   descriptor: TtsDescriptor;
   language: AgentLanguage;
   env: Env;
   given?: tts.TTS;
 }): FallbackVoice[] {
-  const { s2s, descriptor, env, given } = options;
+  const { refusedKey, descriptor, env, given } = options;
   const voices: Array<{ voice: FallbackVoice; key: string | undefined }> = [
     {
       voice: ttsVoice(`the agent's ${descriptor.provider} TTS`, async () => given ?? (await buildVoiceTts({ descriptor, env })), !given),
@@ -84,8 +88,7 @@ export function fallbackVoices(options: {
     const kugel = kugelaudio.tts({ language: options.language });
     voices.push({ voice: ttsVoice("the KugelAudio TTS", () => buildVoiceTts({ descriptor: kugel, env }), true), key: kugelKey });
   }
-  const modelKey = s2sKey(s2s).read(env);
-  const shared = (voice: { key: string | undefined }) => modelKey !== undefined && voice.key === modelKey;
+  const shared = (voice: { key: string | undefined }) => refusedKey !== undefined && voice.key === refusedKey;
   const own = (list: typeof voices) => list.map(({ voice }) => voice);
   return [...own(voices.filter((voice) => !shared(voice))), recordedVoice(options.language), ...own(voices.filter(shared))];
 }

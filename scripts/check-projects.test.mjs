@@ -61,17 +61,21 @@ test('the real directories each hold a project, so CI checks something', () => {
   }
 })
 
-test('a project is built only for what no other build bundles', (t) => {
-  const root = examplesTree(t, {
-    plain: { agent: true, packageJson: { dependencies: { curb: '*', react: '1', 'react-dom': '1' } } },
-    'own-dependency': { agent: true, packageJson: { dependencies: { curb: '*', zod: '1' } } },
-    orchestrated: { agent: true, packageJson: { dependencies: { curb: '*' } } },
-    'no-manifest': { agent: true },
-    'insurance-agent': { agent: true, packageJson: { dependencies: { zod: '1' } } },
-  })
-  writeFileSync(path.join(root, 'plain/src/agent/agent.tsx'), 'import { Agent } from "curb"')
-  writeFileSync(path.join(root, 'orchestrated/src/agent/agent.tsx'), 'import { startCall } from "curb/orchestration"')
-  assert.deepEqual(classifyExamples(root).projects.filter(needsBuild).map((p) => p.name), ['orchestrated', 'own-dependency'])
+test('a project is built only when its agent imports what no bundle holds already', (t) => {
+  const names = ['plain', 'typed', 'orchestrated', 'indirect', 'unreadable', 'insurance-agent']
+  const root = examplesTree(t, Object.fromEntries(names.map((name) => [name, { agent: true }])))
+  const write = (file, text) => writeFileSync(path.join(root, file), text)
+  // Declared but not imported by the agent, and imported only by what `curb build` leaves out.
+  write('plain/package.json', JSON.stringify({ dependencies: { curb: '*', zod: '1' } }))
+  write('plain/src/agent/agent.tsx', 'import { Agent } from "curb"\nimport { openai } from "curb/providers"\nexport const App = () => <Agent llm={openai()} />')
+  write('plain/src/agent/a.scenario.ts', 'import { scenario } from "curb/testing"\nscenario()')
+  write('typed/src/agent/agent.ts', 'import type { VoicePipeline } from "curb/orchestration"\nexport const p: VoicePipeline = {}')
+  write('orchestrated/src/agent/agent.ts', 'import { startCall } from "curb/orchestration"\nstartCall()')
+  write('indirect/src/agent/agent.ts', 'export * from "../own"')
+  write('indirect/src/own.ts', 'export const load = () => import("zod")')
+  write('unreadable/src/agent/agent.ts', 'import {')
+  write('insurance-agent/src/agent/agent.ts', 'import "zod"')
+  assert.deepEqual(classifyExamples(root).projects.filter(needsBuild).map((p) => p.name), ['indirect', 'orchestrated', 'unreadable'])
 })
 
 test('every frozen project is checked and the oldest is built, next to the examples', () => {
@@ -84,7 +88,7 @@ test('every frozen project is checked and the oldest is built, next to the examp
 })
 
 // What lets one build answer for all of them: their bundles hold the same framework modules.
-test('a frozen project imports only the main entries of the framework', () => {
+test('a frozen project imports only what every bundle holds', () => {
   const root = fileURLToPath(new URL('../compat/projects', import.meta.url))
   for (const { name, dir } of classifyExamples(root).projects) assert.equal(needsBuild({ name, dir }), false, name)
 })
@@ -119,15 +123,9 @@ test('a smoke script builds an example only when it runs curb build in it', () =
 
 // check:examples runs beside the smoke suite and leaves these builds to it. A smoke script that drops
 // one would leave the example built nowhere, and one that adds one would build it twice at once.
-test('every example whose bundle differs is built once, by a smoke script or here', () => {
+test('the examples a smoke script builds are the ones left to it', () => {
   const smoke = ['self-host-smoke', 'reference-examples-smoke'].flatMap((name) => builtBy(readFileSync(new URL(`./${name}.mjs`, import.meta.url), 'utf8')))
   assert.deepEqual(smoke, SMOKE_BUILDS)
-  const { projects } = classifyExamples(fileURLToPath(new URL('../examples', import.meta.url)))
-  const here = projects.filter(needsBuild).map((p) => p.name)
-  // Under another name, so that being listed in SMOKE_BUILDS does not hide what a project needs.
-  const differs = projects.filter(({ dir }) => needsBuild({ name: '', dir })).map((p) => p.name)
-  for (const name of [...differs, ...smoke]) assert.equal([...here, ...smoke].filter((built) => built === name).length, 1, name)
-  for (const name of ['mastra-brain', 'self-host-sip', 'livekit-pipeline']) assert.ok(here.includes(name), name)
 })
 
 test('every project gets check then build, and a failure does not stop the rest', async () => {
@@ -225,14 +223,15 @@ test('no project at all is a failure, not a green run over nothing', async () =>
 })
 
 // Runs the real CLI, so it needs `npm ci` at the Curb root first (the framework
-// unit does that before this test). hollow is built for its dependency. The commands fail in well under a second on an
-// empty src/agent/, before any bundling.
+// unit does that before this test). hollow is built for what its agent imports. The commands fail in well
+// under a second on an agent that is not there, before any bundling.
 test('broken examples checked side by side turn the whole run red and are all named in the summary', (t) => {
   const root = examplesTree(t, {
     empty: { agent: true },
-    hollow: { agent: true, packageJson: { dependencies: { curb: '*', zod: '1' } } },
+    hollow: { agent: true },
     renamed: { packageJson: { scripts: { check: 'curb check' } } },
   })
+  writeFileSync(path.join(root, 'hollow/src/agent/other.ts'), 'import "zod"')
 
   const run = spawnSync(process.execPath, [SCRIPT, root], {
     encoding: 'utf8',

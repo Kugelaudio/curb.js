@@ -19,16 +19,23 @@ function lockedError(code = "EPERM"): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
 }
 
+const FAST_RETRY_DELAYS_MS = [1, 1, 1, 1, 1, 1];
+
 describe("writeFileAtomic", () => {
   it("retries a rename Windows refuses while another build holds the file open", async () => {
     const dir = freshDir();
     const path = join(dir, "agent-registry.mjs");
     writeFileSync(path, "old");
     let refusals = 2;
-    await writeFileAtomic(path, "new", async (from, to) => {
-      if (refusals-- > 0) throw lockedError("EBUSY");
-      await rename(from, to);
-    });
+    await writeFileAtomic(
+      path,
+      "new",
+      async (from, to) => {
+        if (refusals-- > 0) throw lockedError("EBUSY");
+        await rename(from, to);
+      },
+      FAST_RETRY_DELAYS_MS,
+    );
     expect(readFileSync(path, "utf8")).toBe("new");
     expect(readdirSync(dir)).toEqual(["agent-registry.mjs"]);
   });
@@ -37,9 +44,14 @@ describe("writeFileAtomic", () => {
     const dir = freshDir();
     const path = join(dir, "agent-registry.mjs");
     writeFileSync(path, "same");
-    await writeFileAtomic(path, "same", async () => {
-      throw lockedError();
-    });
+    await writeFileAtomic(
+      path,
+      "same",
+      async () => {
+        throw lockedError();
+      },
+      FAST_RETRY_DELAYS_MS,
+    );
     expect(readFileSync(path, "utf8")).toBe("same");
     expect(readdirSync(dir)).toEqual(["agent-registry.mjs"]);
   });
@@ -49,9 +61,14 @@ describe("writeFileAtomic", () => {
     const path = join(dir, "agent-registry.mjs");
     writeFileSync(path, "other");
     await expect(
-      writeFileAtomic(path, "mine", async () => {
-        throw lockedError();
-      }),
+      writeFileAtomic(
+        path,
+        "mine",
+        async () => {
+          throw lockedError();
+        },
+        FAST_RETRY_DELAYS_MS,
+      ),
     ).rejects.toMatchObject({ code: "EPERM" });
     expect(readdirSync(dir)).toEqual(["agent-registry.mjs"]);
   });

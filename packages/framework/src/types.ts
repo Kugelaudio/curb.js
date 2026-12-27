@@ -55,6 +55,9 @@ export type ToolResult = {
   ok: boolean;
   message?: string;
   data?: unknown;
+  /** Said to the caller word for word once the tool ran with `ok: true`, and the turn ends
+   * there: no second model call. Build it from checked values, as the whole reply. */
+  say?: string;
 };
 
 export type ToolHandler = (input: Record<string, unknown>) => Promise<ToolResult> | ToolResult;

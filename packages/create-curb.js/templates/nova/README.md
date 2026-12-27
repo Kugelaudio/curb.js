@@ -19,17 +19,17 @@ npx curb test             # the conversations in src/agent/*.scenario.ts, pass o
 
 ## Try it
 
-- **"Eight of us, around seven. It's Ben's birthday."** Nova checks `check_free_times`, offers a time and calls `book_arena` once you say yes.
+- **"Eight of us, around seven. It's Ben's birthday."** Nova has the free times of the coming days in its context and offers one with `offer_times`, which speaks the offer from checked values, then calls `book_arena` once you say yes. `check_free_times` is for later days.
 - **"Yes, make it chocolate."** Nova calls `order_cake` for the game it just booked.
 
 ## Where things live
 
 - `src/agent/agent.tsx`: the agent: its providers (`<Agent llm stt tts>`), system prompt, opening line and tools.
-- `src/agent/arena.ts`: the two arenas and the booking rules. Put your booking system here.
+- `src/agent/arena.ts`: the two arenas, the booking rules and the arena's time zone; a time that has passed is neither offered nor booked. `offerTimes` speaks its lines in English: translate them if you change the agent's language. Put your booking system here.
 
 ## Test it
 
-`src/agent/*.scenario.ts` holds conversations that `npx curb test` plays in text: one with
+`src/agent/*.scenario.ts` holds conversations that `npx curb test` plays in text: some with
 scripted caller lines, which must always pass, and one with a simulated caller that a second
 model plays. `npx curb test --runs 3` plays each three times and reports how often
 it passed, what a judge found and how the agent talks. Text tests do not cover audio, timing or
