@@ -726,6 +726,7 @@ textTest("Nova's offer names only free times, in words built from the checked va
       m.offerTimes([], { date: "2026-12-27", players: 1, times: ["21:00", "18:00", "19:00", "20:00"] }, now).say,
       m.offerTimes([], { ...offer, times: [] }, now).ok,
       m.offerTimes([], { ...offer, date: "2026-12-26" }, now).ok,
+      m.offerTimes([], { ...offer, players: 0 }, now).ok,
     ];
   `);
   assert.deepEqual(out, [
@@ -733,6 +734,7 @@ textTest("Nova's offer names only free times, in words built from the checked va
     false,
     "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Shall I book it under Ben?",
     "Today, every hour from 6 pm to 9 pm is free for 1 player. Which time would you like?",
+    false,
     false,
     false,
   ]);

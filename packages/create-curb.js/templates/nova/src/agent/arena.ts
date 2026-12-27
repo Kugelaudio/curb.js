@@ -119,6 +119,7 @@ export type Offer = { date: string; players: number; times: string[]; asked?: st
  */
 export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
   const { date, players, asked, name } = offer;
+  if (players < 1) return { ok: false as const, message: "No number of players was given. Ask the caller how many will play, and offer only once they have said it." };
   const past = pastDate(date, now);
   if (past) return { ok: false as const, message: past };
   const free = freeTimes(bookings, date, players, now);
