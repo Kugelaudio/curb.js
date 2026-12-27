@@ -71,3 +71,77 @@ export function bookArena(
   if (!arena) return { ok: false, message: "No arena is free for that group then. Offer a time from check_free_times." };
   return { ok: true, booking: { ...request, arena: arena.name, id: `N-${bookings.length + 1}` } };
 }
+
+/** The free start times of today and the next days, for Nova's context, so it can offer a time without a tool call. */
+export function freeList(bookings: Booking[], now: Date, days = 8): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const lines = Array.from({ length: days }, (_, i) => {
+    const day = new Date(Date.parse(`${today}T12:00:00Z`) + i * 86_400_000);
+    const iso = day.toISOString().slice(0, 10);
+    const spoken = day.toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const small = freeTimes(bookings, iso, ARENAS[0]!.players, now).join(", ") || "none";
+    const big = freeTimes(bookings, iso, ARENAS[1]!.players, now).join(", ") || "none";
+    const times = small === big ? `1 to 12 players: ${small}` : `1 to 6 players: ${small}; 7 to 12 players: ${big}`;
+    return `${spoken}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : ""} = ${iso}: ${times}`;
+  });
+  return `Free start times right now:\n${lines.join("\n")}`;
+}
+
+/** An hour on the 24-hour clock as it is said: in the morning or afternoon. */
+function spokenTime(time: string): string {
+  const hour = Number(time.slice(0, 2));
+  return `${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
+}
+
+/** `date` as it is said, seen from `now`: today, tomorrow, or the weekday with the day of the month. */
+function spokenDay(date: string, now: Date): string {
+  const today = arenaTime(now).slice(0, 10);
+  const ahead = (Date.parse(date) - Date.parse(today)) / 86_400_000;
+  if (ahead === 0) return "Today";
+  if (ahead === 1) return "Tomorrow";
+  return `On ${new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" })}`;
+}
+
+/** Times as they are said; a long stretch of hours as its two ends. */
+function spokenTimes(times: string[]): string {
+  const hours = times.map((time) => Number(time.slice(0, 2)));
+  const unbroken = hours.every((hour, i) => i === 0 || hour === hours[i - 1]! + 1);
+  if (unbroken && times.length > 3) return `every hour from ${spokenTime(times[0]!)} to ${spokenTime(times[times.length - 1]!)}`;
+  const spoken = times.map(spokenTime);
+  return spoken.length === 1 ? spoken[0]! : `${spoken.slice(0, -1).join(", ")} and ${spoken[spoken.length - 1]}`;
+}
+
+export type Offer = { date: string; players: number; times: string[]; asked?: string; name?: string };
+
+/**
+ * What Nova says to offer `times`, after checking each one against the bookings and the clock of
+ * this moment. What is said is built here, so it names exactly the times in the result.
+ */
+export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
+  const { date, players, asked, name } = offer;
+  if (players < 1) return { ok: false as const, message: "No number of players was given. Ask the caller how many will play, and offer only once they have said it." };
+  const past = pastDate(date, now);
+  if (past) return { ok: false as const, message: past };
+  const free = freeTimes(bookings, date, players, now);
+  const times = [...new Set(offer.times)].sort();
+  const taken = times.filter((time) => !free.includes(time));
+  if (taken.length > 0 || (times.length === 0 && free.length > 0)) {
+    const left = free.length > 0 ? `Free then: ${free.join(", ")}.` : "Nothing is free that day.";
+    return { ok: false as const, message: `Not offered: ${taken.join(", ") || "no time"} on ${date} cannot be booked for ${players}. ${left}` };
+  }
+  const gone = asked && !free.includes(asked) && !times.includes(asked) ? `${spokenTime(asked)} is not free. ` : "";
+  const day = spokenDay(date, now);
+  const group = `${players} ${players === 1 ? "player" : "players"}`;
+  if (times.length === 0) {
+    return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group}. Which other day would suit you?` };
+  }
+  const spoken = spokenTimes(times);
+  const question =
+    times.length > 1 ? "Which time would you like?" : name ? `Shall I book it under ${name}?` : "Shall I book it, and under which name?";
+  return {
+    ok: true as const,
+    times,
+    message: `Offered on ${date}: ${times.join(", ")}.`,
+    say: `${gone}${day}, ${spoken} ${times.length === 1 || spoken.startsWith("every ") ? "is" : "are"} free for ${group}. ${question}`,
+  };
+}
