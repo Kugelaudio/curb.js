@@ -124,53 +124,92 @@ function claimsDone(said: string): boolean {
   return at >= 0 && !CONDITIONAL.test(sentence.slice(0, at));
 }
 
-/**
- * A tool's words that what was asked for is there already: "Already booked.", "You already have a
- * booking.", "Die Buchung existiert bereits." A time that is taken is not one ("That slot is
- * already booked."), see {@link SLOT_TAKEN}.
+/*
+ * A tool's words about what a refused call asked for: that someone else has it, that the caller
+ * has it already, or that it is there. "Booked" and "reserved" also say that a time is taken, so
+ * on their own they show nothing, unless that is all the tool said ("Already booked.").
  */
+
+/** Someone else has it, whatever else the message says. */
+const OTHERS = /\b(?:(?:another|other|a different) (?:caller|customer|patient|guest|client|user|person|party)|someone else|(?:einen|einem|ein) andere[nmr]? (?:kunden|kunde|patient\w*|gast)|anderer? (?:kunde|patient|gast))\b/iu;
+/** The caller's own: "You already have a booking.", "Already booked for you.", "Ihr Termin ist bereits gebucht." */
+const CALLERS_OWN = [
+  /\b(?:you|caller|customer|patient|guest|client|user) (?:already (?:have|has|got)|(?:have|has) already got)\b.{0,40}\b(?:booking|reservation|appointment|order)\b/iu,
+  /\byour (?:booking|reservation|appointment|order)\b(?! (?:time|slot|date|day)\b).{0,40}\balready (?:been )?(?:booked|reserved|scheduled|made|confirmed)\b/iu,
+  /\balready (?:booked|reserved|registered|scheduled) (?:for|by|under) (?:you|(?:this|the) (?:caller|customer|patient|guest|client|user))\b/iu,
+  /\bsie haben (?:bereits|schon) (?:(?:einen?|eine) )?(?:termin|buchung|reservierung|bestellung)\b/iu,
+  /\bihre? (?:termin|buchung|reservierung|bestellung)\b.{0,40}\b(?:bereits|schon) (?:gebucht|reserviert|eingetragen|bestätigt)\b/iu,
+  /\b(?:bereits|schon) für sie (?:gebucht|reserviert|eingetragen)\b/iu,
+];
+/** A time that is taken: the slot itself is named, or the caller is asked for another one. */
+const SLOT_TAKEN = [
+  /\b(?:slot|time|date|day|table|room|seat|uhrzeit|zeit|zeitfenster|datum|tag|tisch|zimmer)(?: (?:is|was|has been|ist|wurde))? (?:already|bereits|schon)\b/iu,
+  /\b(?:another|other|different) (?:time|slot|date|day)\b|\b(?:choose|pick|select|try)\b.{0,30}\b(?:another|different)\b/iu,
+  /\bandere[nmrs]? (?:zeit|uhrzeit|termin|tag|datum)\b/iu,
+];
+/** It is there: "This appointment already exists.", "That reservation is already confirmed." */
 const EXISTS = [
   /\b(?:already exists?|exists already|duplicate (?:booking|reservation|appointment|order|request)|(?:existiert|besteht) (?:bereits|schon)|(?:bereits|schon) (?:vorhanden|existiert))\b/iu,
-  new RegExp(`^\\W*already (?:${DONE_PARTICIPLES_EN})\\b`, "i"),
-  /\b(?:you|caller|customer|patient|guest|client|user) (?:already (?:have|has|got)|(?:have|has) already got)\b.{0,40}\b(?:booking|reservation|appointment|order)\b/iu,
-  /\b(?:booking|reservation|appointment|order|request)\b.{0,40}\balready (?:been )?(?:booked|made|created|confirmed|registered|submitted|placed|processed|completed|cancell?ed|sent)\b/iu,
-  /\balready (?:booked|reserved|registered|scheduled) (?:for|by|under) (?:you|(?:this|the) (?:caller|customer|patient|guest|client|user))\b/iu,
+  new RegExp(`^\\W*already (?:${DONE_PARTICIPLES_EN})\\W*$`, "i"),
+  /\b(?:booking|reservation|appointment|order|request)\b.{0,40}\balready (?:been )?(?:made|created|confirmed|registered|submitted|placed|processed|completed|cancell?ed|sent)\b/iu,
   /\balready (?:been )?(?:cancell?ed|sent|submitted|processed|completed)\b/iu,
-  /\bsie haben (?:bereits|schon) (?:(?:einen?|eine) )?(?:termin|buchung|reservierung|bestellung)\b/iu,
-  /\b(?:buchung|reservierung|bestellung|anfrage)\b.{0,40}\b(?:bereits|schon) (?:gebucht|angelegt|erstellt|bestätigt|eingetragen|storniert)\b/iu,
-  /\b(?:bereits|schon) (?:für sie (?:gebucht|reserviert|eingetragen)|storniert|gesendet|verschickt)(?![\p{L}])/iu,
+  /\b(?:buchung|reservierung|bestellung|anfrage)\b.{0,40}\b(?:bereits|schon) (?:angelegt|erstellt|bestätigt|eingetragen|storniert)\b/iu,
+  /\b(?:bereits|schon) (?:storniert|gesendet|verschickt)(?![\p{L}])/iu,
 ];
-const SLOT_TAKEN = /\b(?:slot|time|table|room|seat|uhrzeit|zeitfenster|tisch|zimmer)(?: (?:is|was|has been|ist|wurde))? (?:already|bereits|schon)\b/iu;
-const reportsExisting = (message: string) =>
-  !TAKEN.test(message) && !SLOT_TAKEN.test(message) && EXISTS.some((pattern) => pattern.test(message));
+function reportsExisting(message: string): boolean {
+  const says = (patterns: RegExp[]) => patterns.some((pattern) => pattern.test(message));
+  if (TAKEN.test(message) || OTHERS.test(message)) return false;
+  return says(CALLERS_OWN) || (!says(SLOT_TAKEN) && says(EXISTS));
+}
 
-/** The tools that do what a claim says, by how their names begin ("book_appointment",
- * "cancelBooking", "crm__send_sms"). The first match wins, so "cancelled your booking" is a
- * cancellation. */
-const toolNames = (verbs: string) => new RegExp(`(?:^|__|[.:])(?:${verbs})`, "i");
-const ACTIONS: Array<[claim: RegExp, tool: RegExp]> = [
-  [/\b(?:cancell?ed|storniert|abgesagt)\b/iu, toolNames("cancel|storn")],
-  [/\b(?:sent|gesendet|geschickt|verschickt)\b/iu, toolNames("send|email|text|sms")],
-  [
-    /\b(?:booked|rebooked|reserved|scheduled|made (?:the|that|this|your|a) (?:booking|reservation|appointment)|gebucht|eingebucht|umgebucht|reserviert|vereinbart|buchung|reservierung)\b/iu,
-    toolNames("book|reserve|schedule|rebook|reschedule|(?:create|make)_?(?:booking|reservation|appointment)"),
-  ],
-];
+/** What a claim can say was done, and a tool's name can say it does. */
+type Action = "cancel" | "send" | "book";
+const CLAIMED: Record<Action, RegExp> = {
+  cancel: /\b(?:cancell?ed|storniert|abgesagt)\b/iu,
+  send: /\b(?:sent|gesendet|geschickt|verschickt)\b/iu,
+  book: /\b(?:booked|rebooked|reserved|scheduled|made (?:the|that|this|your|a) (?:booking|reservation|appointment)|gebucht|eingebucht|umgebucht|reserviert|vereinbart)\b|\b(?:buchung|reservierung)\b.*\b(?:gemacht|vorgenommen|durchgeführt|erledigt|angelegt|erstellt|eingetragen|bestätigt)\b/iu,
+};
+/** A tool's verb comes first in its name ("book_appointment", "crm__sendSms"); "cancel" counts
+ * anywhere ("booking_cancel"). */
+const verbFirst = (verbs: string) => new RegExp(`(?:^|__|[.:])(?:${verbs})(?=$|[_.:-])`);
+const CANCELS = /(?:^|[_.:-])(?:cancel|storno|stornier[a-z]*)(?=$|[_.:-])/;
+const SENDS = verbFirst("send|email|text|sms");
+const BOOKS = verbFirst("book|reserve|schedule|rebook|reschedule|(?:create|make)_?(?:booking|reservation|appointment)");
+
+/** What a tool's name says it does, or null when it says none of them. */
+function actionOf(name: string): Action | null {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  if (CANCELS.test(words)) return "cancel";
+  if (SENDS.test(words)) return "send";
+  return BOOKS.test(words) ? "book" : null;
+}
+
+/** The actions a claim names. "We've cancelled the reserved table" is a cancellation only. */
+function claimedActions(sentence: string): Action[] {
+  if (CLAIMED.cancel.test(sentence)) return ["cancel"];
+  return (["send", "book"] as const).filter((action) => CLAIMED[action].test(sentence));
+}
 
 /** The tools of the call so far that show a thing was done: they ran, or said it is there. */
 type Done = { ran: Set<string>; exists: Set<string> };
 
 /**
- * Whether the tool results bear out an "already" claim. It is about the tool that does what it
- * says among those that did not run now (`failed`), and that one must have run before or reported
- * that the thing exists. When none of them does it (a text message failed after the booking), an
- * earlier result of a tool that does counts.
+ * Whether the tool results bear out an "already" claim. Each action the claim names needs a tool
+ * that ran before or reported that the thing exists: the one that did not run now (`failed`) and
+ * does it, or, when none of those does it (a text message failed after the booking), an earlier
+ * one that does, or a failed one whose name says nothing. A tool that does something else never
+ * counts. A claim that names no action ("That's already done.") is about the failed tools.
  */
 function alreadyDone(sentence: string, failed: readonly string[], done: Done): boolean {
-  const does = ACTIONS.find(([claim]) => claim.test(straight(sentence)))?.[1];
-  let about = does ? failed.filter((name) => does.test(name)) : [];
-  if (about.length === 0) about = [...failed, ...(does ? [...done.ran, ...done.exists].filter((name) => does.test(name)) : [])];
-  return about.some((name) => done.ran.has(name) || done.exists.has(name));
+  const bearsOut = (name: string) => done.ran.has(name) || done.exists.has(name);
+  const claimed = claimedActions(straight(sentence));
+  if (claimed.length === 0) return failed.some(bearsOut);
+  return claimed.every((action) => {
+    const does = (name: string) => actionOf(name) === action;
+    let about = failed.filter(does);
+    if (about.length === 0) about = [...failed.filter((name) => actionOf(name) === null), ...[...done.ran, ...done.exists].filter(does)];
+    return about.some(bearsOut);
+  });
 }
 
 /** The same call as the session counts it: its tool and input, whatever the order of its fields. */
