@@ -412,6 +412,28 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(heldMs()).toBeLessThanOrEqual(1032);
   });
 
+  // A single word has ended long before its first words are written down, which can take over a second.
+  it("waits a second and a half for the words of a voice that has ended", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(20, 0.9);
+    await windows(20, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(10, 0.1);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1500);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  it("lets the reply on when a voice that paused goes on after the second", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(10, 0.9);
+    await windows(24, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(1, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeLessThanOrEqual(1100);
+  });
+
   it("keeps a reply held for stop words until their final cuts it, three seconds at most", async () => {
     const { calls, windows, guard, heldMs } = listening();
     await windows(6, 0.9);

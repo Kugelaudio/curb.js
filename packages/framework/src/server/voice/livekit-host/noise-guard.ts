@@ -46,7 +46,7 @@
 // - Stop words are known in English and German only.
 // - Somebody further away who says nothing but a stop word stops the reply too.
 // - Somebody further away talking over the reply, or a babble of voices, pauses it until words are
-//   known, at most 1 s.
+//   known, at most 1 s while the sound goes on and 1.5 s for a short one that has ended.
 // - Distant speech louder than the threshold interrupts and is answered.
 // - Interims are not held back; only finals are.
 
