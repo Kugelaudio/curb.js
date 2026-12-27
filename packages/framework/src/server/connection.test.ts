@@ -94,6 +94,9 @@ describe("ConnectionController", () => {
       scope: "llm",
       message: "429 rate limited by provider",
     });
+    // A client takes running:false as the end of the turn, so the cause has to be there already.
+    const stopped = sent.findLastIndex((m) => m.type === "running" && !m.value);
+    expect(sent.findIndex((m) => m.type === "error")).toBeLessThan(stopped);
     // The content only: a message's `at` timestamp can contain the digits 429.
     expect(session.messages.map((message) => message.content).join("\n")).not.toContain("429");
   });
