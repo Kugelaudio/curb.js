@@ -715,3 +715,32 @@ textTest("Milo and Lane open every call by saying they are an AI and their devic
     assert.match(opening, /pretend until real ones are connected/, name);
   }
 });
+
+// Nova offered and booked times that had already passed today. The arena is in Berlin, so
+// "today" and "passed" are Berlin's.
+textTest("Nova's arena offers and books only times still ahead", () => {
+  const module = new URL("../templates/nova/src/agent/arena.ts", import.meta.url).href;
+  const script = `
+    import { bookArena, freeTimes } from ${JSON.stringify(module)};
+    const at = new Date("2026-12-27T17:00:00Z"); // 18:00 in Berlin
+    const request = (date, time) => bookArena([], { date, time, players: 8, name: "Ben" }, at).ok;
+    console.log(JSON.stringify({
+      today: freeTimes([], "2026-12-27", 8, at),
+      tomorrow: freeTimes([], "2026-12-28", 8, at).length,
+      yesterday: freeTimes([], "2026-12-26", 8, at),
+      lateNight: freeTimes([], "2026-12-27", 8, new Date("2026-12-27T23:30:00Z")),
+      summer: freeTimes([], "2026-07-01", 8, new Date("2026-07-01T17:30:00Z")),
+      book: [request("2026-12-27", "17:00"), request("2026-12-27", "18:00"), request("2026-12-27", "19:00"), request("2026-12-26", "20:00"), request("2026-12-28", "14:00")],
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    today: ["19:00", "20:00", "21:00"],
+    tomorrow: 8,
+    yesterday: [],
+    lateNight: [],
+    summer: ["20:00", "21:00"],
+    book: [false, false, true, false, true],
+  });
+});

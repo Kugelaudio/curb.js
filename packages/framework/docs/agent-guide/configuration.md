@@ -28,7 +28,7 @@ naming it.
 |---|---|---|
 | `VOICE_ENDPOINTING_MIN_MS` | `300` | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs`. With `kugelaudio.stt()` KugelTurn ends the turn, so this is only a lower bound unless the agent sets `turnTaking: { endOfTurn: "pause" }` ([Turn-taking](./voice.md#turn-taking)) |
 | `VOICE_ENDPOINTING_MAX_MS` | `3000` | How long a turn stays open when a LiveKit turn-detection model expects the caller to go on. Without one it is not used |
-| `VOICE_SILENCE_FOLLOWUP_MS` | `6000` | Silence before the agent checks in |
+| `VOICE_SILENCE_FOLLOWUP_MS` | `2500` after a skipped turn, `6000` with `s2s` | Silence before the agent checks in |
 | `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (128 ms at the caller's own level less 7 dB, never above -21 dBFS), so quieter office noise and colleagues further away do not, and drops what speech-to-text writes down of speech heard only over the agent below that level. A caller who drops their voice still stops the reply by saying only a stop word, in English or German ("stop", "wait", "hold on", "Stopp", "Moment", "warte"), once speech-to-text has written it down, a second or so later. Experimental: anything else said far more quietly than before is taken for someone further away, so the reply plays on and the words are dropped. Somebody further away who says only a stop word stops the reply too |
 | `CURB_LOG_CALL_TEXT` | off; `1` in `curb dev` | `1` prints what the caller said in the `voice` log lines (`stt turn: "…"`). Otherwise they carry only its length (`stt turn: [34 chars]`), so a deployed agent's logs hold no speech. `0` turns it off in `curb dev` |
 

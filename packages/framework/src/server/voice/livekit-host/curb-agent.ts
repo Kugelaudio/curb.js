@@ -100,7 +100,7 @@ export type CurbAgentCallbacks = {
   /** The model chose to say nothing this turn — the host arms the check-in.
    * (Everything else the UI needs — messages, tool activity — flows from the
    * shared AgentSession's subscription over the connection's WebSocket.) */
-  onSkipTurn?: () => void;
+  onSkipTurn?: (askedToWait: boolean) => void;
 };
 
 export class CurbVoiceAgent extends voice.Agent {
@@ -259,7 +259,7 @@ export class CurbVoiceAgent extends voice.Agent {
       async start(controller) {
         try {
           generator = runTurn(input, turnCancel.signal);
-          let sawSkipTurn = false;
+          let skipped: { askedToWait: boolean } | null = null;
           let firstDeltaAt: number | null = null;
           let deltas = 0;
           // Accumulated so the reply can be reported as ONE turn. Deltas are a streaming
@@ -275,7 +275,9 @@ export class CurbVoiceAgent extends voice.Agent {
               controller.enqueue(event.delta);
             }
             reportTurnEvent(reporter, event);
-            if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) sawSkipTurn = true;
+            if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) {
+              skipped = { askedToWait: event.toolCall.input.asked_to_wait === true };
+            }
           }
           // Reported after the stream closes, so an interrupted reply carries the words
           // that actually made it out rather than the ones that were planned.
@@ -286,7 +288,7 @@ export class CurbVoiceAgent extends voice.Agent {
             "voice",
             `llm deltas: ${deltas} in ${Math.round(performance.now() - (firstDeltaAt ?? turnStartedAt))}ms, first @${Math.round(firstDeltaAt ?? 0)}, last @${Math.round(performance.now())}`,
           );
-          if (sawSkipTurn) callbacks.onSkipTurn?.();
+          if (skipped) callbacks.onSkipTurn?.(skipped.askedToWait);
           if (!cancelled) controller.close();
         } catch (error) {
           if (!cancelled) controller.error(error);

@@ -18,9 +18,9 @@
  *   `firstTurn: { say }` the conversation's fixed first line, spoken as written
  *   with no model call and no interruption.
  * - skip_turn: the model's zero-reply turn (llmNode emits nothing).
- * - silence follow-up: after skip_turn, ~6s of continued quiet triggers a
- *   short check-in via `session.generateReply` (recorded as a synthetic
- *   user message so UIs can hide it).
+ * - silence follow-up: after skip_turn, continued quiet (2.5s, or 15s when the
+ *   caller asked for time) triggers a short check-in via `session.generateReply`
+ *   (recorded as a synthetic user message so UIs can hide it).
  * - end_call: the model hangs up itself. The tool is only in context while
  *   this host is attached, and the disconnect waits for the closing line to
  *   finish playing (see `../end-call.ts`).
@@ -63,7 +63,7 @@ import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./ca
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
 import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
-import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
+import { createSilenceFollowup, skipFollowupDelayMs } from "./silence-followup.js";
 import type {
   VoiceSessionHandle,
   VoiceSessionStartOptions,
@@ -117,7 +117,7 @@ try {
 
 /** Synthetic input for the silence follow-up (same contract as before). */
 const SILENCE_FOLLOWUP_PROMPT =
-  "(The user has been quiet for about six seconds since you skipped your turn. Check in now with one short, natural line — vary it, never reuse an earlier check-in. If they had asked you to wait, acknowledge the wait — something like \"No rush — I'm here.\" Otherwise something like \"Still there?\", or pick up their trailing thought. Do not call skip_turn.)";
+  "(The user has said nothing since you skipped your turn. If what they said before holds a request or a question you have not answered, answer it now, without mentioning the silence. Otherwise check in with one short, natural line — vary it, never reuse an earlier check-in: if they had asked you to wait, something like \"No rush — I'm here.\", else something like \"Still there?\". Do not call skip_turn.)";
 
 /**
  * How long the agent waits for a caller who has never arrived.
@@ -353,7 +353,7 @@ async function startCascadedCall(
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),
   });
   const silence = createSilenceFollowup({
-    delayMs: silenceFollowupDelayMs(env),
+    delayMs: skipFollowupDelayMs(env, false),
     handedOff: () => handoff.handedOff(),
     callerAway: () => callerSide(room.participants()).length === 0,
     reply: () => session?.generateReply({ userInput: SILENCE_FOLLOWUP_PROMPT }),
@@ -449,7 +449,7 @@ async function startCascadedCall(
       clips,
       reporter: options.reporter,
       echo,
-      callbacks: { onSkipTurn: silence.arm },
+      callbacks: { onSkipTurn: (askedToWait) => silence.arm(skipFollowupDelayMs(env, askedToWait)) },
       ...swap,
     });
   const agent = createAgent({ id: "curb_agent_0" });

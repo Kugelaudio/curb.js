@@ -1,6 +1,6 @@
 /**
  * The check-in after a silence: the agent finished or skipped a turn and the caller said
- * nothing for `delayMs`. Its own module because the timer outlives what started it.
+ * nothing for a while. Its own module because the timer outlives what started it.
  *
  * Every voice call has one: the cascaded pipeline checks in after a skipped turn (`host.ts`),
  * and a call on a speech-to-speech model after the model's line (`../s2s/call.ts`).
@@ -8,9 +8,23 @@
 
 import type { Env } from "../../../provider-keys.js";
 
-/** How long a call waits in silence before it checks in: `VOICE_SILENCE_FOLLOWUP_MS`, 6 s by default. */
+/** How long a speech-to-speech call waits in silence after the model's line before it checks in:
+ * `VOICE_SILENCE_FOLLOWUP_MS`, 6 s by default. */
 export function silenceFollowupDelayMs(env: Env): number {
   return Number(env.VOICE_SILENCE_FOLLOWUP_MS ?? 6000);
+}
+
+/** A skipped turn that was not asked for is likely a request cut short or misjudged: pick it up
+ * quickly. */
+const SKIP_FOLLOWUP_MS = 2500;
+/** A caller who asked for time gets it. */
+const ASKED_TO_WAIT_FOLLOWUP_MS = 15_000;
+
+/** How long a call waits after a skipped turn before it checks in: `VOICE_SILENCE_FOLLOWUP_MS`
+ * when set, else 2.5 s, and at least 15 s when the caller asked for time. 0 turns it off. */
+export function skipFollowupDelayMs(env: Env, askedToWait: boolean): number {
+  const delayMs = Number(env.VOICE_SILENCE_FOLLOWUP_MS ?? SKIP_FOLLOWUP_MS);
+  return askedToWait && delayMs > 0 ? Math.max(delayMs, ASKED_TO_WAIT_FOLLOWUP_MS) : delayMs;
 }
 
 export interface SilenceFollowupOptions {
@@ -27,7 +41,8 @@ export interface SilenceFollowupOptions {
 }
 
 export interface SilenceFollowup {
-  arm: () => void;
+  /** Start the wait over, of `delayMs` or the call's own delay. */
+  arm: (delayMs?: number) => void;
   cancel: () => void;
   /** The session is over: nothing may arm again. */
   stop: () => void;
@@ -42,8 +57,8 @@ export function createSilenceFollowup(options: SilenceFollowupOptions): SilenceF
     timer = null;
   };
   return {
-    arm: () => {
-      if (stopped || options.handedOff() || options.callerAway() || options.delayMs <= 0) return;
+    arm: (delayMs = options.delayMs) => {
+      if (stopped || options.handedOff() || options.callerAway() || delayMs <= 0) return;
       cancel();
       timer = setTimeout(() => {
         timer = null;
@@ -55,7 +70,7 @@ export function createSilenceFollowup(options: SilenceFollowupOptions): SilenceF
           // the process holds. This call only loses a check-in; the cause is reported.
           options.onError(error);
         }
-      }, options.delayMs);
+      }, delayMs);
     },
     cancel,
     stop: () => {
