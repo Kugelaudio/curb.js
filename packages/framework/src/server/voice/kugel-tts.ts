@@ -84,11 +84,57 @@ type ServerFrame = {
   context_id?: string;
   audio?: string;
   chunk_id?: number;
-  word_timestamps?: Array<{ word?: string; start_ms?: number; end_ms?: number }>;
+  /** The sentence as sent, which `original_char_*` of each word points into. */
+  original_text?: string;
+  word_timestamps?: Array<{
+    word?: string;
+    start_ms?: number;
+    end_ms?: number;
+    original_char_start?: number;
+    original_char_end?: number;
+  }>;
   context_closed?: boolean;
   session_closed?: boolean;
   error?: string;
 };
+
+/**
+ * A frame's words with their times, spelled as the text that was sent. The service times
+ * what it pronounced ("two p.m.", "N-one"), which is not what a caption or the transcript
+ * should read, and says where in `original_text` each word came from. Words that came from
+ * the same span are one word, and text no word covers goes with the next one.
+ */
+export function timedWords(frame: Pick<ServerFrame, "original_text" | "word_timestamps">): TtsWordTimestamp[] {
+  const entries = (frame.word_timestamps ?? []).flatMap(
+    ({ word, start_ms, end_ms, original_char_start: from, original_char_end: to }) =>
+      typeof word === "string" && typeof start_ms === "number" && typeof end_ms === "number"
+        ? [{ word, startSec: start_ms / 1000, endSec: end_ms / 1000, from, to }]
+        : [],
+  );
+  // Code points, which is what the service counts.
+  const original = Array.from(frame.original_text ?? "");
+  const spans: Array<{ from: number; to: number; startSec: number; endSec: number }> = [];
+  for (const { from, to, startSec, endSec } of entries) {
+    if (original.length === 0 || from === undefined || to === undefined) {
+      return entries.map(({ word, startSec, endSec }) => ({ word, startSec, endSec }));
+    }
+    const last = spans.at(-1);
+    if (last && from < last.to) {
+      last.to = Math.max(last.to, to);
+      last.endSec = endSec;
+    } else {
+      spans.push({ from, to, startSec, endSec });
+    }
+  }
+  return spans.map(({ to, startSec, endSec }, index) => ({
+    word: original
+      .slice(spans[index - 1]?.to ?? 0, index === spans.length - 1 ? original.length : to)
+      .join("")
+      .trim(),
+    startSec,
+    endSec,
+  }));
+}
 
 export class KugelTtsSession {
   private readonly config: KugelTtsConfig;
@@ -456,22 +502,11 @@ export class KugelTtsSession {
       if (id < chunkId) bytesBefore += bytes;
     }
     const offsetSec = bytesBefore / 2 / this.config.sampleRate;
-    const words: TtsWordTimestamp[] = [];
-    for (const entry of frame.word_timestamps ?? []) {
-      if (
-        typeof entry.word !== "string" ||
-        typeof entry.start_ms !== "number" ||
-        typeof entry.end_ms !== "number"
-      ) {
-        continue;
-      }
-      words.push({
-        word: entry.word,
-        startSec: offsetSec + entry.start_ms / 1000,
-        endSec: offsetSec + entry.end_ms / 1000,
-      });
-    }
-    return words;
+    return timedWords(frame).map(({ word, startSec, endSec }) => ({
+      word,
+      startSec: offsetSec + startSec,
+      endSec: offsetSec + endSec,
+    }));
   }
 
   private finishContext(contextId: string): void {
