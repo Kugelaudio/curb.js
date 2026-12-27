@@ -48,9 +48,12 @@ export function freeTimes(bookings: Booking[], date: string, players: number, no
   return START_TIMES.filter((time) => isAhead(date, time, now) && freeArena(bookings, date, time, players));
 }
 
+/** Words about the occasion, the cake itself or politeness, none of which is a flavour. */
+const NOT_A_FLAVOUR = new Set(["a", "an", "the", "some", "any", "one", "birthday", "birthdays", "s", "cake", "cakes", "yes", "please", "thank", "thanks", "you"]);
+
 /** Whether `cake` names a flavour, not just the occasion or the thing ordered. */
 export function isFlavour(cake: string): boolean {
-  return cake.replace(/\b(a|the|birthday|cake|any|some)\b/gi, "").trim().length > 0;
+  return (cake.toLowerCase().match(/\p{L}+/gu) ?? []).some((word) => !NOT_A_FLAVOUR.has(word));
 }
 
 /** The booking for a request made at `now`, or why there is none. */
