@@ -427,6 +427,7 @@ async function startCascadedCall(
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
       release: () => room.releaseReply?.(),
     },
+    wordsHeard: Boolean(noiseGuard),
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
