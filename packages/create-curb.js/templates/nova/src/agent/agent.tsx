@@ -107,7 +107,7 @@ export function App() {
         - book a game,
         - order a birthday cake for a booked game.
 
-        A time is free only when the list of free start times in your context or check_free_times says so. For a day in that list, answer from the list at once and do not call check_free_times. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        A time is free only when the list of free start times in your context or check_free_times says so. For a day in that list, answer from the list at once and do not call check_free_times. Offer the time and ask whether to book it: call book_arena only after the caller said yes to that offer, also when their first words already say day, time and name. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
         Offer a birthday cake when someone has a birthday, and ask which flavour before you order it. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       <Bookings />
