@@ -26,9 +26,10 @@
 // Level cannot tell a caller who drops their voice to say "stop" from somebody across the room,
 // so what they said does: a final that is nothing but stop words ("Stopp", "warte mal", "hold
 // on") goes through at any level, and LiveKit stops the reply at it. A sentence with such a word
-// in it does not. Speech-to-text can hear a short word right at first and wrong in its final
-// (Kugel hears "Warte" and then writes "Valter"), so the last interim counts too, when the final
-// has no more words than it. Such a final is no turn to learn the caller's level from.
+// in it does not. Speech-to-text can hear a short word right at first and wrong later (Kugel
+// hears "Warte" and then writes "Valter", in the last interim already), so any interim of the
+// same speech that was only stop words counts too, when the final has no more words than it.
+// Such a final is no turn to learn the caller's level from.
 //
 // Known limits, to be tuned on real recordings:
 // - A caller who speaks much more quietly than they have so far, over the reply, is taken for
@@ -157,8 +158,8 @@ export function createNoiseGuard(
   let spanSpeechOffReply = false;
   /** The last windows heard while the reply has been playing without a break. */
   let overReply: Window[] = [];
-  /** The last interim since the last final. */
-  let interim = "";
+  /** The most words of an interim that only said to stop, in the speech going on; 0 for none. */
+  let stopWords = 0;
 
   const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
@@ -295,11 +296,16 @@ export function createNoiseGuard(
     transcript(event) {
       const text = event.alternatives?.[0]?.text ?? "";
       if (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT) {
-        if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) interim = text;
+        if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) {
+          // An empty one takes back what was shown: the echo guard found the agent's own voice.
+          if (!text) stopWords = 0;
+          else if (asksToStop(text)) stopWords = Math.max(stopWords, wordsOf(text).length);
+        } else if (event.type === stt.SpeechEventType.START_OF_SPEECH) stopWords = 0;
         return [event];
       }
-      const stop = asksToStop(text) || (asksToStop(interim) && wordsOf(text).length <= wordsOf(interim).length);
-      interim = "";
+      const words = wordsOf(text).length;
+      const stop = asksToStop(text) || (words > 0 && words <= stopWords);
+      stopWords = 0;
       // Judge every final, also one that goes through as a stop: the next is judged from here on.
       return judgeFinal() || stop ? [event] : [];
     },

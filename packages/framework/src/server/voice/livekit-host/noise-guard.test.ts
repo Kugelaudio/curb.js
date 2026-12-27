@@ -264,12 +264,21 @@ describe("the noise guard", () => {
     expect(line.guard.transcript(transcript(said))).toEqual([]);
   });
 
-  it("takes a stop word from the last interim when the final got it wrong", async () => {
+  it("takes a stop word from an earlier interim when the later ones and the final got it wrong", async () => {
     const line = await quietOverReply();
     expect(line.guard.transcript(transcript("Warte.", INTERIM_TRANSCRIPT))).toHaveLength(1);
+    // Kugel sends the final's text as an interim first.
+    expect(line.guard.transcript(transcript("Valter", INTERIM_TRANSCRIPT))).toHaveLength(1);
     expect(line.guard.transcript(transcript("Valter"))).toHaveLength(1);
     // Only for that final.
     await line.hear(640, at(-33), { replying: true });
+    expect(line.guard.transcript(transcript("Valter"))).toEqual([]);
+  });
+
+  it("forgets the stop word of speech that got no final once new speech starts", async () => {
+    const line = await quietOverReply();
+    line.guard.transcript(transcript("Warte.", INTERIM_TRANSCRIPT));
+    line.guard.transcript({ type: stt.SpeechEventType.START_OF_SPEECH });
     expect(line.guard.transcript(transcript("Valter"))).toEqual([]);
   });
 
