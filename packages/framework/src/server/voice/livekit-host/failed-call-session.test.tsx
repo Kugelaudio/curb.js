@@ -51,12 +51,15 @@ describe("a call whose speech recognition refuses to connect", () => {
     vi.restoreAllMocks();
   });
 
+  // With the refused key in the environment the agent's own voice shares it, so the line comes from the
+  // recording and plays for 5 s in real time. One case covers that; the others have no such key and
+  // take the short test voice.
   it.concurrent.each([
-    ["402, no credit", 402, 0],
-    ["429, rate limited", 429, 0],
-    ["503, unavailable", 503, 0],
-    ["429 that takes 5 s each time", 429, 5_000],
-  ])("tells the caller and ends the call: %s", async (_name, status, delayMs) => {
+    ["402, no credit, on the recorded line", 402, 0, { KUGELAUDIO_API_KEY: "refused-key" }],
+    ["429, rate limited", 429, 0, {}],
+    ["503, unavailable", 503, 0, {}],
+    ["429 that takes 5 s each time", 429, 5_000, {}],
+  ])("tells the caller and ends the call: %s", async (_name, status, delayMs, env) => {
     const speech = await refusingServer(status, delayMs);
     const relay = new FakeRelay();
     const onClosed = vi.fn();
@@ -81,7 +84,7 @@ describe("a call whose speech recognition refuses to connect", () => {
         descriptors: runtime.settings.current(),
       } as unknown as VoiceProviders,
       vad: new LoudnessVAD(),
-      env: { KUGELAUDIO_API_KEY: "refused-key" },
+      env,
       onClosed,
     });
     try {
