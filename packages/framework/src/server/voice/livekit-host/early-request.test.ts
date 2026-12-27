@@ -14,31 +14,57 @@ function setup() {
 }
 
 describe("createEarlyRequest", () => {
-  it("sends on a turn's first final, not on the words still being heard", () => {
+  it("sends once the caller pauses after a whole sentence", () => {
     const t = setup();
-    t.hear(INTERIM, "book me");
+    t.hear(INTERIM, "Book me in.");
     expect(t.send).not.toHaveBeenCalled();
-    t.early.firstFinal("book me in");
-    expect(t.send.mock.calls).toEqual([["book me in"]]);
+    t.early.paused();
+    expect(t.send.mock.calls).toEqual([["Book me in."]]);
+  });
+
+  it("waits out a pause in the middle of a sentence, and sends when its end arrives", () => {
+    const t = setup();
+    t.hear(INTERIM, "Book me in on");
+    t.early.paused();
+    expect(t.send).not.toHaveBeenCalled();
+    t.hear(INTERIM, "Book me in on Friday?");
+    t.hear(INTERIM, "Book me in on Friday?");
+    expect(t.send.mock.calls).toEqual([["Book me in on Friday?"]]);
   });
 
   it("drops the request when the caller goes on, and asks again with all the turn's words", () => {
     const t = setup();
-    t.early.firstFinal("book me in");
+    t.hear(INTERIM, "Book me in.");
+    t.early.paused();
     t.hear(FINAL, "Book me in.");
     expect(t.drop).not.toHaveBeenCalled();
-    t.hear(INTERIM, "on");
+    t.early.speaking();
     expect(t.drop).toHaveBeenCalledTimes(1);
-    t.early.firstFinal("on Friday");
-    expect(t.send).toHaveBeenLastCalledWith("Book me in. on Friday");
+    t.hear(INTERIM, "On Friday.");
+    expect(t.send).toHaveBeenCalledTimes(1);
+    t.early.paused();
+    expect(t.send).toHaveBeenLastCalledWith("Book me in. On Friday.");
+  });
+
+  it("drops the request when the words change during the pause", () => {
+    const t = setup();
+    t.hear(INTERIM, "Five.");
+    t.early.paused();
+    t.hear(INTERIM, "Five people and");
+    expect(t.drop).toHaveBeenCalledTimes(1);
+    t.hear(INTERIM, "Five people and a cake.");
+    expect(t.send).toHaveBeenLastCalledWith("Five people and a cake.");
+    t.hear(INTERIM, "Five people and two cakes.");
+    expect(t.send).toHaveBeenLastCalledWith("Five people and two cakes.");
   });
 
   it("starts over once a turn took the words, and drops on close", () => {
     const t = setup();
     t.hear(FINAL, "Hello.");
     t.early.turnStarted();
-    t.early.firstFinal("and Monday");
-    expect(t.send.mock.calls).toEqual([["and Monday"]]);
+    t.hear(INTERIM, "And Monday.");
+    t.early.paused();
+    expect(t.send.mock.calls).toEqual([["And Monday."]]);
     t.early.close();
     expect(t.drop).toHaveBeenCalledTimes(1);
   });

@@ -141,14 +141,14 @@ export default defineAgent({
 });
 ```
 
-With `earlyRequest` and `kugelaudio.stt()`, Curb sends the turn's first model request on the
-speech-to-text's first final text, while the revised text is still to come, and keeps the answer
-to itself. When the turn is over, it uses that answer if the request is still the same, to the
-letter and with the same context. Otherwise it throws the answer away and asks as usual. Until
-then the agent makes no sound, nothing enters the transcript and no tool runs.
+With `earlyRequest`, Curb sends the turn's first model request as soon as the voice detector
+hears the caller pause and the text so far ends a sentence, and keeps the answer to itself. When
+the turn is over, it uses that answer if the request is still the same, to the letter and with the
+same context. Otherwise it throws the answer away and asks as usual. Until then the agent makes no
+sound, nothing enters the transcript and no tool runs.
 
-A thrown-away request is cancelled, but the model provider may still bill it. Other
-speech-to-text providers send no first final, so the option does nothing with them.
+The speech-to-text has to send its partial text with punctuation, or nothing is sent early. A
+thrown-away request is cancelled, but the model provider may still bill it.
 
 ### KugelTurn
 

@@ -189,9 +189,6 @@ export class KugelSTT extends stt.STT {
   speakersHeard = 0;
   /** A stream of this call has connected: from then on a refusal is only LiveKit's to retry. */
   hasConnected = false;
-  /** Told a turn's first final text while its revision is still to come
-   * (`turnTaking.earlyRequest`). LiveKit hears only the settled one. */
-  onFirstFinal: ((text: string) => void) | undefined = undefined;
 
   constructor(config: KugelSttPluginConfig) {
     // manualFlush: LiveKit flushes the stream when its voice detector hears the caller stop,
@@ -368,7 +365,6 @@ export class KugelSpeechStream extends stt.SpeechStream {
       const cost = frame.decision_to_final_ms;
       const elapsed = typeof cost === "number" && cost >= 0 && cost <= REVISION_WAIT_MS ? cost : 0;
       link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed, labels: this.labelsOf(link, frame) };
-      this.plugin.onFirstFinal?.(text);
       return;
     }
     if (frame.type === "partial") {

@@ -452,12 +452,6 @@ async function startCascadedCall(
         drop: () => bundle.session.dropPrefetch("caller-went-on"),
       })
     : undefined;
-  // Only Kugel's speech-to-text has a first final to send the request on.
-  const hearFirstFinals = <T extends object>(speech: T): T => {
-    if (early && "onFirstFinal" in speech) Object.assign(speech, { onFirstFinal: early.firstFinal });
-    return speech;
-  };
-  hearFirstFinals(stt);
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
@@ -519,7 +513,7 @@ async function startCascadedCall(
     createAgent,
     build: {
       stt: async (descriptor) =>
-        hearFirstFinals(await buildVoiceStt({ descriptor, env, endOfTurn: turnTaking.endOfTurn })),
+        buildVoiceStt({ descriptor, env, endOfTurn: turnTaking.endOfTurn }),
       tts: (descriptor) => buildVoiceTts({ descriptor, env }),
     },
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),
@@ -550,7 +544,10 @@ async function startCascadedCall(
     }
   });
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
-    if (event.newState === "speaking") silence.cancel();
+    if (event.newState === "speaking") {
+      silence.cancel();
+      early?.speaking();
+    } else if (event.newState === "listening") early?.paused();
   });
   // The opening line's reply, so the first-audio record can say whether the greeting was heard.
   let openingReply: StartedReply | null = null;
