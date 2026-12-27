@@ -257,6 +257,7 @@ describe("the noise guard", () => {
     "No, no.",
     "Okay.",
     "Valter.",
+    "Wait 500.",
     "",
   ])("drops a quiet %j over the reply", async (said) => {
     const line = await quietOverReply();
@@ -275,6 +276,7 @@ describe("the noise guard", () => {
   it.each([
     ["the speech went on past the stop word", ["Warte."], "Warte ich komme."],
     ["a later interim holds more than the stop word", ["Warte.", "Warte ich komme"], "Warte ich komme."],
+    ["the final holds only digits", ["Moment."], "500 600"],
     ["the interim was taken back as the agent's own voice", ["Moment.", ""], "Valter"],
   ])("drops the final when %s", async (_name, interims, final) => {
     const line = await quietOverReply();

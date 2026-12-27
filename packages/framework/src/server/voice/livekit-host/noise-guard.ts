@@ -70,7 +70,7 @@ const STOP_WORDS = new Set(["stop", "stopp", "halt", "wait", "warte", "wart", "w
 /** The words people put around one. */
 const AROUND_STOP = new Set(["a", "one", "just", "it", "please", "hey", "no", "ok", "okay", "nein", "bitte", "mal", "kurz", "sie", "ein", "eine", "einen"]);
 
-const wordsOf = (text: string): string[] => text.toLowerCase().replace(/\b(hold|hang) on\b/g, "wait").match(/\p{L}+/gu) ?? [];
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/\b(hold|hang) on\b/g, "wait").match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /** Whether `text` says to stop and nothing else. */
 function asksToStop(text: string): boolean {
