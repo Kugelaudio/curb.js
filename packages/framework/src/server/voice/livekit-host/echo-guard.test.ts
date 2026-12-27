@@ -366,6 +366,15 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(calls).toEqual(["hold 128", expect.stringMatching(/^release /)]);
   });
 
+  // A soft "Stopp" falls under the detector's threshold for six windows between its "St" and "opp".
+  it("stays held over the gap inside a soft word", async () => {
+    const { calls, windows } = listening();
+    await windows(2, 0.6);
+    await windows(6, 0.4);
+    await windows(2, 0.9);
+    expect(calls).toEqual(["hold 32"]);
+  });
+
   it("stops holding after two sounds that stopped nothing", async () => {
     const { calls, windows } = listening();
     for (let i = 0; i < 3; i++) {
