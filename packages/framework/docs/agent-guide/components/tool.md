@@ -38,6 +38,7 @@ Then one of three ways to take input:
 | `error` | `string` | The line when a failed result has no `message` |
 | `tryWith` | object | What the preview's Try form opens with. Never reaches the model |
 | `confirm` | `(input) => string` | The question that holds the tool until the caller says yes. Only with `onSubmit` ([Confirmations](../confirmations.md)) |
+| `readOnly` | `boolean` | `onSubmit` only looks something up, so it may run before the caller's turn is over. Only with `onSubmit`, and only with [`earlyRequest`](../voice.md#starting-the-reply-early) |
 
 A handler can refuse its input with [`ToolInputError`](../functions/errors.md#toolinputerror), and
 report that the system behind it is not working with

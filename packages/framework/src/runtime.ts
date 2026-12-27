@@ -151,6 +151,8 @@ export class AgentSiteRuntime {
   private registry = new Map<string, ToolRegistryEntry>();
   /** The rendered tools authored with `confirm`, by tool definition id (see `confirms`). */
   private confirming = new Map<string, SemanticNode>();
+  /** The rendered `<Tool readOnly>` forms (see `canRunEarly`). */
+  private readOnly = new Map<string, SemanticNode>();
   /** The rendered tools a block marked as its own, by tool name (see `markedTools`). */
   private marked = new Map<string, ToolMark>();
   private context: CompiledContext | null = null;
@@ -249,7 +251,28 @@ export class AgentSiteRuntime {
     return this.root.container.root;
   }
 
-  async callTool(name: string, input: Record<string, unknown> = {}): Promise<ToolCallOutcome> {
+  /** Whether `name` may run before the caller's turn is over (`<Tool readOnly>`). Never a
+   * `confirm` tool, a call over its limits, or a tool a test fakes. */
+  canRunEarly(name: string): boolean {
+    const entry = this.registry.get(name);
+    if (!entry || typeof this.readOnly.get(entry.definition.id)?.props.early !== "function") return false;
+    return !this.confirms(name) && !this.toolFakes.size && !this.unfakedTool && !this.limitRefusal(name, entry);
+  }
+
+  /** Run a `readOnly` tool's `onSubmit` and nothing else: no event, no count, no feedback in the
+   * context. `callTool` does all that when the turn takes the result. */
+  runEarly(name: string, input: Record<string, unknown>): Promise<ToolResult> {
+    const id = this.registry.get(name)?.definition.id;
+    const early = id === undefined ? undefined : this.readOnly.get(id)?.props.early;
+    const result = (async () => (early as (input: Record<string, unknown>) => Promise<ToolResult>)(input))();
+    // The turn that takes the result reads a failure; a dropped one is nobody's.
+    result.catch(() => {});
+    return result;
+  }
+
+  /** Run the tool. `early` is the result its `onSubmit` already brought (`runEarly`), which
+   * then does not run again. */
+  async callTool(name: string, input: Record<string, unknown> = {}, early?: Promise<ToolResult>): Promise<ToolCallOutcome> {
     const entry = this.registry.get(name);
     if (!entry) {
       throw new Error(`Tool "${name}" is not available ${this.where}.`);
@@ -272,7 +295,7 @@ export class AgentSiteRuntime {
     let result: ToolResult;
     this.toolCallInFlight = true;
     try {
-      const fake = this.toolFakes.get(name);
+      const fake = early ? () => early : this.toolFakes.get(name);
       // A hermetic test runs none of the agent's own tools for real; the framework's still run.
       const stopped = !fake && this.unfakedTool && entry.definition.scope !== "runtime" ? this.unfakedTool(name, input) : null;
       result = stopped ?? (await (fake ? this.callFaked(name, fake, input, accepted) : entry.handler(input, accepted)));
@@ -632,6 +655,7 @@ export class AgentSiteRuntime {
 
     this.registry = registry;
     this.confirming = confirmingTools(this.root.container.root);
+    this.readOnly = readOnlyTools(this.root.container.root);
     this.marked = markedTools(this.root.container.root, registry);
     this.installLoadSkillTool(context);
     if (this.settings.s2s()) context.instructions.push(HANDED_OVER_RULE);
@@ -908,6 +932,17 @@ function confirmingTools(root: SemanticNode | null): Map<string, SemanticNode> {
   const forms = new Map<string, SemanticNode>();
   const visit = (node: SemanticNode) => {
     if (node.type === "agent-form" && typeof node.props.confirm === "function") forms.set(node.id, node);
+    for (const child of node.children) visit(child);
+  };
+  if (root) visit(root);
+  return forms;
+}
+
+/** The rendered `<Tool readOnly>` forms by node id, like {@link confirmingTools}. */
+function readOnlyTools(root: SemanticNode | null): Map<string, SemanticNode> {
+  const forms = new Map<string, SemanticNode>();
+  const visit = (node: SemanticNode) => {
+    if (node.type === "agent-form" && typeof node.props.early === "function") forms.set(node.id, node);
     for (const child of node.children) visit(child);
   };
   if (root) visit(root);

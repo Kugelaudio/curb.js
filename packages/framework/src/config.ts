@@ -43,6 +43,11 @@ export type AgentTurnTaking = {
    * `VOICE_ENDPOINTING_MIN_MS`. The voice detector needs 200 ms to hear a pause, so a lower
    * value acts as 200. */
   pauseMs?: number;
+  /** Send the model request while the caller pauses, before the turn is over. Default off.
+   * Nothing is said, recorded or run until the turn is over (except `<Tool readOnly>` lookups),
+   * and an answer to words the caller added to is thrown away. Replies start sooner; thrown
+   * away requests still cost tokens. */
+  earlyRequest?: boolean;
 };
 
 /**
@@ -213,16 +218,19 @@ function assertTurnTaking(definition: AgentDefinition): void {
       severity: "error",
       message,
       location: { source: "src/agent/agent.tsx", component: "defineAgent" },
-      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds> }; both are optional.',
+      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds>, earlyRequest: <boolean> }; all are optional.',
     });
   if (typeof turnTaking !== "object" || turnTaking === null || Array.isArray(turnTaking)) {
     throw fail(`defineAgent({ turnTaking: ${JSON.stringify(turnTaking)} }) is not an object of turn-taking options.`);
   }
-  const extra = Object.keys(turnTaking).filter((key) => key !== "endOfTurn" && key !== "pauseMs");
+  const extra = Object.keys(turnTaking).filter((key) => key !== "endOfTurn" && key !== "pauseMs" && key !== "earlyRequest");
   if (extra.length > 0) {
-    throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn and pauseMs.`);
+    throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn, pauseMs and earlyRequest.`);
   }
-  const { endOfTurn, pauseMs } = turnTaking as { endOfTurn?: unknown; pauseMs?: unknown };
+  const { endOfTurn, pauseMs, earlyRequest } = turnTaking as { endOfTurn?: unknown; pauseMs?: unknown; earlyRequest?: unknown };
+  if (earlyRequest !== undefined && typeof earlyRequest !== "boolean") {
+    throw fail(`defineAgent({ turnTaking: { earlyRequest: ${JSON.stringify(earlyRequest)} } }) is not true or false.`);
+  }
   if (isTurnDescriptor(endOfTurn)) {
     const issue = turnDescriptorIssue(endOfTurn);
     if (issue) throw fail(`defineAgent({ turnTaking: { endOfTurn } }): ${issue}`);

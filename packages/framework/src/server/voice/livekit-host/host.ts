@@ -71,6 +71,7 @@ import type {
 import { createEndCallHangup, type SpokenReply } from "../end-call.js";
 import { ConversationClips } from "./clip-store.js";
 import { CurbLLMStub, CurbVoiceAgent, noPreemptiveGeneration } from "./curb-agent.js";
+import { createEarlyRequest } from "./early-request.js";
 import { voiceAgentClass, voiceSessionOptions } from "./pipeline.js";
 import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
@@ -401,7 +402,10 @@ async function startCascadedCall(
       userText === transferPrompt;
     const from = finalsConsumed;
     const to = finalsSeen - 1;
-    if (!typed && !synthetic) finalsConsumed = finalsSeen;
+    if (!typed && !synthetic) {
+      finalsConsumed = finalsSeen;
+      early?.turnStarted();
+    }
     try {
       yield* bundle.session.runTurnStream(userText, {
         spoken: true,
@@ -439,6 +443,14 @@ async function startCascadedCall(
     : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
+  const early = turnTaking.earlyRequest
+    ? createEarlyRequest({
+        send: (text) =>
+          bundle.session.prefetch(text, (outcome) => logInfo("voice", `${options.roomName}: early request ${outcome}`)),
+        drop: () => bundle.session.dropPrefetch(),
+      })
+    : undefined;
+
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
   const createAgent = (swap: Pick<ConstructorParameters<typeof CurbVoiceAgent>[0], "id" | "stt" | "tts" | "chatCtx">) =>
@@ -450,6 +462,7 @@ async function startCascadedCall(
       clips,
       reporter: options.reporter,
       echo,
+      early,
       callbacks: { onSkipTurn: (askedToWait) => silence.arm(skipFollowupDelayMs(env, askedToWait)) },
       ...swap,
     });
@@ -513,6 +526,7 @@ async function startCascadedCall(
   // a FINAL closes the current user debug clip (one clip per user message).
   session.on(voice.AgentSessionEventTypes.Close, silence.stop);
   session.on(voice.AgentSessionEventTypes.Close, echo.close);
+  if (early) session.on(voice.AgentSessionEventTypes.Close, early.close);
   const failed = watchFailedCall({
     session,
     events: voice.AgentSessionEventTypes,

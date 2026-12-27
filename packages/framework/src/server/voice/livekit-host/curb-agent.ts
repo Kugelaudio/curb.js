@@ -16,6 +16,7 @@ import { callText, logError, logInfo } from "../../log.js";
 import { reportTurnEvent } from "../turn-report.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import type { ConversationClips } from "./clip-store.js";
+import type { EarlyRequest } from "./early-request.js";
 import type { EchoGuard } from "./echo-guard.js";
 import { turnLabels } from "./speaker-labels.js";
 
@@ -110,6 +111,7 @@ export class CurbVoiceAgent extends voice.Agent {
   private readonly clips: ConversationClips | undefined;
   private readonly reporter: CallReporter | undefined;
   private readonly echo: EchoGuard | undefined;
+  private readonly early: EarlyRequest | undefined;
 
   constructor(options: {
     instructions: string;
@@ -127,6 +129,8 @@ export class CurbVoiceAgent extends voice.Agent {
     reporter?: CallReporter;
     /** Drops transcripts of the agent's own returning voice. One per call. */
     echo?: EchoGuard;
+    /** Sends the model request while the caller pauses (`turnTaking.earlyRequest`). One per call. */
+    early?: EarlyRequest;
     /** Unique per agent of one call, so a provider swap's handoff names exactly this one. */
     id?: string;
     /** Speech providers carried by THIS agent. Set on a mid-call provider swap
@@ -151,6 +155,7 @@ export class CurbVoiceAgent extends voice.Agent {
     this.clips = options.clips;
     this.reporter = options.reporter;
     this.echo = options.echo;
+    this.early = options.early;
   }
 
   /** What speech-to-text heard, without the agent's own returning voice. A final that stays is
@@ -160,6 +165,7 @@ export class CurbVoiceAgent extends voice.Agent {
     if (typeof event === "string") return [event];
     const events = this.echo?.transcript(event) ?? [event];
     for (const said of events) {
+      this.early?.heard(said);
       const { type, alternatives } = said;
       const text = type === stt.SpeechEventType.FINAL_TRANSCRIPT ? alternatives?.[0]?.text?.trim() : undefined;
       if (!text) continue;

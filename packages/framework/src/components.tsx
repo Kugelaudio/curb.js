@@ -20,6 +20,7 @@ import type {
   ToolProps,
   ToolPropsWithFields,
   ToolPropsWithSchema,
+  ToolHandler,
 } from "./types.js";
 import { HOME_SKILL_PATH } from "./home-skill-migration.js";
 import { useSkillMeta } from "./route-context.js";
@@ -44,7 +45,7 @@ declare module "react" {
       "agent-text": TextProps;
       "agent-context-doc": ContextDocProps;
       "agent-skill": SkillElementProps;
-      "agent-form": ToolPropsWithFields & ToolConfirmProps<Record<string, unknown>>;
+      "agent-form": ToolPropsWithFields & ToolConfirmProps<Record<string, unknown>> & { early?: ToolHandler };
       "agent-field": FieldProps;
       "agent-tool": ToolActionProps & { mark?: ToolMark };
       "agent-error": ErrorMessageProps;
@@ -148,7 +149,7 @@ export function Skill({ path, description, children, llm, stt, tts }: SkillProps
  */
 export type ToolConfirm<TInput> = (input: TInput) => string | Promise<string>;
 
-/** The `confirm` prop of the `onSubmit` tool variants. */
+/** The `confirm` and `readOnly` props of the `onSubmit` tool variants. */
 export type ToolConfirmProps<TInput> = {
   /**
    * Run this tool only on the caller's yes. The model's call does not run `onSubmit`:
@@ -157,6 +158,12 @@ export type ToolConfirmProps<TInput> = {
    * the call; calling the tool again replaces it.
    */
   confirm?: ToolConfirm<TInput>;
+  /**
+   * `onSubmit` only looks something up and changes nothing, neither here nor in your systems.
+   * With `turnTaking.earlyRequest` it may then run before the caller's turn is over, and its
+   * result is thrown away if the caller goes on. No effect on a `confirm` tool.
+   */
+  readOnly?: boolean;
 };
 
 type InputToolProps =
@@ -320,6 +327,7 @@ function InputTool(props: InputToolProps) {
         tryWith={props.tryWith}
         onSubmit={submitTool}
         confirm={props.confirm ? readBack : undefined}
+        early={props.readOnly ? async (input: Record<string, unknown>) => props.onSubmit(validate(input) as never) : undefined}
       >
         {fields.map((field) => (
           <Field key={field.name} {...field} />

@@ -108,7 +108,8 @@ describe("defineAgent({ turnTaking })", () => {
       [{ pauseMs: -1 }, "pauseMs: -1 } }) is not a number of milliseconds"],
       [{ pauseMs: "300" }, "is not a number of milliseconds"],
       [{ pauseMs: Number.NaN }, "is not a number of milliseconds"],
-      [{ minDelay: 300 }, "turnTaking: { minDelay } }) is not a turnTaking option: it takes endOfTurn and pauseMs"],
+      [{ earlyRequest: "yes" }, 'earlyRequest: "yes" } }) is not true or false'],
+      [{ minDelay: 300 }, "turnTaking: { minDelay } }) is not a turnTaking option: it takes endOfTurn, pauseMs and earlyRequest"],
     ];
     for (const [turnTaking, message] of cases) {
       const diagnostic = turnTakingError(turnTaking);
