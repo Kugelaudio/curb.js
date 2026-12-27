@@ -92,7 +92,8 @@ host's copy, so it needs no tool and no open tab. A change answers `reload`:
 running reply or call holds the reload past 20 s. Paths are project-relative; `.env` files
 are never read or written by a tool (`request_secret` asks the person in the page, and the
 value stays in the browser), and `node_modules/`, `vendor/`, `.curb/` and
-`package-lock.json` belong to the page.
+`package-lock.json` belong to the page. A `say` turn that
+fails with nothing said answers the error `turn_failed` with the cause.
 
 ## Limitations
 

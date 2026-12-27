@@ -524,11 +524,13 @@ export class AgentSession {
       this.activeTurn = cancel;
       try {
         outcome = yield* this.runLoop(trimmed, options, streaming, cancel, arrival);
+        // Before the turn is left: leaving tells subscribers it stopped, and a client takes
+        // that as the end of the turn (`say` closes its socket then).
+        if (outcome.error) yield { type: "error", error: outcome.error };
       } finally {
         this.activeTurn = null;
         this.turns.leave();
       }
-      if (outcome.error) yield { type: "error", error: outcome.error };
       yield { type: "done", reply: outcome.reply };
     } finally {
       signal?.removeEventListener("abort", onCancel);

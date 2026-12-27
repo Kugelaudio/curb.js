@@ -149,6 +149,11 @@ export class AgentTurns {
     }
     const conversationId = resume ?? (await this.host.recordedConversation(text, before));
     this.conversation = conversationId;
-    return { ...turnOf(messages, text), conversationId, errors };
+    const turn = turnOf(messages, text);
+    // Nothing was said and nothing ran: the turn failed, and an empty reply would not say so.
+    if (errors.length > 0 && turn.reply === "" && turn.toolCalls.length === 0) {
+      throw new ToolError("turn_failed", errors.join("\n"));
+    }
+    return { ...turn, conversationId, errors };
   }
 }
