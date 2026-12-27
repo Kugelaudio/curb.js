@@ -27,15 +27,23 @@ const energy = (data: Int16Array, fromMs: number, toMs: number) =>
 const decibels = (a: number, b: number) => 10 * Math.log10(a / b);
 
 describe("the echo canceller", () => {
+  // Both cancellation assertions read different windows of the same echo-only call.
+  let echoOnlyRun: { microphone: Float32Array; out: Int16Array } | undefined;
+  const runEchoOnly = () => {
+    if (!echoOnlyRun) {
+      const microphone = mixed(echo);
+      echoOnlyRun = { microphone, out: run(microphone) };
+    }
+    return echoOnlyRun;
+  };
+
   it("takes the agent's returning voice out of the microphone", () => {
-    const microphone = mixed(echo);
-    const out = run(microphone);
+    const { microphone, out } = runEchoOnly();
     expect(decibels(energy(pcm16(microphone), 6000, 9000), energy(out, 6000, 9000))).toBeGreaterThan(10);
   });
 
   it("has learned the echo by the second second of a call", () => {
-    const microphone = mixed(echo);
-    const out = run(microphone);
+    const { microphone, out } = runEchoOnly();
     expect(decibels(energy(pcm16(microphone), 1000, 2000), energy(out, 1000, 2000))).toBeGreaterThan(8);
   });
 

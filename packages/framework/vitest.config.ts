@@ -20,6 +20,7 @@ const HEAVY_FILES = [
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
   "src/server/voice/livekit-host/echo-guard.test.ts",
+  "src/server/voice/livekit-host/echo-canceller.test.ts",
   "src/server/voice/livekit-host/echo-session.test.tsx",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
