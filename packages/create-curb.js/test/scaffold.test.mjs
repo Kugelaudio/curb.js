@@ -686,9 +686,10 @@ textTest("Nova's arena gives a group the smallest free arena and never books it 
     const request = { date: "2030-01-02", time: m.START_TIMES[5], players: 8, name: "Ben" };
     const first = m.bookArena([], request);
     return [first.booking.arena, m.bookArena([first.booking], request).ok, m.bookArena([first.booking], { ...request, players: 4 }).booking.arena,
-      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok];
+      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok,
+      m.bookArena([], { ...request, players: 0 }).ok];
   `);
-  assert.deepEqual(out, ["big", false, "small", false, false]);
+  assert.deepEqual(out, ["big", false, "small", false, false, false]);
 });
 
 textTest("Milo's home starts the wake-up ten minutes early and calls itself pretend", () => {
