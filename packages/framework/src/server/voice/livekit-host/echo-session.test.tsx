@@ -64,8 +64,7 @@ vi.mock("./echo-guard.js", async (original) => {
 // How long one step may take. A busy runner reads the audio far behind the real time it plays in,
 // so this only stops a step that never happens.
 const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 20_000 });
-/** Long, so that a busy runner is still playing it when it gets to what the caller said over it. */
-const reply = speech(AGENT, 11, 30_000);
+const reply = speech(AGENT, 11, 5000);
 /** From 0.8 s to 2.2 s of the reply, 580 ms after it played. */
 const echo = returned(reply, 0.4, () => 580).map((sample, i) => (i >= 0.8 * VOICE_RATE && i < 2.2 * VOICE_RATE ? sample : 0));
 
@@ -264,15 +263,17 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
     try {
       const caller = startingAt(1600, speech(CALLER, 11, 1000), 0.4);
       await ctx.relay.microphone(pcm16(mixed(echo.subarray(0, 2 * VOICE_RATE), caller)));
-      // Not one `audio_clear` by count: a slow runner lets the hold run out before the cut, which
-      // then sends a second.
-      expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0);
-      ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
+      // A slow runner lets the hold run out before the cut, which then sends a second
+      // `audio_clear`. A relay answers each one, and a cut nobody answers counts as played.
+      let answered = 0;
+      await waitFor(() => {
+        for (; answered < ctx.relay.count("audio_clear"); answered += 1) ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
+        expect(ctx.events("voice_reply_interrupted")).toEqual([expect.objectContaining({ cause: "caller_speech" })]);
+      });
+      // Only now: words heard while the reply still plays uncut are not a turn.
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
       await waitFor(() => expect(ctx.requests).toHaveLength(2));
-      // Reported once the cut reply has wound down, which can be after the next request.
-      await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([expect.objectContaining({ cause: "caller_speech" })]));
       expect(ctx.callerTurns()).toEqual(["How does it work?", "step by step"]);
     } finally {
       await ctx.cleanup();
