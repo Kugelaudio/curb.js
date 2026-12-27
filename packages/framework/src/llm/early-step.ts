@@ -3,13 +3,20 @@
 // answer only when its own request turns out to be the same, and drops it otherwise.
 import type { AgentLlmStreamStep } from "../agent-session.js";
 import { closeAbandonedStream, LlmTimeoutError, untilAborted } from "./deadline.js";
-import type { AgentChatMessage, AgentRunRequest, AgentRunResponse, AgentStreamPart, AgentToolCall } from "./types.js";
+import type { AgentChatMessage, AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
 
-/** What became of an early request: `used` by its turn, or `dropped`. */
-export type EarlyOutcome = "used" | "dropped";
+/** Why an early request was thrown away. `case-or-punctuation`: nothing else differs from the
+ * turn's request. `context`: something other than the newest words differs. */
+export type EarlyDropReason = "case-or-punctuation" | "words" | "context" | "failed" | "caller-went-on" | "replaced" | "not-taken";
 
-/** A text's words alone: speech-to-text often changes only case or punctuation between what it
- * has heard so far and the final text. A mark inside a word or number (`3.5`) stays. */
+/** What became of an early request, for logs: how far ahead of its turn a used one was sent,
+ * and the size of a dropped one (a provider reports no usage for a cancelled request). */
+export type EarlyOutcome =
+  | { used: true; aheadMs: number; words: number }
+  | { used: false; reason: EarlyDropReason; words: number; requestChars: number };
+
+/** A text's words alone, to tell a change of case or punctuation from one of words. A mark
+ * inside a word or number (`3.5`) stays. */
 export function spokenWords(text: string): string {
   return text
     .toLowerCase()
@@ -18,37 +25,31 @@ export function spokenWords(text: string): string {
     .trim();
 }
 
-/** A request as the model tells it apart: without when and on what audio a message was heard,
- * and with the newest words compared as words. */
-function requestKey({ signal: _signal, messages, ...rest }: AgentRunRequest): string {
-  const said = messages.map((message: AgentChatMessage, index) => {
-    const { at: _at, audio: _audio, ...sent } = message as AgentChatMessage & { audio?: unknown };
-    return index === messages.length - 1 && sent.role === "user" ? { ...sent, content: spokenWords(sent.content) } : sent;
+/** Everything a request sends the model, apart from the newest words; without when and on what
+ * audio a message was heard. */
+function contextKey({ signal: _signal, messages, ...rest }: AgentRunRequest): string {
+  const sent = messages.map((message: AgentChatMessage, index) => {
+    const { at: _at, audio: _audio, ...said } = message as AgentChatMessage & { audio?: unknown };
+    return index === messages.length - 1 && said.role === "user" ? { ...said, content: "" } : said;
   });
-  return JSON.stringify([rest, said]);
+  return JSON.stringify([rest, sent]);
 }
 
-const toolKey = (name: string, input: Record<string, unknown>) => JSON.stringify([name, input]);
+const newestWords = ({ messages }: AgentRunRequest) => messages.at(-1)?.content ?? "";
 
 export class EarlyStep {
   private readonly controller = new AbortController();
   private readonly parts: AgentStreamPart[] = [];
-  private readonly toolResults = new Map<string, Promise<unknown>>();
   private response: AgentRunResponse | undefined;
   private failure: { error: unknown } | undefined;
-  private taken = false;
   private settled = false;
   private wake: Array<() => void> = [];
+  private readonly sentAt = performance.now();
 
   constructor(
     private readonly request: AgentRunRequest,
     streamLlm: AgentLlmStreamStep,
-    private readonly options: {
-      timeoutMs: number;
-      /** Start the step's tool calls before its turn, when every one of them may. */
-      runEarly: (toolCalls: AgentToolCall[]) => Array<[AgentToolCall, Promise<unknown>]>;
-      onSettle?: (outcome: EarlyOutcome) => void;
-    },
+    private readonly options: { timeoutMs: number; onSettle?: (outcome: EarlyOutcome) => void },
   ) {
     void this.read(streamLlm);
   }
@@ -65,12 +66,6 @@ export class EarlyStep {
         if (next.done) {
           drained = true;
           this.response = next.value;
-          // Once the turn has taken the step, the turn runs its tools itself.
-          if (!this.taken) {
-            for (const [call, result] of this.options.runEarly(next.value.toolCalls)) {
-              this.toolResults.set(toolKey(call.name, call.input), result);
-            }
-          }
           return;
         }
         this.parts.push(next.value);
@@ -89,17 +84,21 @@ export class EarlyStep {
     for (const resume of this.wake.splice(0)) resume();
   }
 
-  /** Whether this is the answer to `request`. A request that already failed answers nothing:
-   * the turn sends its own. */
-  answers(request: AgentRunRequest): boolean {
-    return !this.failure && requestKey(this.request) === requestKey(request);
+  /** Why this is not the answer to `request`, or null when it is. Only the very same request
+   * is: a difference in case or punctuation drops it too. */
+  mismatch(request: AgentRunRequest): EarlyDropReason | null {
+    if (this.failure) return "failed";
+    if (contextKey(this.request) !== contextKey(request)) return "context";
+    const [sent, now] = [newestWords(this.request), newestWords(request)];
+    if (sent === now) return null;
+    return spokenWords(sent) === spokenWords(now) ? "case-or-punctuation" : "words";
   }
 
   /** The step's stream for the turn that takes it: what has arrived, then the rest as it comes.
-   * `signal` is the turn's, and cancels the request. */
-  async *take(signal: AbortSignal): AsyncGenerator<AgentStreamPart, AgentRunResponse> {
-    this.taken = true;
-    this.settle("used");
+   * `signal` is the turn's, and cancels the request. A request that fails before anything
+   * arrived gives way to `fresh`, the turn's own, so the turn runs as without it. */
+  async *take(signal: AbortSignal, fresh: () => ReturnType<AgentLlmStreamStep>): AsyncGenerator<AgentStreamPart, AgentRunResponse> {
+    this.settle({ used: true, aheadMs: Math.round(performance.now() - this.sentAt), words: this.words() });
     const onAbort = () => this.controller.abort(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
@@ -107,8 +106,10 @@ export class EarlyStep {
     try {
       while (true) {
         if (next < this.parts.length) yield this.parts[next++]!;
-        else if (this.failure) throw this.failure.error;
-        else if (this.response) return this.response;
+        else if (this.failure) {
+          if (next > 0 || signal.aborted) throw this.failure.error;
+          return yield* fresh();
+        } else if (this.response) return this.response;
         else await new Promise<void>((resume) => this.wake.push(resume));
       }
     } finally {
@@ -117,18 +118,14 @@ export class EarlyStep {
     }
   }
 
-  /** The result of the call, if it was started early; each is handed out once. */
-  toolResult<T>(name: string, input: Record<string, unknown>): Promise<T> | undefined {
-    const key = toolKey(name, input);
-    const result = this.toolResults.get(key);
-    this.toolResults.delete(key);
-    return result as Promise<T> | undefined;
+  drop(reason: EarlyDropReason): void {
+    const requestChars = JSON.stringify({ ...this.request, signal: undefined }).length;
+    this.settle({ used: false, reason, words: this.words(), requestChars });
+    this.controller.abort();
   }
 
-  drop(): void {
-    this.taken = true;
-    this.settle("dropped");
-    this.controller.abort();
+  private words(): number {
+    return spokenWords(newestWords(this.request)).split(" ").length;
   }
 
   private settle(outcome: EarlyOutcome): void {

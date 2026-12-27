@@ -11,7 +11,7 @@ import { spokenWords, type EarlyOutcome } from "./early-step.js";
 const schema = z.object({ day: z.string() });
 const tool = (def: ToolPropsWithSchema<typeof schema> & ToolConfirmProps<z.infer<typeof schema>>) => createElement(Tool<typeof schema>, { def });
 
-/** A clinic with a lookup marked `readOnly` and a booking that is not. */
+/** A clinic with a lookup, a booking and a cancellation that asks first. */
 function clinic() {
   const lookup = vi.fn(async () => ({ ok: true as const, message: "Monday is free." }));
   const book = vi.fn(async () => ({ ok: true as const, message: "Booked." }));
@@ -21,9 +21,9 @@ function clinic() {
       Agent,
       null,
       createElement(Text, null, "Book appointments."),
-      tool({ name: "find_slot", description: "Free slots.", schema, readOnly: true, onSubmit: lookup }),
+      tool({ name: "find_slot", description: "Free slots.", schema, onSubmit: lookup }),
       tool({ name: "book", description: "Book a slot.", schema, onSubmit: book }),
-      tool({ name: "cancel", description: "Cancel.", schema, readOnly: true, confirm: () => "Cancel Monday?", onSubmit: cancel }),
+      tool({ name: "cancel", description: "Cancel.", schema, confirm: () => "Cancel Monday?", onSubmit: cancel }),
     ),
   );
   return { runtime, lookup, book, cancel };
@@ -64,25 +64,37 @@ async function say(session: AgentSession, text: string) {
 afterEach(() => vi.useRealTimers());
 
 describe("the early request", () => {
-  it("says nothing, records nothing and runs no unmarked tool before the turn", async () => {
-    const t = setup([{ text: "One moment.", toolCalls: [call("book")] }]);
+  it("says nothing, records nothing and runs no tool before the turn", async () => {
+    const t = setup([{ text: "One moment.", toolCalls: [call("find_slot"), call("book")] }]);
     const events = t.runtime.snapshot().events.length;
     await t.prefetch("book me in on Monday");
 
     expect(t.requests).toHaveLength(1);
     expect(t.session.messages).toEqual([]);
+    expect(t.lookup).not.toHaveBeenCalled();
     expect(t.book).not.toHaveBeenCalled();
     expect(t.runtime.snapshot().events).toHaveLength(events);
   });
 
-  it("is the turn's answer when the words are the same but for case and punctuation", async () => {
+  it("is the turn's answer when the words are the very same", async () => {
     const t = setup([{ text: "Sure, which day?" }]);
-    await t.prefetch("i would like an appointment");
+    await t.prefetch("I would like an appointment.");
 
     expect(await say(t.session, "I would like an appointment.")).toBe("Sure, which day?");
     expect(t.requests).toHaveLength(1);
-    expect(t.outcomes).toEqual(["used"]);
+    expect(t.outcomes).toEqual([{ used: true, aheadMs: expect.any(Number), words: 5 }]);
     expect(t.session.messages.map((m) => m.content)).toEqual(["I would like an appointment.", "Sure, which day?"]);
+  });
+
+  it("is dropped when only case or punctuation differ, and says so", async () => {
+    const t = setup([{ text: "early" }, { text: "Sure, which day?" }]);
+    await t.prefetch("i would like an appointment");
+
+    expect(await say(t.session, "I would like an appointment.")).toBe("Sure, which day?");
+    expect(t.requests).toHaveLength(2);
+    expect(t.outcomes).toEqual([
+      { used: false, reason: "case-or-punctuation", words: 5, requestChars: expect.any(Number) },
+    ]);
   });
 
   it("is dropped when the caller went on, and the turn runs as without it", async () => {
@@ -92,20 +104,30 @@ describe("the early request", () => {
     expect(await say(t.session, "Book me in on Monday, no, wait, on Friday.")).toBe("Which time?");
     expect(t.requests).toHaveLength(2);
     expect(t.requests[0]!.signal!.aborted).toBe(true);
-    expect(t.outcomes).toEqual(["dropped"]);
+    expect(t.outcomes).toMatchObject([{ reason: "words" }]);
     expect(t.book).not.toHaveBeenCalled();
   });
 
-  it("is dropped when other words replace it, and by dropPrefetch", async () => {
+  it("keeps at most one request open: a later one replaces it, and dropPrefetch and reset cancel it", async () => {
     const t = setup([]);
     await t.prefetch("book me");
-    await t.prefetch("Book me.");
+    await t.prefetch("book me in");
+    t.session.dropPrefetch("caller-went-on");
     await t.prefetch("book me in on Monday");
-    t.session.dropPrefetch();
+    t.session.reset();
 
-    expect(t.requests).toHaveLength(2);
-    expect(t.requests.map((r) => r.signal!.aborted)).toEqual([true, true]);
-    expect(t.outcomes).toEqual(["dropped", "dropped"]);
+    expect(t.requests.map((r) => r.signal!.aborted)).toEqual([true, true, true]);
+    expect(t.outcomes).toMatchObject([{ reason: "replaced" }, { reason: "caller-went-on" }, { reason: "not-taken" }]);
+  });
+
+  it("is dropped when an interrupted reply was cut from the history after it was sent", async () => {
+    const t = setup([{ text: "We open at nine. Which day suits you?" }, { text: "early" }, { text: "Sure." }]);
+    await say(t.session, "When do you open?");
+    await t.prefetch("Monday.");
+    t.session.reconcileInterruptedReply("We open at nine.");
+
+    expect(await say(t.session, "Monday.")).toBe("Sure.");
+    expect(t.outcomes).toMatchObject([{ reason: "context" }]);
   });
 
   it("is dropped when the request is no longer the same", async () => {
@@ -116,34 +138,18 @@ describe("the early request", () => {
     vi.setSystemTime(new Date("2030-01-01T10:01:00Z"));
 
     expect(await say(t.session, "hello")).toBe("on time");
-    expect(t.outcomes).toEqual(["dropped"]);
+    expect(t.outcomes).toMatchObject([{ reason: "context" }]);
   });
 
-  it("runs a readOnly lookup early, once, and records it with the turn", async () => {
+  it("runs the tool of a held answer once, after the turn is over", async () => {
     const t = setup([{ toolCalls: [call("find_slot")] }, { text: "Monday is free." }]);
-    const events = t.runtime.snapshot().events.length;
-    await t.prefetch("is Monday free");
-
-    expect(t.lookup).toHaveBeenCalledTimes(1);
-    expect(t.runtime.snapshot().events).toHaveLength(events);
-    expect(t.session.messages).toEqual([]);
+    await t.prefetch("Is Monday free?");
+    expect(t.lookup).not.toHaveBeenCalled();
 
     expect(await say(t.session, "Is Monday free?")).toBe("Monday is free.");
     expect(t.lookup).toHaveBeenCalledTimes(1);
+    expect(t.requests).toHaveLength(2);
     expect(t.session.messages.filter((m) => m.role === "tool")).toHaveLength(1);
-    expect(t.runtime.snapshot().events.filter((e) => e.type === "tool_result")).toHaveLength(1);
-  });
-
-  it("runs no tool early when the step also calls an unmarked one", async () => {
-    const t = setup([{ toolCalls: [call("find_slot"), call("book")] }, { text: "Done." }]);
-    await t.prefetch("book Monday if it is free");
-
-    expect(t.lookup).not.toHaveBeenCalled();
-    expect(t.book).not.toHaveBeenCalled();
-
-    await say(t.session, "Book Monday if it is free.");
-    expect(t.lookup).toHaveBeenCalledTimes(1);
-    expect(t.book).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -158,7 +164,7 @@ describe("the early request, at the edges", () => {
       return { text: "One moment.", toolCalls: [] };
     };
     const session = new AgentSession(clinic().runtime, async () => ({ text: "", toolCalls: [] }), { streamLlm });
-    session.prefetch("hello");
+    session.prefetch("Hello.");
     const reply = say(session, "Hello.");
     release();
     expect(await reply).toBe("One moment.");
@@ -172,7 +178,7 @@ describe("the early request, at the edges", () => {
       return { text: "", toolCalls: [] };
     };
     const session = new AgentSession(clinic().runtime, async () => ({ text: "", toolCalls: [] }), { streamLlm });
-    session.prefetch("hello");
+    session.prefetch("Hello.");
     const turn = session.runTurnStream("Hello.", { spoken: true });
     const next = turn.next();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -189,15 +195,33 @@ describe("the early request, at the edges", () => {
       return { text: "Hi.", toolCalls: [] };
     };
     const session = new AgentSession(clinic().runtime, async () => ({ text: "", toolCalls: [] }), { streamLlm });
-    session.prefetch("hello");
+    session.prefetch("Hello.");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await say(session, "Hello.")).toBe("Hi.");
     expect(requests).toBe(2);
   });
 
-  it("never runs a confirm tool early, and is not sent while its yes is awaited", async () => {
+  it("gives way to the turn's own request when it fails after the turn took it", async () => {
+    let requests = 0;
+    let fail = () => {};
+    const held = new Promise<void>((_resolve, reject) => (fail = () => reject(new Error("rate limited"))));
+    const streamLlm: AgentLlmStreamStep = async function* () {
+      if (++requests === 1) await held;
+      yield { delta: "Hi.", text: "Hi." };
+      return { text: "Hi.", toolCalls: [] };
+    };
+    const session = new AgentSession(clinic().runtime, async () => ({ text: "", toolCalls: [] }), { streamLlm });
+    session.prefetch("Hello.");
+    const reply = say(session, "Hello.");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fail();
+    expect(await reply).toBe("Hi.");
+    expect(requests).toBe(2);
+  });
+
+  it("is not sent while a confirm tool waits for its yes", async () => {
     const t = setup([{ toolCalls: [call("cancel")] }, { text: "Cancelled." }]);
-    await t.prefetch("cancel Monday");
+    await t.prefetch("Cancel Monday.");
     await say(t.session, "Cancel Monday.");
     await t.prefetch("yes");
 

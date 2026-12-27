@@ -134,7 +134,7 @@ describe("kugel stt plugin", () => {
       stream.endInput();
       await done;
     };
-    return { stream, events, errors, done, close, stop: () => clearInterval(feeder) };
+    return { plugin, stream, events, errors, done, close, stop: () => clearInterval(feeder) };
   }
 
   it("builds the stream URL and a config frame with only what is set", () => {
@@ -288,6 +288,20 @@ describe("kugel stt plugin", () => {
       [stt.SpeechEventType.FINAL_TRANSCRIPT, "Meine E-Mail ist max.mustermann@example.de."],
       [stt.SpeechEventType.END_OF_SPEECH, undefined],
     ]);
+  });
+
+  it("tells the first final at once, and hands LiveKit only the revised one", async () => {
+    const heard: string[] = [];
+    const call = open({ revisionWaitMs: 60_000 });
+    call.plugin.onFirstFinal = (text) => heard.push(text);
+    await server.until(() => server.received.length >= 1);
+    await server.send(final("ist max mustermann"));
+    await server.until(() => heard.length > 0);
+    expect(call.events.some((e) => e.type === stt.SpeechEventType.FINAL_TRANSCRIPT)).toBe(false);
+    await server.send(revision("Ich bin Max Mustermann."));
+    await server.until(() => call.events.some((e) => e.type === stt.SpeechEventType.END_OF_SPEECH));
+    await call.close();
+    expect(heard).toEqual(["ist max mustermann"]);
   });
 
   it("takes the revision the service sends with word_alternatives off before the wait ends", async () => {

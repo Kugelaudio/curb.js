@@ -49,7 +49,7 @@ import {
 } from "./llm/localized.js";
 import { toolMessage } from "./llm/tool-messages.js";
 import { capTranscript, contextEvent, interruptedReply, withAudio, withToolCallRecord } from "./llm/transcript.js";
-import { EarlyStep, spokenWords, type EarlyOutcome } from "./llm/early-step.js";
+import { EarlyStep, type EarlyDropReason, type EarlyOutcome } from "./llm/early-step.js";
 import { closeAbandonedStream, llmTimeoutFromEnv, LlmTimeoutError, untilAborted } from "./llm/deadline.js";
 import { isProviderRefusal } from "./llm/resilience.js";
 import { LlmTrace } from "./llm/trace.js";
@@ -223,11 +223,8 @@ export class AgentSession {
   /** The caller spoke over a read-back before the host reported it: the host's cut report
    * for it is still to come, and it is about a reply the conversation moved past. */
   private lateCutReport = false;
-  /** The request sent for a turn that may still go on ({@link AgentSession.prefetch}), and
-   * the words it was sent for. */
-  private early: { words: string; step: EarlyStep } | null = null;
-  /** The early request the running turn took: its tools may have their results already. */
-  private takenEarly: EarlyStep | null = null;
+  /** The request sent for a turn that may still go on ({@link AgentSession.prefetch}). */
+  private early: EarlyStep | null = null;
 
   constructor(runtime: AgentSiteRuntime, llm: AgentLlmClient, options: AgentSessionOptions = {}) {
     this.runtime = runtime;
@@ -318,6 +315,7 @@ export class AgentSession {
     this.conversation = [];
     this.runtime.ui.show(null);
     this.llmLog.clear();
+    this.dropPrefetch("not-taken");
     this.toolCallCounter = 0;
     this.endedOnFallbackLine = false;
     this.pending = null;
@@ -474,43 +472,33 @@ export class AgentSession {
   }
 
   /**
-   * Send the first model request of a spoken turn while the caller may still go on, so the
-   * turn that follows finds the answer on its way. Nothing is said, recorded or run, except
-   * that a lookup of `readOnly` tools alone runs once the answer asks for it. The turn takes
-   * the answer only if its own request is the same, and drops it otherwise. A later call with
-   * other words replaces it. Not sent while a turn runs or an action waits for the caller's
-   * yes, and only with a streaming transport.
+   * Send the first model request of a spoken turn before the turn is over, so the turn finds
+   * the answer on its way. Nothing is said, recorded or run. The turn takes the answer only if
+   * its own request is the same, and drops it otherwise. A later call replaces it: at most one
+   * is open. Not sent while a turn runs or an action waits for the caller's yes, and only with
+   * a streaming transport.
    */
   prefetch(userText: string, onSettle?: (outcome: EarlyOutcome) => void): void {
+    this.dropPrefetch("replaced");
     const content = userText.trim();
-    const words = spokenWords(content);
-    if (!words || this.early?.words === words) return;
-    this.dropPrefetch();
-    if (!this.streamLlm || this.turns.running || this.pending || this.runtime.leftCall) return;
+    if (!content || !this.streamLlm || this.turns.running || this.pending || this.runtime.leftCall) return;
     const request = this.buildRequest([...this.conversation, { role: "user", content, at: Date.now() }], true);
-    const step = new EarlyStep(request, this.streamLlm, {
-      timeoutMs: this.llmTimeoutMs,
-      runEarly: (toolCalls) => {
-        // All or none: a lookup next to an action may depend on what the action changes.
-        if (!toolCalls.every((call) => !call.error && this.runtime.canRunEarly(call.name))) return [];
-        return toolCalls.map((call) => [call, this.runtime.runEarly(call.name, call.input)]);
-      },
-      ...(onSettle ? { onSettle } : {}),
-    });
-    this.early = { words, step };
+    this.early = new EarlyStep(request, this.streamLlm, { timeoutMs: this.llmTimeoutMs, ...(onSettle ? { onSettle } : {}) });
   }
 
-  /** Drop the early request: the caller went on. */
-  dropPrefetch(): void {
-    this.early?.step.drop();
+  /** Cancel the early request, if one is open. */
+  dropPrefetch(reason: EarlyDropReason): void {
+    this.early?.drop(reason);
     this.early = null;
   }
 
   /** The early request, when it answers this one; dropped when it does not. */
   private takeEarly(request: AgentRunRequest): EarlyStep | null {
-    const step = this.early?.step;
-    if (!step?.answers(request)) {
-      this.dropPrefetch();
+    const step = this.early;
+    if (!step) return null;
+    const mismatch = step.mismatch(request);
+    if (mismatch) {
+      this.dropPrefetch(mismatch);
       return null;
     }
     this.early = null;
@@ -579,8 +567,7 @@ export class AgentSession {
         if (outcome.error) yield { type: "error", error: outcome.error };
       } finally {
         // An early request no step of this turn took is for words that are answered now.
-        this.dropPrefetch();
-        this.takenEarly = null;
+        this.dropPrefetch("not-taken");
         this.activeTurn = null;
         this.turns.leave();
       }
@@ -677,11 +664,14 @@ export class AgentSession {
         const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
         let response: AgentRunResponse;
         const early = steps === 0 && streaming ? this.takeEarly(request) : null;
-        this.takenEarly = early;
         try {
           response =
             streaming && this.streamLlm
-              ? yield* this.streamStep(early ? early.take(signal) : this.streamLlm(request), speech, signal)
+              ? yield* this.streamStep(
+                  early ? early.take(signal, () => this.streamLlm!(request)) : this.streamLlm(request),
+                  speech,
+                  signal,
+                )
               : await untilAborted(this.llm(request), signal);
         } finally {
           clearTimeout(timer);
@@ -1275,7 +1265,7 @@ export class AgentSession {
 
   private async runTool(toolCall: AgentToolCallRecord): Promise<ToolCallOutcome> {
     try {
-      return await this.runtime.callTool(toolCall.name, toolCall.input, this.takenEarly?.toolResult(toolCall.name, toolCall.input));
+      return await this.runtime.callTool(toolCall.name, toolCall.input);
     } catch (error) {
       // KEEP-JUSTIFIED: handler errors are already results (runtime.callTool);
       // this is a failure around the handler (e.g. the re-render). The model

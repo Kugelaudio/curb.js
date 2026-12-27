@@ -110,7 +110,7 @@ export const agent = defineAgent({
 |---|---|---|---|
 | `endOfTurn` | `"auto"`, `"pause"`, `kugelaudio.turn()` | `"auto"` | Who decides that the caller has finished. `auto`: the speech-to-text, the way it does best. `pause`: a pause of `pauseMs`, with any speech-to-text. `kugelaudio.turn()`: KugelTurn, with its options |
 | `pauseMs` | milliseconds | `300` | How long the caller must be silent before the turn can end. Curb's voice detector (Silero VAD) needs 200 ms to hear a pause, so a lower value acts as 200 |
-| `earlyRequest` | `true`, `false` | `false` | Send the model request while the caller pauses, before the turn is over ([Starting the reply early](#starting-the-reply-early)) |
+| `earlyRequest` | `true`, `false` | `false` | Send the model request before the turn is over ([Starting the reply early](#starting-the-reply-early)) |
 
 What each value does with each speech-to-text:
 
@@ -141,25 +141,14 @@ export default defineAgent({
 });
 ```
 
-With `earlyRequest`, Curb sends the turn's first model request as soon as what speech-to-text has
-heard stands still for 200 ms, and keeps the answer to itself. When the turn is over, it uses that
-answer if the request is still the same: the same words (case and punctuation aside) and the same
-context. Otherwise it throws the answer away and asks as usual. Until then the agent makes no
-sound, nothing enters the transcript and no tool runs.
+With `earlyRequest` and `kugelaudio.stt()`, Curb sends the turn's first model request on the
+speech-to-text's first final text, while the revised text is still to come, and keeps the answer
+to itself. When the turn is over, it uses that answer if the request is still the same, to the
+letter and with the same context. Otherwise it throws the answer away and asks as usual. Until
+then the agent makes no sound, nothing enters the transcript and no tool runs.
 
-The exception is a lookup you mark as such:
-
-```tsx
-<Tool name="find_slot" description="Free appointments on a day." schema={schema} readOnly onSubmit={findSlot} />
-```
-
-A `readOnly` tool may run as soon as the early answer asks for it, when every tool that answer
-calls is `readOnly`. Its result is recorded with the turn, or thrown away with the answer, so mark
-only an `onSubmit` that changes nothing. A tool with `confirm` never runs early.
-
-Thrown away requests still cost tokens, and a thrown away lookup still reached your system. It
-works on a call with a speech-to-text and a text model; speech-to-speech agents have no turn
-request to send early.
+A thrown-away request is cancelled, but the model provider may still bill it. Other
+speech-to-text providers send no first final, so the option does nothing with them.
 
 ### KugelTurn
 

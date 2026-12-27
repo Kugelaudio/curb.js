@@ -43,10 +43,9 @@ export type AgentTurnTaking = {
    * `VOICE_ENDPOINTING_MIN_MS`. The voice detector needs 200 ms to hear a pause, so a lower
    * value acts as 200. */
   pauseMs?: number;
-  /** Send the model request while the caller pauses, before the turn is over. Default off.
-   * Nothing is said, recorded or run until the turn is over (except `<Tool readOnly>` lookups),
-   * and an answer to words the caller added to is thrown away. Replies start sooner; thrown
-   * away requests still cost tokens. */
+  /** Send the model request on `kugelaudio.stt()`'s first final text, before the turn is over.
+   * Default off. Nothing is said, recorded or run until the turn is over; the answer is used only
+   * if the turn's request is the same. */
   earlyRequest?: boolean;
 };
 

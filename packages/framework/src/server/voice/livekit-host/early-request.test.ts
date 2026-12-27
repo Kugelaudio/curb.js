@@ -1,6 +1,6 @@
 import { stt } from "@livekit/agents";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createEarlyRequest, EARLY_REQUEST_SETTLE_MS } from "./early-request.js";
+import { describe, expect, it, vi } from "vitest";
+import { createEarlyRequest } from "./early-request.js";
 
 const { FINAL_TRANSCRIPT: FINAL, INTERIM_TRANSCRIPT: INTERIM } = stt.SpeechEventType;
 
@@ -13,44 +13,33 @@ function setup() {
   return { early, send, drop, hear };
 }
 
-beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
-
 describe("createEarlyRequest", () => {
-  it("sends once the heard words stand still, and not while they grow", () => {
+  it("sends on a turn's first final, not on the words still being heard", () => {
     const t = setup();
     t.hear(INTERIM, "book me");
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS - 1);
-    t.hear(INTERIM, "book me in");
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS - 1);
     expect(t.send).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+    t.early.firstFinal("book me in");
     expect(t.send.mock.calls).toEqual([["book me in"]]);
   });
 
-  it("keeps the request for the same words and drops it when the caller goes on", () => {
+  it("drops the request when the caller goes on, and asks again with all the turn's words", () => {
     const t = setup();
-    t.hear(INTERIM, "book me in");
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS);
-    t.drop.mockClear();
+    t.early.firstFinal("book me in");
     t.hear(FINAL, "Book me in.");
     expect(t.drop).not.toHaveBeenCalled();
-    t.hear(INTERIM, "on Friday");
+    t.hear(INTERIM, "on");
     expect(t.drop).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS);
+    t.early.firstFinal("on Friday");
     expect(t.send).toHaveBeenLastCalledWith("Book me in. on Friday");
   });
 
-  it("starts over once a turn took the words, and sends nothing after close", () => {
+  it("starts over once a turn took the words, and drops on close", () => {
     const t = setup();
     t.hear(FINAL, "Hello.");
     t.early.turnStarted();
-    t.hear(INTERIM, "and Monday");
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS);
+    t.early.firstFinal("and Monday");
     expect(t.send.mock.calls).toEqual([["and Monday"]]);
-    t.hear(INTERIM, "and Monday please");
     t.early.close();
-    vi.advanceTimersByTime(EARLY_REQUEST_SETTLE_MS);
-    expect(t.send).toHaveBeenCalledTimes(1);
+    expect(t.drop).toHaveBeenCalledTimes(1);
   });
 });

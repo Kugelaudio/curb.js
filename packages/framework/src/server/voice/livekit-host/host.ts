@@ -446,10 +446,18 @@ async function startCascadedCall(
   const early = turnTaking.earlyRequest
     ? createEarlyRequest({
         send: (text) =>
-          bundle.session.prefetch(text, (outcome) => logInfo("voice", `${options.roomName}: early request ${outcome}`)),
-        drop: () => bundle.session.dropPrefetch(),
+          bundle.session.prefetch(text, (outcome) =>
+            logInfo("voice", `${options.roomName}: early request ${JSON.stringify(outcome)}`),
+          ),
+        drop: () => bundle.session.dropPrefetch("caller-went-on"),
       })
     : undefined;
+  // Only Kugel's speech-to-text has a first final to send the request on.
+  const hearFirstFinals = <T extends object>(speech: T): T => {
+    if (early && "onFirstFinal" in speech) Object.assign(speech, { onFirstFinal: early.firstFinal });
+    return speech;
+  };
+  hearFirstFinals(stt);
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
@@ -510,8 +518,8 @@ async function startCascadedCall(
     initialAgent: agent,
     createAgent,
     build: {
-      stt: (descriptor) =>
-        buildVoiceStt({ descriptor, env, endOfTurn: turnTaking.endOfTurn }),
+      stt: async (descriptor) =>
+        hearFirstFinals(await buildVoiceStt({ descriptor, env, endOfTurn: turnTaking.endOfTurn })),
       tts: (descriptor) => buildVoiceTts({ descriptor, env }),
     },
     log: (message) => logInfo("voice", `${options.roomName}: ${message}`),
