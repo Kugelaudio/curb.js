@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSilenceFollowup, silenceFollowupDelayMs } from "./silence-followup.js";
+import { createSilenceFollowup, silenceFollowupDelayMs, skipFollowupDelayMs } from "./silence-followup.js";
 
 function followup(
   reply: () => void,
@@ -114,9 +114,39 @@ describe("createSilenceFollowup", () => {
   });
 });
 
+describe("an arm with its own delay", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("uses that delay instead of the call's", () => {
+    vi.useFakeTimers();
+    const reply = vi.fn();
+    followup(reply).arm(2500);
+    vi.advanceTimersByTime(2500);
+    expect(reply).toHaveBeenCalledOnce();
+  });
+});
+
 describe("silenceFollowupDelayMs", () => {
   it("reads VOICE_SILENCE_FOLLOWUP_MS, 6 s when unset", () => {
     expect(silenceFollowupDelayMs({})).toBe(6000);
     expect(silenceFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "2500" })).toBe(2500);
+  });
+});
+
+describe("skipFollowupDelayMs", () => {
+  it("checks in after 2.5 s on a skipped turn, so a request skipped by mistake is picked up", () => {
+    expect(skipFollowupDelayMs({}, false)).toBe(2500);
+  });
+
+  it("waits 15 s for a caller who asked for time", () => {
+    expect(skipFollowupDelayMs({}, true)).toBe(15000);
+  });
+
+  it("keeps VOICE_SILENCE_FOLLOWUP_MS, and 0 turns both off", () => {
+    expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "4000" }, false)).toBe(4000);
+    expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "20000" }, true)).toBe(20000);
+    expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "0" }, true)).toBe(0);
   });
 });

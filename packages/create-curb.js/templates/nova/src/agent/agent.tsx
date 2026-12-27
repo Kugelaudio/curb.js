@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, bookArena, freeTimes } from "./arena.js";
+import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeTimes } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -41,7 +41,7 @@ function Bookings() {
 
   return (
     <>
-      <Text>{`Games start on the hour, from ${START_TIMES[0]} to ${START_TIMES[START_TIMES.length - 1]}, every day. The big arena takes twelve players, the small one six.`}</Text>
+      <Text>{`Games start on the hour, from ${START_TIMES[0]} to ${START_TIMES[START_TIMES.length - 1]}, every day; a time that has passed cannot be booked. The big arena takes twelve players, the small one six.`}</Text>
       <Text>
         {bookings.length === 0
           ? "Nothing is booked on this call."
@@ -55,7 +55,7 @@ function Bookings() {
           name="check_free_times"
           description="List the free start times on a day for a group of a given size."
           onSubmit={(input) => {
-            const free = freeTimes(bookings, input.date, input.players);
+            const free = freeTimes(bookings, input.date, input.players, new Date());
             return { ok: true, message: free.length > 0 ? `Free on ${input.date}: ${free.join(", ")}.` : `Nothing is free on ${input.date}.` };
           }}
         />
@@ -64,7 +64,7 @@ function Bookings() {
           name="book_arena"
           description="Book a game at a free time, after the caller said yes to the day and time."
           onSubmit={(input) => {
-            const result = bookArena(bookings, input);
+            const result = bookArena(bookings, input, new Date());
             if (!result.ok) return result;
             add(result.booking);
             return { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` };
@@ -110,8 +110,8 @@ export const agent = defineAgent({
   app: App,
   // The exact opening line; no model call. "agent" would let the model word it.
   firstTurn: { say: () => "Nova here, the AI assistant at the arena. Who is playing tonight?" },
-  // Set the zone of your business, so "today" matches the caller.
-  // timeZone: "Europe/Berlin",
+  // The zone of your business, so "today" matches the caller (TIME_ZONE in arena.ts).
+  timeZone: TIME_ZONE,
   preview: {
     suggestedPrompts: ["Eight of us, around seven. It's Ben's birthday.", "What is free tomorrow?", "Yes, and make the cake chocolate."],
     chatPlaceholder: "When would you like to play?",

@@ -17,7 +17,7 @@ authored:
 |---|---|
 | LLM, speech-to-text, text-to-speech | `<Agent llm stt tts>`, overridden by the active `<Skill>` (see [Agents and skills](./agents-and-skills.md)) |
 | Who speaks first | `defineAgent({ firstTurn })`: `"user"` (the default), `"agent"`, or `{ say }` for exact words |
-| Endpointing and the silence check-in | `defineAgent({ turnTaking })`, or `VOICE_ENDPOINTING_MIN_MS` (300) in `.env`; `VOICE_ENDPOINTING_MAX_MS` (3000), `VOICE_SILENCE_FOLLOWUP_MS` (6000) in `.env` |
+| Endpointing and the silence check-in | `defineAgent({ turnTaking })`, or `VOICE_ENDPOINTING_MIN_MS` (300) in `.env`; `VOICE_ENDPOINTING_MAX_MS` (3000), `VOICE_SILENCE_FOLLOWUP_MS` (2500) in `.env` |
 | Azure segmentation silence | `azure.stt({ segmentationMs })` |
 | Anything else in the LiveKit session | `defineAgent({ pipeline })` ([Override the LiveKit pipeline](./livekit-pipeline.md)) |
 

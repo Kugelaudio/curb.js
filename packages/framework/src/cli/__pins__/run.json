@@ -345,7 +345,7 @@
               "context": [
                 "content: No tasks yet.",
                 "tool: end_call(goodbye*) [runtime]",
-                "tool: skip_turn() [runtime]",
+                "tool: skip_turn(asked_to_wait*) [runtime]",
                 "tool: add_task(title*) [global]",
                 "tool: send_summary(to*) [global]"
               ],
@@ -849,7 +849,7 @@
               "context": [
                 "content: Open tasks: milk.",
                 "tool: end_call(goodbye*) [runtime]",
-                "tool: skip_turn() [runtime]",
+                "tool: skip_turn(asked_to_wait*) [runtime]",
                 "tool: add_task(title*) [global]",
                 "tool: send_summary(to*) [global]"
               ],
@@ -1109,7 +1109,7 @@
               "context": [
                 "content: Open tasks: milk.",
                 "tool: end_call(goodbye*) [runtime]",
-                "tool: skip_turn() [runtime]",
+                "tool: skip_turn(asked_to_wait*) [runtime]",
                 "tool: add_task(title*) [global]",
                 "tool: send_summary(to*) [global]"
               ],
@@ -1662,7 +1662,7 @@
                 "content: No tasks yet.",
                 "content: Sent.",
                 "tool: end_call(goodbye*) [runtime]",
-                "tool: skip_turn() [runtime]",
+                "tool: skip_turn(asked_to_wait*) [runtime]",
                 "tool: add_task(title*) [global]",
                 "tool: send_summary(to*) [global]"
               ],
@@ -1940,7 +1940,7 @@
           "context": [
             "content: No tasks yet.",
             "tool: end_call(goodbye*) [runtime]",
-            "tool: skip_turn() [runtime]",
+            "tool: skip_turn(asked_to_wait*) [runtime]",
             "tool: add_task(title*) [global]",
             "tool: send_summary(to*) [global]"
           ],
@@ -2112,7 +2112,7 @@
           "context": [
             "content: Open tasks: milk.",
             "tool: end_call(goodbye*) [runtime]",
-            "tool: skip_turn() [runtime]",
+            "tool: skip_turn(asked_to_wait*) [runtime]",
             "tool: add_task(title*) [global]",
             "tool: send_summary(to*) [global]"
           ],
@@ -2395,7 +2395,7 @@
           "context": [
             "content: Open tasks: milk.",
             "tool: end_call(goodbye*) [runtime]",
-            "tool: skip_turn() [runtime]",
+            "tool: skip_turn(asked_to_wait*) [runtime]",
             "tool: add_task(title*) [global]",
             "tool: send_summary(to*) [global]"
           ],
@@ -2676,7 +2676,7 @@
             "content: No tasks yet.",
             "content: Sent.",
             "tool: end_call(goodbye*) [runtime]",
-            "tool: skip_turn() [runtime]",
+            "tool: skip_turn(asked_to_wait*) [runtime]",
             "tool: add_task(title*) [global]",
             "tool: send_summary(to*) [global]"
           ],

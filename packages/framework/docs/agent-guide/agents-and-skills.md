@@ -124,7 +124,7 @@ at runtime. They cover:
 - the answer first, details only when asked, at most one question per turn
 - numbers, dates and IDs in their normal written form, never spelled out phonetically
 - tools called without words, and one reply once their results are back
-- `skip_turn` when the caller says "wait" or "hold on", or is thinking out loud
+- `skip_turn` when the caller says "wait" or "hold on", or is only thinking out loud, never on a request
 - after an interruption, what the caller did not hear worked back in
 - on a live call, `end_call` with a short goodbye, never to escape a hard question
 
