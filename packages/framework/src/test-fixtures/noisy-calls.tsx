@@ -129,7 +129,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     });
     const fake = new stt.testing.FakeSTT();
     const stream = fake.streamCh.next();
-    const heard = async (text: string) => (await stream).value.sendFakeTranscript(text, true);
+    const heard = async (text: string, final = true) => (await stream).value.sendFakeTranscript(text, final);
     const agentVoice = new SilentTTS();
     agentVoice.ms = 5000;
     agentVoice.audio = replyAudio;
@@ -294,8 +294,14 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
           await ctx.heard("we moved it to Thursday");
           await ctx.relay.microphone(quietly(40, 420));
           expect(ctx.relay.count("audio_clear")).toBe(0);
-          await ctx.heard("Stopp.");
+          // The reply goes quiet at the first words speech-to-text has of it, and stays quiet until
+          // the final cuts it.
+          await ctx.heard("Stopp.", false);
           await waitFor(() => expect(ctx.relay.count("audio_clear")).toBeGreaterThan(0), 2000);
+          const sent = ctx.relay.voiceFrames;
+          await ctx.relay.microphone(pcm16(silence(400)));
+          expect(ctx.relay.voiceFrames).toBe(sent);
+          await ctx.heard("Stopp.");
           ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
           await ctx.relay.microphone(pcm16(silence(600)));
           await waitFor(() => expect(ctx.newTurns()).toEqual(["Stopp."]), TURN_MS);

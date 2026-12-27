@@ -23,6 +23,12 @@
 // sees it, unless it says to stop (below). Every other transcript goes through as it would without
 // the guard; no audio is muted, buffered or delayed.
 //
+// The guard never mutes, but where the call can hold its audio (echo-guard.ts) a sound over the
+// reply pauses it at once, and speech-to-text's words decide what happens to it: a stop word only
+// shows 0.7 s or so after it began, so a reply that waited for it would be heard to run on. The
+// guard says what the words are (`heardWords`): stop words keep the reply paused until their
+// final cuts it, and other words, or a final it drops, let it play on.
+//
 // Level cannot tell a caller who drops their voice to say "stop" from somebody across the room,
 // so what they said does: a final that is nothing but stop words ("Stopp", "warte mal", "hold
 // on") goes through at any level, and LiveKit stops the reply at it. A sentence with such a word
@@ -34,9 +40,13 @@
 // Known limits, to be tuned on real recordings:
 // - A caller who speaks much more quietly than they have so far, over the reply, is taken for
 //   someone further away, unless they only say to stop: the reply plays on and the final is
-//   dropped. A stop word stops the reply only at its final, a second or so after it was said.
+//   dropped. A stop word cuts the reply at its final, a second or so after it was said; only a
+//   call that can hold its audio (not a phone line or a plain LiveKit room) goes quiet before.
+// - A misheard first interim of two words or more resumes a reply that a stop word had paused.
 // - Stop words are known in English and German only.
 // - Somebody further away who says nothing but a stop word stops the reply too.
+// - Somebody further away talking over the reply pauses it until their words are known, about a
+//   second, and at most 1.5 s.
 // - Distant speech louder than the threshold interrupts and is answered.
 // - Interims are not held back; only finals are.
 
@@ -72,6 +82,13 @@ const STOP_WORDS = new Set(["stop", "stopp", "halt", "wait", "warte", "wart", "w
 const AROUND_STOP = new Set(["a", "one", "just", "it", "please", "hey", "no", "ok", "okay", "nein", "bitte", "mal", "kurz", "sie", "ein", "eine", "einen"]);
 
 const wordsOf = (text: string): string[] => text.toLowerCase().replace(/\b(hold|hang) on\b/g, "wait").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether `text` has enough besides stop words that no reply should stay paused for it: two words,
+ * since a first interim can mishear a short stop word as one other word. */
+const saysMore = (text: string): boolean => wordsOf(text).filter((word) => !STOP_WORDS.has(word) && !AROUND_STOP.has(word)).length >= 2;
+
+/** What a transcript's words mean for a reply paused while it was made. */
+export type HeardWords = "stop" | "other";
 
 /** Whether `text` says to stop and nothing else. */
 function asksToStop(text: string): boolean {
@@ -134,6 +151,8 @@ export function createNoiseGuard(
   /** Told the level of each window the detector calls speech while the agent's voice plays, for
    * the call's record. The guard does not know which reply is playing: the listener does. */
   overReplyLevel?: (level: ReplyLevel) => void,
+  /** Told what the words of a transcript mean for a paused reply (echo-guard.ts). */
+  heardWords?: (words: HeardWords) => void,
 ): NoiseGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
@@ -299,7 +318,10 @@ export function createNoiseGuard(
         if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) {
           // An empty one takes back what was shown: the echo guard found the agent's own voice.
           if (!text) stopWords = 0;
-          else if (asksToStop(text)) stopWords = Math.max(stopWords, wordsOf(text).length);
+          else if (asksToStop(text)) {
+            stopWords = Math.max(stopWords, wordsOf(text).length);
+            heardWords?.("stop");
+          } else if (saysMore(text)) heardWords?.("other");
         } else if (event.type === stt.SpeechEventType.START_OF_SPEECH) stopWords = 0;
         return [event];
       }
@@ -307,7 +329,9 @@ export function createNoiseGuard(
       const stop = asksToStop(text) || (words > 0 && words <= stopWords);
       stopWords = 0;
       // Judge every final, also one that goes through as a stop: the next is judged from here on.
-      return judgeFinal() || stop ? [event] : [];
+      if (judgeFinal() || stop) return [event];
+      heardWords?.("other");
+      return [];
     },
     close() {
       for (const close of closers.splice(0)) close();

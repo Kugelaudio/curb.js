@@ -326,13 +326,12 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
   afterEach(() => void vi.restoreAllMocks());
 
   /** A guard fed one detector window at a time, and when it held and released the reply. */
-  function listening(onPhone = false, holdForWords?: boolean) {
+  function listening(onPhone = false) {
     let clock = 0;
     const calls: string[] = [];
     const guard = createEchoGuard({
       onPhone: () => onPhone,
       now: () => clock,
-      holdForWords,
       playout: {
         hold: () => (calls.push(`hold ${clock}`), true),
         release: () => void calls.push(`release ${clock}`),
@@ -403,15 +402,51 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(heldMs()).toBeLessThanOrEqual(1536);
   });
 
-  it("does not wait for a transcript where something else rejects quiet voices", async () => {
-    const short = listening(false, false);
-    await short.windows(6, 0.9);
-    await short.windows(10, 0.1);
-    expect(short.calls).toHaveLength(2);
-    expect(short.heldMs()).toBeLessThan(400);
-    const endless = listening(false, false);
-    await endless.windows(60, 0.9);
-    expect(endless.heldMs()).toBeLessThanOrEqual(1024);
+  // With the noise guard on, speech-to-text's words decide what becomes of a held reply.
+  it("keeps a reply held for stop words until their final cuts it, three seconds at most", async () => {
+    const { calls, windows, guard, heldMs } = listening();
+    await windows(6, 0.9);
+    await windows(15, 0.1);
+    guard.heardWords("stop");
+    await windows(60, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(20, 0.1);
+    expect(heldMs()).toBeGreaterThanOrEqual(3000);
+    expect(heldMs()).toBeLessThanOrEqual(3032);
+  });
+
+  it("lets a held reply play on at once for other words, and not hold it again for the same sound", async () => {
+    const { calls, windows, guard } = listening();
+    await windows(20, 0.9);
+    guard.heardWords("other");
+    expect(calls).toEqual(["hold 32", "release 640"]);
+    await windows(20, 0.9);
+    expect(calls).toHaveLength(2);
+    await windows(10, 0.1);
+    await windows(1, 0.9);
+    expect(calls[2]).toMatch(/^hold /);
+  });
+
+  it("holds a reply for stop words that no sound held, also after two empty holds", async () => {
+    const { calls, windows, guard } = listening();
+    for (let i = 0; i < 2; i++) {
+      await windows(2, 0.9);
+      await windows(12, 0.1);
+    }
+    calls.length = 0;
+    await windows(2, 0.9);
+    expect(calls).toEqual([]);
+    guard.heardWords("stop");
+    expect(calls).toEqual([expect.stringMatching(/^hold /)]);
+    guard.close();
+  });
+
+  it("does nothing for words on a phone call, or for other words while the reply plays", () => {
+    const phone = listening(true);
+    phone.guard.heardWords("stop");
+    const playing = listening();
+    playing.guard.heardWords("other");
+    expect([...phone.calls, ...playing.calls]).toEqual([]);
   });
 
   it.each([
