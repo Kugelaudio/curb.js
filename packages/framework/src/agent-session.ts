@@ -71,6 +71,15 @@ export { normalizeLlmPunctuation } from "./llm/punctuation.js";
 export const GREETING_STAYS_OPEN =
   "Not run: the call has just opened and the caller has not said anything yet. Finish your greeting and let them answer.";
 
+/** The answer to a call that follows, in one step, a tool whose line the caller is about to hear. */
+const WAITS_FOR_ANSWER =
+  "Not run: the caller is only now hearing what the previous tool said. Call this after they have answered.";
+
+/** What two sources want said at the end of one turn, in order. */
+function joinLines(first: string | undefined, second: string | undefined): string | undefined {
+  return first === undefined ? second : second === undefined ? first : `${first} ${second}`;
+}
+
 /**
  * Pluggable LLM transport. The preview injects a `fetch("/api/agent")` client;
  * tests inject a mock. The session itself never touches the network or React.
@@ -689,10 +698,10 @@ export class AgentSession {
           if (skill) yield { type: "skill", ...skill };
         }
         yield* this.blocks.events();
-        const closing = outcome.held?.readBack ?? outcome.goodbye;
+        const closing = joinLines(outcome.say, outcome.held?.readBack ?? outcome.goodbye);
         if (closing !== undefined) {
-          // The turn ends with the held action's question, or the goodbye of the end_call that
-          // ran, word for word, as its own step. Said only now: a cancelled turn says neither, and
+          // The turn ends with a tool's own `say` line, the held action's question, or the goodbye
+          // of the end_call that ran, word for word, as its own step. Said only now: a cancelled turn says neither, and
           // input that arrived before the question is said never answers it. On a voice host the
           // question is heard once it played to its end, and the call hangs up once the goodbye did.
           controller.signal.throwIfAborted();
@@ -704,7 +713,7 @@ export class AgentSession {
           // A goodbye whose first sentences the step already said (the model wrote it as text
           // too) goes on from there; one that was said to its end adds nothing. A read-back
           // is always asked in full: it is the question the caller answers.
-          const line = outcome.held ? closing : speech.unheard(closing);
+          const line = outcome.held || outcome.say !== undefined ? closing : speech.unheard(closing);
           if (line) {
             const delta = speech.line(line);
             messages = this.keepSpokenText(messages, speech.stepText);
@@ -931,6 +940,8 @@ export class AgentSession {
     toolCalls: ExecutedCall[];
     /** The action this step held: the turn ends asking the caller about it. */
     held?: HeldCall;
+    /** The line a tool of this step said ({@link ToolResult.say}): the turn ends with it. */
+    say?: string;
     /** The goodbye of the end_call this step ran: the turn ends saying it. */
     goodbye?: string;
   }> {
@@ -971,6 +982,7 @@ export class AgentSession {
 
     let held: HeldCall | undefined;
     let goodbye: string | undefined;
+    let say: string | undefined;
     // end_call runs after every other call of its step, and only when all of them went through:
     // a refused or failed call is the model's to correct, or to tell the caller about, before
     // the call ends. Results are recorded in the order the model wrote the calls.
@@ -988,7 +1000,7 @@ export class AgentSession {
       const confirms = this.runtime.confirms(toolCall.name);
       const refusal = toolCall.invalid
         ? undefined
-        : (this.refusal(toolCall.name, asksCaller, greets, held) ??
+        : (this.refusal(toolCall.name, asksCaller, greets, held, say) ??
           (toolCall.name === END_CALL_TOOL_NAME && failed.length > 0 ? callStaysOpenAfter(failed) : undefined));
       if (refusal) toolCall = { ...toolCall, invalid: refusal };
       let outcome: ToolCallOutcome;
@@ -1010,6 +1022,7 @@ export class AgentSession {
       // Refused (invalid input, CALL_STAYS_OPEN, GREETING_STAYS_OPEN, or a call of its step that
       // failed), an end_call hung up nothing and says nothing.
       if (ok && toolCall.name === END_CALL_TOOL_NAME) goodbye ??= endCallGoodbye(toolCall.input);
+      if (ok && !confirms) say ??= outcome.result.say?.trim() || undefined;
       ran[index] = {
         toolCall,
         published,
@@ -1036,10 +1049,11 @@ export class AgentSession {
     // into another step.
     return {
       messages: next,
-      done: staysSilent || goodbye !== undefined || held !== undefined,
+      done: staysSilent || goodbye !== undefined || held !== undefined || say !== undefined,
       toolCalls: executed,
       ...(held ? { held } : {}),
       ...(goodbye ? { goodbye } : {}),
+      ...(say ? { say } : {}),
     };
   }
 
@@ -1047,11 +1061,13 @@ export class AgentSession {
    * `confirm` tool, so the call stays open. `greets`: the turn is the greeting of an inbound
    * call, which the caller has not answered yet, so it stays open too. `held`: the step
    * already holds an action. */
-  private refusal(name: string, asksCaller: boolean, greets: boolean, held: HeldCall | undefined): string | undefined {
+  private refusal(name: string, asksCaller: boolean, greets: boolean, held: HeldCall | undefined, say?: string): string | undefined {
     if (!this.runtime.toolDefinition(name)) return `Unknown tool "${name}". Call only the tools you currently have.`;
     if (asksCaller && name === END_CALL_TOOL_NAME) return CALL_STAYS_OPEN;
     if (greets && name === END_CALL_TOOL_NAME) return GREETING_STAYS_OPEN;
     if (held && this.runtime.confirms(name)) return oneQuestionAtATime(held);
+    // What follows a said line waits for the caller to have heard it and answered.
+    if (say !== undefined) return WAITS_FOR_ANSWER;
     return undefined;
   }
 
