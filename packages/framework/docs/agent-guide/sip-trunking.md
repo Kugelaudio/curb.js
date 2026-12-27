@@ -169,12 +169,17 @@ npm run handover     # beside it, in a second terminal or container
 - **The audio stays on your LiveKit server.** The handover process connects the caller's room with
   the colleague's line for as long as they talk, so stopping it hard ends those calls. On `SIGTERM` it
   waits for them. A second signal hangs up.
+- **A handover that died is cleaned up.** Every handover looks for lines whose process is gone, and
+  hangs them up together with the callers left alone, within a minute of starting. It does not matter
+  which host or container it ran on, and the lines of other live handovers stay.
 - **Nobody else can be dialled.** A number outside `HANDOVER_ALLOWED_TARGETS` is refused with
   `target_not_allowed`, whatever the caller talks the agent into.
 - **Health is readiness.** `/health` answers 503 while the worker is not reachable. Do not restart the
   process for it: that would cut running calls.
 
-The example's `Dockerfile` builds one image for the worker, the handover and the setup.
+The example's `Dockerfile` builds one image for the worker, the handover and the setup. In a
+container, start the handover with `node --import tsx src/handover/main.ts`: `npm run` does not pass
+`SIGTERM` on, so stopping the container would cut running calls.
 
 Calls the agent starts itself are not part of this example ([Outbound calls](./outbound-calls.md)).
 

@@ -7,7 +7,6 @@
  * A second signal hangs up and exits at once.
  */
 import { createServer } from "node:http";
-import { hostname } from "node:os";
 import { dispose } from "@livekit/rtc-node";
 import pkg from "../../package.json" with { type: "json" };
 import { exitWithProblems } from "../sip/settings";
@@ -20,6 +19,8 @@ const read = readHandoverSettings(process.env, pkg.name);
 if (!read.ok) exitWithProblems("The handover is not configured", read.problems);
 const { settings } = read;
 
+/** How often to look for lines a dead handover left. */
+const SWEEP_MS = 15_000;
 const log = (message: string) => console.log(`handover: ${message}`);
 const { host, port } = settings.health;
 const worker = createWorkerClient({ url: settings.managementUrl, token: settings.managementToken, log });
@@ -28,7 +29,6 @@ const telephony = createLiveKitTelephony({
   apiUrl: settings.sip.livekitApiUrl,
   apiKey: settings.sip.livekitApiKey,
   apiSecret: settings.sip.livekitApiSecret,
-  instance: `${hostname()}-${port}`,
   log,
 });
 const transfers = createTransfers({ telephony, send: worker.send, allowedTargets: settings.allowedTargets, log });
@@ -59,7 +59,7 @@ async function exit(code: number): Promise<never> {
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     if (draining) {
-      void telephony.cleanUp().finally(() => exit(1));
+      void telephony.hangUp().finally(() => exit(1));
       return;
     }
     draining = true;
@@ -72,5 +72,11 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   });
 }
 
-await telephony.cleanUp().catch((error: unknown) => log(`could not look for lines left by an earlier run: ${error instanceof Error ? error.message : String(error)}`));
+// Now and then again: LiveKit needs a while to notice that an earlier run is gone.
+const sweep = (): Promise<unknown> =>
+  telephony
+    .sweep()
+    .catch((error: unknown) => log(`could not look for lines left by an earlier run: ${error instanceof Error ? error.message : String(error)}`))
+    .finally(() => setTimeout(sweep, SWEEP_MS));
+void sweep();
 void worker.follow(transfers.onRecord, stop.signal);

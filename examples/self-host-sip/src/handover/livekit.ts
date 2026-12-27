@@ -29,6 +29,12 @@ const MAX_DELAY_MS = 150;
 const MAX_CALL_SECONDS = 4 * 60 * 60;
 /** The agent takes a participant with this prefix in the call's room for the person who answered. */
 const PERSON_PREFIX = "sip_transfer-";
+const LINE_PREFIX = "handover-";
+/** This process's own participant in a line's room. It is there for as long as the process runs. */
+const ownerOf = (transferId: string) => `handover-${transferId}`;
+const consultRoom = (transferId: string) => `consult-${transferId}`;
+/** How long a line's room outlives the person in it, so a sweep still finds the caller of a dead handover. */
+const LINE_DEPARTURE_SECONDS = 10 * 60;
 
 export interface LiveKitTelephonyOptions {
   /** The server's WebSocket URL, for this process and for the agent's consultation ticket. */
@@ -37,8 +43,6 @@ export interface LiveKitTelephonyOptions {
   apiUrl: string;
   apiKey: string;
   apiSecret: string;
-  /** Tells this process's rooms from another's, and stays the same when it restarts. */
-  instance: string;
   log: (message: string) => void;
 }
 
@@ -115,12 +119,87 @@ export function dialOutcome(error: unknown): DialOutcome {
   return rangOut || code === "deadline_exceeded" || name === "TimeoutError" ? "no_answer" : "failed";
 }
 
+/** Hangs up lines from the server's side, also those of a process that is gone. */
+export function createLineCleanup(rooms: Pick<RoomServiceClient, "listRooms" | "listParticipants" | "removeParticipant" | "deleteRoom">, log: (message: string) => void) {
+  const remove = (room: string) => rooms.deleteRoom(room).catch(() => undefined);
+  /** Line rooms the last sweep found without their owner. */
+  let ownerless = new Set<string>();
+
+  async function endCallWithoutAgent(callRoom: string): Promise<void> {
+    try {
+      const present = await rooms.listParticipants(callRoom);
+      // The server's participant kinds are numbers of the same enum.
+      if (present.length > 0 && !present.some((participant) => Number(participant.kind) === ParticipantKind.AGENT)) await remove(callRoom);
+    } catch {
+      // The room is gone already.
+    }
+  }
+
+  /** What a line's room is for, or nothing when the room is not a line. */
+  function lineOf(room: { name: string; metadata: string }): { transferId: string; callRoom: string } | undefined {
+    if (!room.name.startsWith(LINE_PREFIX)) return undefined;
+    try {
+      const { transferId, callRoom } = JSON.parse(room.metadata) as { transferId?: unknown; callRoom?: unknown };
+      return typeof transferId === "string" && typeof callRoom === "string" ? { transferId, callRoom } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function hangUp(lineRoom: string, { transferId, callRoom }: { transferId: string; callRoom: string }): Promise<void> {
+    await remove(consultRoom(transferId));
+    await rooms.removeParticipant(callRoom, `${PERSON_PREFIX}${transferId}`).catch(() => undefined);
+    await endCallWithoutAgent(callRoom);
+    // Last: the next sweep finds the line again if this process dies on the way.
+    await remove(lineRoom);
+  }
+
+  return {
+    remove,
+    endCallWithoutAgent,
+
+    /** Hang up these lines now. */
+    async hangUp(lineRooms: string[]): Promise<void> {
+      // An empty list would ask for every room.
+      if (lineRooms.length === 0) return;
+      for (const room of await rooms.listRooms(lineRooms)) {
+        const line = lineOf(room);
+        if (line) await hangUp(room.name, line);
+      }
+    },
+
+    /**
+     * Hang up the lines whose handover is gone, whatever host it ran on. A line counts as left
+     * behind when two sweeps in a row find its owner missing, so one that is just being opened,
+     * or reconnecting, stays.
+     */
+    async sweep(): Promise<void> {
+      const missing = new Set<string>();
+      for (const room of await rooms.listRooms()) {
+        const line = lineOf(room);
+        if (!line) continue;
+        const present = await rooms.listParticipants(room.name).catch(() => undefined);
+        if (!present || present.some((participant) => participant.identity === ownerOf(line.transferId))) continue;
+        if (!ownerless.has(room.name)) {
+          missing.add(room.name);
+          continue;
+        }
+        log(`hanging up a line left by an earlier run: ${room.name}`);
+        await hangUp(room.name, line);
+      }
+      ownerless = missing;
+    },
+  };
+}
+
 export function createLiveKitTelephony(options: LiveKitTelephonyOptions) {
   const { url, apiUrl, apiKey, apiSecret, log } = options;
   const rooms = new RoomServiceClient(apiUrl, apiKey, apiSecret);
   const sip = new SipClient(apiUrl, apiKey, apiSecret);
-  const linePrefix = `handover-${options.instance.replace(/[^a-zA-Z0-9-]/g, "-")}-`;
-  const consultRoom = (transferId: string) => `consult-${transferId}`;
+  const cleanup = createLineCleanup(rooms, log);
+  const { remove, endCallWithoutAgent } = cleanup;
+  /** The line rooms this process has open. */
+  const open = new Set<string>();
 
   async function token(room: string, identity: string, kind?: "agent"): Promise<string> {
     const access = new AccessToken(apiKey, apiSecret, { identity, ttl: "10m" });
@@ -149,21 +228,9 @@ export function createLiveKitTelephony(options: LiveKitTelephonyOptions) {
     await leg.room.disconnect().catch(() => undefined);
   }
 
-  const remove = (room: string) => rooms.deleteRoom(room).catch(() => undefined);
-
-  async function endCallWithoutAgent(callRoom: string): Promise<void> {
-    try {
-      const present = await rooms.listParticipants(callRoom);
-      // The server's participant kinds are numbers of the same enum.
-      if (present.length > 0 && !present.some((participant) => Number(participant.kind) === ParticipantKind.AGENT)) await remove(callRoom);
-    } catch {
-      // The room is gone already.
-    }
-  }
-
-  const telephony: Telephony & { cleanUp(): Promise<void> } = {
+  const telephony: Telephony & { sweep(): Promise<void>; hangUp(): Promise<void> } = {
     async openLine({ transferId, callRoom, consult }) {
-      const lineRoom = `${linePrefix}${transferId}`;
+      const lineRoom = `${LINE_PREFIX}${transferId}`;
       const target = `line-${transferId}`;
       let personLeft!: () => void;
       let callerLeft!: () => void;
@@ -180,6 +247,7 @@ export function createLiveKitTelephony(options: LiveKitTelephonyOptions) {
         await leave(consultation);
         // Deleting the room is what hangs up, also a number that is still ringing.
         await remove(lineRoom);
+        open.delete(lineRoom);
         await leave(line);
         if (consult) await remove(consultRoom(transferId));
       };
@@ -196,9 +264,10 @@ export function createLiveKitTelephony(options: LiveKitTelephonyOptions) {
       };
 
       try {
-        await rooms.createRoom({ name: lineRoom, emptyTimeout: 60, departureTimeout: 5, metadata: JSON.stringify({ transferId, callRoom }) });
+        open.add(lineRoom);
+        await rooms.createRoom({ name: lineRoom, emptyTimeout: 60, departureTimeout: LINE_DEPARTURE_SECONDS, metadata: JSON.stringify({ transferId, callRoom }) });
         if (consult) await rooms.createRoom({ name: consultRoom(transferId), emptyTimeout: 120, departureTimeout: 5 });
-        line = await join(lineRoom, `handover-${transferId}`, (participant) => participant.identity === target, "agent");
+        line = await join(lineRoom, ownerOf(transferId), (participant) => participant.identity === target, "agent");
       } catch (error) {
         await close();
         throw error;
@@ -271,22 +340,10 @@ export function createLiveKitTelephony(options: LiveKitTelephonyOptions) {
 
     endCallWithoutAgent,
 
-    /** Hang up what a crashed run of this instance left behind. */
-    async cleanUp() {
-      for (const room of await rooms.listRooms()) {
-        if (!room.name.startsWith(linePrefix)) continue;
-        log(`hanging up a line left by an earlier run: ${room.name}`);
-        await remove(room.name);
-        try {
-          const { transferId, callRoom } = JSON.parse(room.metadata) as { transferId: string; callRoom: string };
-          await remove(consultRoom(transferId));
-          await rooms.removeParticipant(callRoom, `${PERSON_PREFIX}${transferId}`).catch(() => undefined);
-          await endCallWithoutAgent(callRoom);
-        } catch {
-          // Not a line this version made.
-        }
-      }
-    },
+    sweep: cleanup.sweep,
+
+    /** Hang up every line this process has open. */
+    hangUp: () => cleanup.hangUp([...open]),
   };
   return telephony;
 }

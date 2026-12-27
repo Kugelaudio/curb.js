@@ -65,7 +65,14 @@ export function createWorkerClient(options: WorkerClientOptions) {
       connected = true;
       const decoder = new TextDecoder();
       let rest = "";
-      for await (const chunk of response.body) {
+      const reader = response.body.getReader();
+      // Node 22 does not always end a pending read when the fetch is aborted: cancel it too.
+      const cancel = () => void reader.cancel().catch(() => undefined);
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
+      for (;;) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
         clearTimeout(timer);
         timer = setTimeout(() => silence.abort(), silenceMs);
         const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");

@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { SipCallError } from "livekit-server-sdk";
-import { dialOutcome } from "./livekit";
+import { createLineCleanup, dialOutcome } from "./livekit";
 import { readHandoverSettings, resolveTarget } from "./settings";
 import { createTransfers, type DialOutcome, type Line } from "./transfers";
 import { createWorkerClient, type HostMessage, type JournalRecord } from "./worker-events";
@@ -268,4 +268,43 @@ test("the event stream is read again after a cut, also from a worker that droppe
   assert.equal(client.connected(), false);
   server.close();
   server.closeAllConnections();
+});
+
+test("a stream that goes silent is dropped and opened again", async () => {
+  let requests = 0;
+  const stop = new AbortController();
+  const server = createServer((_request, response) => {
+    if (++requests === 2) stop.abort();
+    response.writeHead(200).write('{"ping":1}\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = createWorkerClient({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: "token", log: () => undefined, silenceMs: 50, retryMs: 1 });
+  await client.follow(() => undefined, stop.signal);
+  assert.equal(requests, 2);
+  server.close();
+  server.closeAllConnections();
+});
+
+test("only a line whose handover is gone is hung up, and not at the first look", async () => {
+  const line = (transferId: string) => ({ name: `handover-${transferId}`, metadata: JSON.stringify({ transferId, callRoom: `call-${transferId}` }) });
+  const listed = [line("dead"), line("live"), { name: "handover-other-app", metadata: "" }];
+  const present: Record<string, { identity: string; kind: number }[]> = {
+    "handover-dead": [{ identity: "line-dead", kind: 3 }],
+    "handover-live": [{ identity: "handover-live", kind: 4 }],
+    "call-dead": [{ identity: "caller", kind: 3 }],
+  };
+  const done: string[] = [];
+  const cleanup = createLineCleanup(
+    {
+      listRooms: async () => listed as never,
+      listParticipants: async (room) => (present[room] ?? []) as never,
+      removeParticipant: async (room, identity) => void done.push(`remove ${identity} from ${room}`),
+      deleteRoom: async (room) => void done.push(`delete ${room}`),
+    },
+    () => undefined,
+  );
+  await cleanup.sweep();
+  assert.deepEqual(done, []);
+  await cleanup.sweep();
+  assert.deepEqual(done, ["delete consult-dead", "remove sip_transfer-dead from call-dead", "delete call-dead", "delete handover-dead"]);
 });

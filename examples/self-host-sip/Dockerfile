@@ -1,6 +1,7 @@
 # One image for the three processes of this project:
 #   worker     (default)
-#   handover   npm run handover
+#   handover   node --import tsx src/handover/main.ts
+#              (not through npm run, which does not pass SIGTERM on and so cuts running calls)
 #   setup      npm run sip:setup      once, and again when a setting changes
 #
 # Build it from a copy of this project outside the Curb repository. There, first take Curb from npm
