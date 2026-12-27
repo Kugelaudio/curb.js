@@ -552,6 +552,17 @@ export class KugelSpeechStream extends stt.SpeechStream {
     logInfo("voice", `stt turn ended by the voice detector; next socket open after ${Math.round(performance.now() - at)} ms`);
   }
 
+  /**
+   * LiveKit reports a retryable refusal only after the stream's last try, seconds later. The call
+   * needs each one to tell a caller in time (`failed-call.ts`).
+   */
+  private reportRefusal(error: unknown): void {
+    if (!(error instanceof APIStatusError) || !error.retryable) return;
+    // An `error` event nobody listens to would throw.
+    if (this.plugin.listenerCount("error") === 0) return;
+    this.plugin.emit("error", { type: "stt_error", timestamp: Date.now(), label: this.plugin.label, error, recoverable: true });
+  }
+
   protected async run(): Promise<void> {
     // LiveKit may run this again after a retryable failure: start each attempt clean.
     this.failure = null;
@@ -559,7 +570,10 @@ export class KugelSpeechStream extends stt.SpeechStream {
     const endsTurns = this.config.sessionEndsTurn === true;
     let pending = Buffer.alloc(0);
     try {
-      this.link = await this.connect();
+      this.link = await this.connect().catch((error: unknown) => {
+        this.reportRefusal(error);
+        throw error;
+      });
       logInfo("voice", "kugel stt stream started");
       for await (const item of this.input) {
         if (this.failure) throw this.failure;

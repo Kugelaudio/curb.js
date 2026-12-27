@@ -79,6 +79,7 @@ import { callTraceOf } from "../../../call-trace.js";
 import { traceCall } from "../call-tracing.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
+import { tellCallerCallFailed, watchFailedCall } from "./failed-call.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
@@ -511,8 +512,15 @@ async function startCascadedCall(
   // a FINAL closes the current user debug clip (one clip per user message).
   session.on(voice.AgentSessionEventTypes.Close, silence.stop);
   session.on(voice.AgentSessionEventTypes.Close, echo.close);
+  const failed = watchFailedCall({
+    session,
+    events: voice.AgentSessionEventTypes,
+    roomName: options.roomName,
+    reporter: options.reporter,
+  });
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
     silence.cancel();
+    failed.callerTranscribed();
     if (event.isFinal) {
       finalsSeen += 1;
       clips.finish("user");
@@ -565,7 +573,7 @@ async function startCascadedCall(
   // into its event loop and could end every call this process serves, and once the session starts, where a throw (a
   // `firstTurn: { say }` function that returns no line) would fail a call that can go on.
   const openCall = (step: () => void = () => opening.update()) => runOpeningStep(step, options);
-  room.onParticipantConnected(() => openCall());
+  room.onParticipantConnected(() => (failed.failed() ? failed.end() : openCall()));
   // A caller already in the room is on the conversation before anything else can run.
   openCall();
 
@@ -695,6 +703,7 @@ async function startCascadedCall(
     });
   });
 
+  failed.sessionStarting();
   await room.startSession({
     session,
     agent,
@@ -723,7 +732,7 @@ async function startCascadedCall(
     minSpeechMs: interruption?.minDuration ?? null,
     noiseGuard: noise !== null,
   });
-  openCall(() => opening.sessionStarted());
+  if (!failed.failed()) openCall(() => opening.sessionStarted());
   logInfo("voice", `voice agent joined call ${options.roomName}`);
   // Follow the conversation's provider settings from here on, and catch up once in case
   // they moved between building the providers and starting the session.
@@ -848,6 +857,19 @@ async function startCascadedCall(
     attachTransferAudio(bundle.runtime.info, null);
     attachWarmTransferHost(bundle.runtime.info, null);
     cuts.callEnding();
+    if (failed.failed() && leaving === null && callerSide(room.participants()).length > 0) {
+      // Nothing else is heard or said from here: not a greeting still playing either.
+      session?.input.setAudioEnabled(false);
+      session?.output.setAudioEnabled(false);
+      await tellCallerCallFailed({
+        settings: bundle.runtime.settings,
+        env,
+        given: options.providers?.tts,
+        transferAudio,
+        roomName: options.roomName,
+        reporter: options.reporter,
+      });
+    }
     const results = await releaseCall();
     if (leaving === null) logInfo("voice", `voice agent left call ${options.roomName}`);
     options.onClosed?.();
@@ -860,6 +882,10 @@ async function startCascadedCall(
       logError("voice", `failed to close room ${options.roomName}: ${detail}`);
     });
   };
+
+  failed.onEnd(() => {
+    if (callerSide(room.participants()).length > 0) closeFromRoom();
+  });
 
   // The model's own hang-up: `end_call` exists in the compiled context only
   // while it is registered, so it appears with this call and leaves with it.
