@@ -604,6 +604,14 @@ test("a repo checkout links the sibling framework", (t) => {
 
 // The business templates lay their own src/agent, context and README over templates/default, so
 // the shared files (AGENTS.md, package.json, tsconfig, .mcp.json) exist once.
+textTest("--template nova boosts headcounts on Kugel Ear, and drops them with another STT", (t) => {
+  const read = (project) => readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
+  assert.match(read(scaffold(t, ["--template", "nova"])), /kugelaudio\.stt\(\{ language: "en", boostedPhrases: \["two of us", [^\]]*"twelve of us"\] \}\)/);
+  const other = read(scaffold(t, ["--template", "nova", "--stt", "deepgram"]));
+  assert.match(other, /stt=\{deepgram\.stt\(\)\}/);
+  assert.doesNotMatch(other, /boostedPhrases:/);
+});
+
 for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
   textTest(`--template ${name} scaffolds ${agentName} on the KugelAudio defaults, with no trace of Juno`, (t) => {
     const project = scaffold(t, ["--template", name]);
@@ -611,7 +619,7 @@ for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
     assert.match(agent, new RegExp(`You are ${agentName},`));
     assert.match(
       agent,
-      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en" \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
+      /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en"(, boostedPhrases: \[[^\]]*\])? \}\)\} tts=\{kugelaudio\.tts\(\)\}>/,
     );
     assert.deepEqual(readJson(join(project, "package.json")).curb.requiredRuntimeSecrets, ["KUGELAUDIO_API_KEY"]);
     assert.deepEqual([...symlinks(project)], []);
