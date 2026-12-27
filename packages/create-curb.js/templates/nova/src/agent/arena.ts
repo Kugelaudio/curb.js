@@ -86,7 +86,7 @@ export function freeList(bookings: Booking[], now: Date, days = 8): string {
   return `Free start times right now:\n${lines.join("\n")}`;
 }
 
-/** "17:00" as it is said: "5 pm". */
+/** An hour on the 24-hour clock as it is said: in the morning or afternoon. */
 function spokenTime(time: string): string {
   const hour = Number(time.slice(0, 2));
   return `${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
