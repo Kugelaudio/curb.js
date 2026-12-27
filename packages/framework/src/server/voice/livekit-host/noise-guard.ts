@@ -11,8 +11,8 @@
 // speech has lasted, and LiveKit lets the reply play on.
 //
 // The threshold follows the caller. Each final the guard lets through is a turn of theirs, and
-// the median level of its speech joins a running estimate of how loud they speak (the mean of the
-// last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
+// the median level of the windows in it that are speech joins a running estimate of how loud they
+// speak (the mean of the last `CALLER_TURNS` turns). The threshold is that estimate less `marginDb`, and never above
 // `minLevelDb`: a caller who has spoken at -25 dBFS before still stops the reply at -25 dBFS, and
 // before their first turn the threshold is `minLevelDb`.
 //
@@ -20,14 +20,35 @@
 // it: if no `minSpeechMs` of it over the reply reached the threshold and the detector heard no
 // speech start in it while the reply was not playing, nobody near the phone said it (a colleague
 // across the room over the reply, then silence or room tone until the final), and the agent never
-// sees it. Every other transcript goes through as it would without the guard; no audio is muted,
-// buffered or delayed.
+// sees it, unless it says to stop (below). Every other transcript goes through as it would without
+// the guard; no audio is muted, buffered or delayed.
+//
+// The guard never mutes, but where the call can hold its audio (echo-guard.ts) a sound over the
+// reply pauses it at once, and speech-to-text's words decide what happens to it: a stop word only
+// shows 0.7 s or so after it began, so a reply that waited for it would be heard to run on. The
+// guard says what the words are (`heardWords`): stop words keep the reply paused until their
+// final cuts it, and other words, or a final it drops, let it play on.
+//
+// Level cannot tell a caller who drops their voice to say "stop" from somebody across the room,
+// so what they said does: a final that is nothing but stop words ("Stopp", "warte mal", "hold
+// on") goes through at any level, and LiveKit stops the reply at it. A sentence with such a word
+// in it does not. Speech-to-text can hear a short word right at first and wrong later (Kugel
+// hears "Warte" and then writes "Valter", in the last interim already), so any interim of the
+// same speech that was only stop words counts too, when the final has no more words than it.
+// Such a final is no turn to learn the caller's level from.
 //
 // Known limits, to be tuned on real recordings:
 // - A caller who speaks much more quietly than they have so far, over the reply, is taken for
-//   someone further away: the reply plays on and the final is dropped.
+//   someone further away, unless they only say to stop: the reply plays on and the final is
+//   dropped. A stop word cuts the reply at its final, a second or so after it was said; only a
+//   call that can hold its audio (not a phone line or a plain LiveKit room) goes quiet before.
+// - A misheard first interim of two words or more resumes a reply that a stop word had paused.
+// - Stop words are known in English and German only.
+// - Somebody further away who says nothing but a stop word stops the reply too.
+// - Somebody further away talking over the reply, or a babble of voices, pauses it until words are
+//   known, at most 1 s while the sound goes on and 1.5 s for a short one that has ended.
 // - Distant speech louder than the threshold interrupts and is answered.
-// - Interims are not judged; only finals are.
+// - Interims are not held back; only finals are.
 
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
@@ -49,8 +70,31 @@ export const CALLER_MARGIN_DB = 7;
 const CALLER_TURNS = 5;
 /** Windows kept since the last final for the level of the caller's turn: 32 s of them. */
 const SPAN_WINDOWS = 1000;
+/** A window whose speech probability is above this is speech. The others a detector counts into a
+ * stretch of speech are its pauses and trailing silence, which say nothing of how loud someone is. */
+const VOICED_PROBABILITY = 0.5;
 /** Windows kept from before the detector confirms speech, which it counts into the speech. */
 const RECENT_WINDOWS = 16;
+
+/** The words that tell the agent to stop, in English and German. */
+const STOP_WORDS = new Set(["stop", "stopp", "halt", "wait", "warte", "wart", "warten", "moment", "second", "sec", "minute", "sekunde"]);
+/** The words people put around one. */
+const AROUND_STOP = new Set(["a", "one", "just", "it", "please", "hey", "no", "ok", "okay", "nein", "bitte", "mal", "kurz", "sie", "ein", "eine", "einen"]);
+
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/\b(hold|hang) on\b/g, "wait").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether `text` has enough besides stop words that no reply should stay paused for it: two words,
+ * since a first interim can mishear a short stop word as one other word. */
+const saysMore = (text: string): boolean => wordsOf(text).filter((word) => !STOP_WORDS.has(word) && !AROUND_STOP.has(word)).length >= 2;
+
+/** What a transcript's words mean for a reply paused while it was made. */
+export type HeardWords = "stop" | "other";
+
+/** Whether `text` says to stop and nothing else. */
+function asksToStop(text: string): boolean {
+  const words = wordsOf(text);
+  return words.some((word) => STOP_WORDS.has(word)) && words.every((word) => STOP_WORDS.has(word) || AROUND_STOP.has(word));
+}
 
 export type NoiseGuardOptions = {
   /** Default `MIN_SPEECH_MS`. */
@@ -73,8 +117,9 @@ export type NoiseGuard = EchoGuard & {
 const round = (db: number) => Math.round(db * 10) / 10;
 
 type Window = { ms: number; db: number };
-/** A detector window since the last final, and whether the detector called it speech. */
-type Heard = Window & { speech: boolean };
+/** A detector window since the last final, and whether it is speech itself, not only part of a
+ * stretch the detector called speech. */
+type Heard = Window & { voiced: boolean };
 
 function windowOf(frames: AudioFrame[]): Window {
   let energy = 0;
@@ -106,6 +151,8 @@ export function createNoiseGuard(
   /** Told the level of each window the detector calls speech while the agent's voice plays, for
    * the call's record. The guard does not know which reply is playing: the listener does. */
   overReplyLevel?: (level: ReplyLevel) => void,
+  /** Told what the words of a transcript mean for a paused reply (echo-guard.ts). */
+  heardWords?: (words: HeardWords) => void,
 ): NoiseGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
@@ -130,6 +177,8 @@ export function createNoiseGuard(
   let spanSpeechOffReply = false;
   /** The last windows heard while the reply has been playing without a break. */
   let overReply: Window[] = [];
+  /** The most words of an interim that only said to stop, in the speech going on; 0 for none. */
+  let stopWords = 0;
 
   const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
@@ -144,8 +193,10 @@ export function createNoiseGuard(
     span = [];
     spanReplying = spanLoud = spanSpeechOffReply = false;
     if (!caller) return false;
-    const speech = heard.filter((window) => window.speech && Number.isFinite(window.db)).map((window) => window.db);
-    if (speech.length > 0) {
+    const voiced = heard.filter((window) => window.voiced && Number.isFinite(window.db));
+    // Less than that is what a second final of one turn is left with, not a turn of its own.
+    if (voiced.length > 0 && voiced.reduce((ms, window) => ms + window.ms, 0) >= minSpeechMs) {
+      const speech = voiced.map((window) => window.db);
       turns.push(speech.sort((a, b) => a - b)[Math.floor((speech.length - 1) / 2)]!);
       if (turns.length > CALLER_TURNS) turns.shift();
     }
@@ -163,7 +214,6 @@ export function createNoiseGuard(
       while (start > 0 && counted < event.speechDuration) counted += recent[--start]!.ms;
       current = { windows: recent.slice(start), loud: false };
       if (!speaking) spanSpeechOffReply = true;
-      for (let at = Math.max(0, span.length - current.windows.length); at < span.length; at++) span[at]!.speech = true;
       check();
       return held(event);
     }
@@ -175,7 +225,7 @@ export function createNoiseGuard(
     const window = windowOf(event.frames);
     recent.push(window);
     if (recent.length > RECENT_WINDOWS) recent = recent.slice(-RECENT_WINDOWS);
-    span.push({ ...window, speech: current !== null });
+    span.push({ ...window, voiced: event.probability > VOICED_PROBABILITY });
     if (span.length > SPAN_WINDOWS) span.shift();
     if (speaking) {
       // The microphone's level over the reply alone, speech or not: a word too short for the
@@ -262,7 +312,31 @@ export function createNoiseGuard(
     thresholdDbfs: () => round(threshold()),
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
-    transcript: (event) => (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT || judgeFinal() ? [event] : []),
+    transcript(event) {
+      const text = event.alternatives?.[0]?.text ?? "";
+      if (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT) {
+        if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) {
+          // An empty one takes back what was shown: the echo guard found the agent's own voice. No
+          // final will then cut a reply those words paused.
+          if (!text) {
+            if (stopWords > 0) heardWords?.("other");
+            stopWords = 0;
+          } else if (asksToStop(text)) {
+            stopWords = Math.max(stopWords, wordsOf(text).length);
+            heardWords?.("stop");
+          } else if (saysMore(text)) heardWords?.("other");
+        } else if (event.type === stt.SpeechEventType.START_OF_SPEECH) stopWords = 0;
+        return [event];
+      }
+      const words = wordsOf(text).length;
+      const stop = asksToStop(text) || (words > 0 && words <= stopWords);
+      const takenBack = words === 0 && stopWords > 0;
+      stopWords = 0;
+      // Judge every final, also one that goes through as a stop: the next is judged from here on.
+      const passes = judgeFinal() || stop;
+      if (!passes || takenBack) heardWords?.("other");
+      return passes ? [event] : [];
+    },
     close() {
       for (const close of closers.splice(0)) close();
     },

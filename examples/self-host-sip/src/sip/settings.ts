@@ -21,6 +21,23 @@ export interface SipSettings {
   auth?: { username: string; password: string };
   /** The worker name the dispatch rule sends calls to: CURB_AGENT_NAME, else the package name. */
   agentName: string;
+  /** Where outgoing calls go, for transfers to a person. Absent: this line only takes calls. */
+  outbound?: OutboundSettings;
+}
+
+export const OUTBOUND_TRANSPORTS = ["auto", "udp", "tcp", "tls"] as const;
+export const MEDIA_ENCRYPTIONS = ["disable", "allow", "require"] as const;
+
+export interface OutboundSettings {
+  /** The host (and port) of the SBC, phone system or provider that places the calls. */
+  address: string;
+  transport: (typeof OUTBOUND_TRANSPORTS)[number];
+  /** The number a transferred call shows, as the other side expects it. */
+  number: string;
+  /** Digest credentials the other side asks for, when it authenticates. */
+  auth?: { username: string; password: string };
+  /** SRTP on the transfer's own leg. */
+  mediaEncryption: (typeof MEDIA_ENCRYPTIONS)[number];
 }
 
 export type SettingsResult = { ok: true; settings: SipSettings } | { ok: false; problems: string[] };
@@ -48,8 +65,50 @@ function isAddress(value: string): boolean {
   return version !== 0 && /^\d{1,3}$/.test(prefix) && Number(prefix) <= (version === 4 ? 32 : 128);
 }
 
-function list(value: string | undefined): string[] {
+/** A host name or IP address, with an optional port. */
+function isSipHost(value: string): boolean {
+  const match = /^(\[[^\]]+\]|[^:]+)(?::(\d{1,5}))?$/.exec(value);
+  if (!match) return false;
+  const host = match[1].replace(/^\[|\]$/g, "");
+  if (match[2] !== undefined && (Number(match[2]) < 1 || Number(match[2]) > 65535)) return false;
+  return match[1].startsWith("[") ? isIP(host) === 6 : isIP(host) === 4 || isHostName(host);
+}
+
+/** What a phone system may dial or show: a number in international format, or an extension. */
+export const DIALABLE = /^\+?\d{2,15}$/;
+
+export function list(value: string | undefined): string[] {
   return (value ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+}
+
+/** The outbound trunk's settings, or undefined when none of them is set. */
+function readOutbound(env: NodeJS.ProcessEnv, problems: string[]): OutboundSettings | undefined {
+  const value = (name: string) => env[name]?.trim() || undefined;
+  const address = value("SIP_OUTBOUND_ADDRESS");
+  const number = value("SIP_OUTBOUND_NUMBER");
+  const username = value("SIP_OUTBOUND_AUTH_USERNAME");
+  const password = value("SIP_OUTBOUND_AUTH_PASSWORD");
+  if (!address && !number && !username && !password) return undefined;
+
+  if (!address) {
+    problems.push("SIP_OUTBOUND_ADDRESS is not set, but other SIP_OUTBOUND_ settings are. Set it to the SBC, phone system or provider that places the calls, like sbc.example.com or 10.0.0.5:5060.");
+  } else if (!isSipHost(address)) {
+    problems.push("SIP_OUTBOUND_ADDRESS is not a host name or IP address with an optional port. Leave out sip: and any path.");
+  }
+  if (!number) {
+    problems.push("SIP_OUTBOUND_NUMBER is not set, but SIP_OUTBOUND_ADDRESS is. Set it to the number a transferred call shows.");
+  } else if (!DIALABLE.test(number)) {
+    problems.push("SIP_OUTBOUND_NUMBER is not a phone number. Write only digits, with a leading + for the international format.");
+  }
+  if (Boolean(username) !== Boolean(password)) {
+    problems.push(`${username ? "SIP_OUTBOUND_AUTH_PASSWORD" : "SIP_OUTBOUND_AUTH_USERNAME"} is not set, but ${username ? "SIP_OUTBOUND_AUTH_USERNAME" : "SIP_OUTBOUND_AUTH_PASSWORD"} is. Set both, or neither.`);
+  }
+  const transport = (value("SIP_OUTBOUND_TRANSPORT") ?? "auto") as OutboundSettings["transport"];
+  if (!OUTBOUND_TRANSPORTS.includes(transport)) problems.push(`SIP_OUTBOUND_TRANSPORT is not one of ${OUTBOUND_TRANSPORTS.join(", ")}.`);
+  const mediaEncryption = (value("SIP_MEDIA_ENCRYPTION") ?? "disable") as OutboundSettings["mediaEncryption"];
+  if (!MEDIA_ENCRYPTIONS.includes(mediaEncryption)) problems.push(`SIP_MEDIA_ENCRYPTION is not one of ${MEDIA_ENCRYPTIONS.join(", ")}.`);
+
+  return { address: address ?? "", number: number ?? "", transport, mediaEncryption, auth: username && password ? { username, password } : undefined };
 }
 
 /** The name `curb start` registers the worker under when CURB_AGENT_NAME is not set. */
@@ -104,6 +163,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
     problems.push("Neither SIP_ALLOWED_ADDRESSES nor SIP_AUTH_USERNAME is set, so anyone who finds the SIP port could call the agent. Set your provider's addresses, its credentials, or both.");
   }
 
+  const outbound = readOutbound(env, problems);
   const agentName = (env.CURB_AGENT_NAME?.trim() || undefined) ?? defaultAgentName;
 
   if (problems.length > 0) return { ok: false, problems };
@@ -118,6 +178,7 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
       allowedAddresses,
       auth: username && password ? { username, password } : undefined,
       agentName,
+      outbound,
     },
   };
 }
@@ -126,8 +187,13 @@ export function readSipSettings(env: NodeJS.ProcessEnv, defaultAgentName = packa
 export function sipSettingsOrExit(env: NodeJS.ProcessEnv = process.env): SipSettings {
   const result = readSipSettings(env);
   if (result.ok) return result.settings;
-  console.error(`The phone line is not configured (${result.problems.length} problem${result.problems.length === 1 ? "" : "s"}):`);
-  for (const problem of result.problems) console.error(`  - ${problem}`);
+  return exitWithProblems("The phone line is not configured", result.problems);
+}
+
+/** Prints every problem to stderr and exits with EXIT_CONFIG. */
+export function exitWithProblems(what: string, problems: string[]): never {
+  console.error(`${what} (${problems.length} problem${problems.length === 1 ? "" : "s"}):`);
+  for (const problem of problems) console.error(`  - ${problem}`);
   console.error("Set them in this project's .env (see .env.example) or in your hosting secret store.");
   process.exit(EXIT_CONFIG);
 }

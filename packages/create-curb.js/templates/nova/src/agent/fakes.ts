@@ -1,4 +1,7 @@
-import { bookArena, freeTimes } from "./arena.js";
+import { type Offer, bookArena, freeTimes, offerTimes } from "./arena.js";
+
+/** Before every game, so no time of a scenario's day has passed, whenever it runs. */
+const LONG_AGO = new Date(0);
 
 /**
  * The fakes this agent's scenarios share: `curb test --hermetic` runs no tool without one. Each
@@ -7,10 +10,11 @@ import { bookArena, freeTimes } from "./arena.js";
 export const arenaFakes = {
   check_free_times: (input: Record<string, unknown>) => ({
     ok: true,
-    message: `Free on ${String(input.date)}: ${freeTimes([], String(input.date), Number(input.players)).join(", ")}.`,
+    message: `Free on ${String(input.date)}: ${freeTimes([], String(input.date), Number(input.players), LONG_AGO).join(", ")}.`,
   }),
+  offer_times: (input: Record<string, unknown>) => offerTimes([], input as Offer, LONG_AGO),
   book_arena: (input: Record<string, unknown>) => {
-    const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) });
+    const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) }, LONG_AGO);
     return result.ok ? { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` } : result;
   },
   order_cake: (input: Record<string, unknown>) => ({ ok: true, message: `One ${String(input.cake)} cake for ${String(input.booking)}.` }),

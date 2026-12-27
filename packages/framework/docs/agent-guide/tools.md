@@ -85,7 +85,7 @@ so say what to do next.
   endpoint refuses a schema as a strict grammar (a `.regex()` with a lookahead, for
   example), Curb logs it once and sends that model's tools without `strict` from then
   on; Zod still checks every call, and the model reads why a call was refused.
-- `onSubmit` returns a `ToolResult`: `{ ok: boolean, message?, data? }`.
+- `onSubmit` returns a `ToolResult`: `{ ok: boolean, message?, data?, say? }`.
   Schema validation failures are generated automatically from the Zod
   messages; for an answer of no ("That slot is taken") return `{ ok: false, message }`, for
   input the caller must fix throw `ToolInputError`, and when the system behind the tool is
@@ -129,6 +129,35 @@ so say what to do next.
   Both compile to the same tool. The object supports every inline variant:
   `schema` + `onSubmit`, `onSubmit` alone, or `onCall`; you can also type an
   object by hand with the exported `ToolProps` type instead of `defineTool`.
+
+## A line the tool says itself
+
+A tool call normally costs two model requests: one that calls the tool, one that answers from
+its result. When the whole answer follows from the result, return it as `say`:
+
+```tsx
+<Tool
+  schema={slotSchema}
+  name="offer_time"
+  description="Offer the caller a free time. It speaks the offer itself: write no text with it."
+  onSubmit={({ time }) =>
+    isFree(time)
+      ? { ok: true, message: `Offered ${time}.`, say: `${time} is free. Shall I book it?` }
+      : { ok: false, message: `${time} is taken.` }
+  }
+/>
+```
+
+The caller hears `say` word for word and the turn ends, with no second model request.
+
+- Only a result with `ok: true` is said. A failed call goes back to the model as usual.
+- When any call of the step fails or is refused, no line is said and the turn goes on: the model
+  answers from the results. A call refused only because a line comes first does not count.
+- The model's later calls in the same step are refused: the caller has not answered yet.
+- Words the model wrote in that step are not said, as with every tool call.
+- Build the line from values your code checked. It is the whole reply, in the agent's language.
+- A `confirm` tool's `say` is ignored (the model answers from its result after the yes), and so
+  is `say` on a speech-to-speech agent.
 
 ## A skill's tools in `tools.ts`
 
@@ -316,7 +345,7 @@ versions of them:
 | Tool | When the model has it | What it does |
 |---|---|---|
 | `read_skill` | whenever the current context has skill links | loads a skill's instructions and tools |
-| `skip_turn` | always, except on an agent with `s2s` | ends the turn with no reply at all ("hold on", the user thinking out loud) |
+| `skip_turn` | always, except on an agent with `s2s` | ends the turn with no reply at all ("hold on", the user thinking out loud). On a call, a quiet caller hears a check-in after 2.5 s, or 15 s when `asked_to_wait` is true |
 | `end_call` | only during a live voice call | says its `goodbye` to the caller and hangs up |
 
 `end_call` is the one to know about when you write a voice agent's prompts.

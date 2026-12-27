@@ -136,12 +136,52 @@ export default scenario({
 });
 ```
 
-## What a self-hosted line does not do
+## Put a caller through to a person
 
-A transfer needs a host that dials: with only the worker, a transfer ends as `failed`
-([transfer on your own host](./host-protocol.md#transfer-on-your-own-host)). Outbound calls go
-through an outbound trunk and LiveKit's `CreateSIPParticipant`, which this example does not set
-up ([Outbound calls](./outbound-calls.md)).
+A transfer needs a host that dials: with only the worker, a transfer ends as `failed`. The example
+brings that host as a second process, `npm run handover`. It takes the agent's request from the
+worker's management port, dials your colleague through an outbound trunk and connects the audio once
+they have answered. The agent asks them first and the caller waits meanwhile
+([warm transfer](./human-handoff.md#warm-transfer)); a transfer without `warm` works too.
+
+Fill in the last part of `.env`:
+
+| Variable | What it is |
+|---|---|
+| `SIP_OUTBOUND_ADDRESS` | The SBC, phone system or provider that reaches your colleagues: `host` or `host:port` |
+| `SIP_OUTBOUND_NUMBER` | The number a transferred call shows |
+| `SIP_OUTBOUND_TRANSPORT` | `auto` (default), `udp`, `tcp` or `tls` |
+| `SIP_MEDIA_ENCRYPTION` | SRTP on the call to your colleague: `disable` (default), `allow` or `require` |
+| `SIP_OUTBOUND_AUTH_USERNAME`, `SIP_OUTBOUND_AUTH_PASSWORD` | The credentials that side asks for, when it does |
+| `HANDOVER_TARGET` | The number the example's agent transfers to |
+| `HANDOVER_ALLOWED_TARGETS` | Every number that may be dialled, comma separated: whole numbers, or prefixes ending in `*` |
+| `CURB_MANAGEMENT_ADDR`, `CURB_MANAGEMENT_TOKEN` | The worker's management port and its token, the same for both processes |
+| `HANDOVER_HEALTH_ADDR` | Where `GET /health` answers. Default: `127.0.0.1:7072` |
+
+```bash
+npm run sip:setup    # also creates the outbound trunk "curb-outbound"
+npm start            # the worker
+npm run handover     # beside it, in a second terminal or container
+```
+
+- **One handover per worker.** It follows one worker's management port, so run the two as a pair, on
+  one machine or in one pod. Keep that port off the network.
+- **The audio stays on your LiveKit server.** The handover process connects the caller's room with
+  the colleague's line for as long as they talk, so stopping it hard ends those calls. On `SIGTERM` it
+  waits for them. A second signal hangs up.
+- **A handover that died is cleaned up.** Every handover looks for lines whose process is gone, and
+  hangs them up together with the callers left alone, within a minute of starting. It does not matter
+  which host or container it ran on, and the lines of other live handovers stay.
+- **Nobody else can be dialled.** A number outside `HANDOVER_ALLOWED_TARGETS` is refused with
+  `target_not_allowed`, whatever the caller talks the agent into.
+- **Health is readiness.** `/health` answers 503 while the worker is not reachable. Do not restart the
+  process for it: that would cut running calls.
+
+The example's `Dockerfile` builds one image for the worker, the handover and the setup. In a
+container, start the handover with `node --import tsx src/handover/main.ts`: `npm run` does not pass
+`SIGTERM` on, so stopping the container would cut running calls.
+
+Calls the agent starts itself are not part of this example ([Outbound calls](./outbound-calls.md)).
 
 ## Next steps
 

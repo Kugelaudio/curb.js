@@ -734,6 +734,7 @@ two functions.
 
 | Version | Changes |
 |---|---|
+| v1.44.0 | The false-success check of `builtInChecks` also fails "We've already booked it." and close wordings after a failed action, in English and German, and passes an "already" claim the tool results bear out |
 | v1.41.0 | `builtInChecks` also checks for an announced action that never happened, a claim that an action went through when it did not, tags or stage directions, and a reply in another language |
 | v1.30.0 | `hermetic` works on `scenario` and `startCall`. A fake for a tool the agent does not have is an error before turn 1, no longer a note |
 | v1.30.0 | `fake` added; `fakes` takes a list of `fake(tool, result)`. `called`, `notCalled` and `calledInOrder` take a tool's value. A skill that opens without the info its `meta.info` requires fails the turn (`SKILL_INFO_MISSING`) |

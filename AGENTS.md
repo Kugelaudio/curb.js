@@ -281,10 +281,14 @@ edit a frozen project to make it pass.
   (GHSA-gcqx-w48m-w2h4, no patched release) arrives only through `shadcn` and
   `@shadcn/registry`; Curb imports nothing from `shadcn` but
   `shadcn/tailwind.css`, so no merge ever runs.
-  `website/package.json` has an override of its own: `css-what` at `^8.1.0` (GHSA-4x64-245j-54h4,
-  GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff), which `svgo` (through `astro`) and its `css-select` 6
-  do not allow yet. Version 8 is ESM only and otherwise keeps the API they use. Drop it once
-  `svgo` allows `css-what` `^8.1.0`.
+  `website/package.json` has overrides of its own, all for `svgo` (through `astro`): `css-what` at
+  `^8.1.0` (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff), `css-select` at `^7.0.0`
+  and `domutils` at `^4.1.2` (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr, GHSA-5pwf-qwq7-cwxj,
+  GHSA-f3vc-4w2g-4762, GHSA-pvqx-4ghw-x6gp, GHSA-qx47-vpjg-465w). `svgo` allows only `css-what` 7
+  and `css-select` 6, which wants `domutils` 3; `css-select` 7 is the first that takes the fixed
+  `domutils`. `css-what` 8 is ESM only and otherwise keeps the API `svgo` uses. Drop all three
+  once `svgo` allows `css-select` `^7.0.0` and `css-what` `^8.1.0`, if the lockfile then still
+  resolves `domutils` to 4.1.2 or later.
 - **Workflows** follow [`.github/AGENTS.md`](.github/AGENTS.md).
 - Validate CLI/host changes by actually booting: `curb check` +
   `curb dev` from `examples/insurance-agent`, not just the unit suite.

@@ -1,4 +1,4 @@
-import { initializeLogger, stt } from "@livekit/agents";
+import { APIStatusError, initializeLogger, stt } from "@livekit/agents";
 import { AudioFrame } from "@livekit/rtc-node";
 import { turnLabels, type TurnSpeakers } from "./speaker-labels.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
@@ -560,6 +560,38 @@ describe("kugel stt plugin", () => {
       call.stop();
       expect(finals(call.events)).toEqual(["Meine Nummer ist 0171."]);
       expect(call.errors.map((e) => e.message)).toEqual([expect.stringMatching(/refused the connection: HTTP 429/)]);
+    });
+
+    it.each([
+      ["that never connected", false, 1],
+      ["that had connected", true, 0],
+    ])("reports a refusal ahead of the retry only for a call %s", async (_name, connectFirst, reported) => {
+      server.refuseWith = connectFirst ? null : 429;
+      const plugin = new KugelSTT(config);
+      const early: unknown[] = [];
+      plugin.on("error", (event) => {
+        if (event.recoverable && event.error instanceof APIStatusError) early.push(event);
+      });
+      const stream = plugin.stream({ connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 } });
+      const done = (async () => {
+        for await (const _event of stream) {
+          // no events expected
+        }
+      })();
+      if (connectFirst) {
+        await server.until(() => server.connections === 1);
+        server.refuseWith = 429;
+        server.close(1011);
+        stream.endInput();
+        await done;
+        const next = plugin.stream({ connOptions: { maxRetry: 0, retryIntervalMs: 0, timeoutMs: 1000 } });
+        for await (const _event of next) {
+          // refused: the stream ends without an event
+        }
+      } else {
+        await done;
+      }
+      expect(early).toHaveLength(reported);
     });
 
     it("retries when the service fails the turn it was asked to end", async () => {

@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
@@ -12,15 +12,17 @@ import { leftToOthers, needsIsolation } from "../../scripts/ci-graph.mjs";
 const HEAVY_FILES = [
   "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
   "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
-  "src/bundler/layered-build.test.ts",
   "src/bundler/layer-escape-exit.test.ts",
+  "src/server/voice/livekit-host/echo-session.test.tsx",
+  "src/server/voice/livekit-host/failed-call-session.test.tsx",
+  "src/bundler/layered-build.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
   "src/cli/test-host.test.ts",
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
   "src/server/voice/livekit-host/echo-guard.test.ts",
-  "src/server/voice/livekit-host/echo-session.test.tsx",
+  "src/server/voice/livekit-host/echo-canceller.test.ts",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
   "src/cli/test.test.ts",
@@ -103,9 +105,14 @@ export default defineConfig({
     // On CI, outside node_modules: npm ci deletes that whole tree, and the workflows restore and save
     // exactly this directory (scripts/ci-key.test.mjs holds them to it).
     ...(process.env.GITHUB_ACTIONS ? { fsModuleCachePath: join(homedir(), ".cache/curb-vitest") } : {}),
-    // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
-    // explicit VITEST_MAX_WORKERS limits on constrained hosts.
-    maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
+    // An explicit VITEST_MAX_WORKERS limit on a constrained host wins. On CI, more workers than vCPUs:
+    // the voice and CLI tests mostly wait (timers, sockets, child processes), so a 4-vCPU runner has
+    // CPU to spare with 6. Elsewhere every core (Vitest defaults to cores - 1).
+    maxWorkers: process.env.VITEST_MAX_WORKERS
+      ? Number(process.env.VITEST_MAX_WORKERS)
+      : process.env.GITHUB_ACTIONS
+        ? Math.ceil(availableParallelism() * 1.5)
+        : "100%",
     // How many concurrent cases one worker runs together. The noisy-microphone calls play audio in
     // real time and fall behind when their worker is short of CPU. With both files on a single CPU,
     // 2 s of audio takes 2.3 s at 12 and 4 s at 20, where release runs on busy runners failed.
