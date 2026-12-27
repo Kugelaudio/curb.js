@@ -2,14 +2,14 @@ import { initializeLogger, stt, VAD, VADEventType, voice, type VADEvent, type VA
 import { AudioFrame } from "@livekit/rtc-node";
 import { describe, expect, it } from "vitest";
 import type { EchoGuard } from "./echo-guard.js";
-import { bothGuards, createNoiseGuard, MIN_LEVEL_DB, MIN_SPEECH_MS, type NoiseGuardOptions, type ReplyLevel } from "./noise-guard.js";
+import { bothGuards, createNoiseGuard, MIN_LEVEL_DB, MIN_SPEECH_MS, type HeardWords, type NoiseGuardOptions, type ReplyLevel } from "./noise-guard.js";
 
 initializeLogger({ pretty: false, level: "silent" });
 
 const RATE = 16000;
 const WINDOW_MS = 32;
 const SAMPLES = (RATE * WINDOW_MS) / 1000;
-const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT } = stt.SpeechEventType;
+const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT, PREFLIGHT_TRANSCRIPT } = stt.SpeechEventType;
 /** A square wave whose level is `db` dBFS. */
 const at = (db: number) => Math.round(32768 * 10 ** (db / 20));
 
@@ -37,7 +37,8 @@ const transcript = (text: string, type = FINAL_TRANSCRIPT): stt.SpeechEvent => (
  * detector calls it speech, and whether the agent's voice plays meanwhile. */
 function call(options?: NoiseGuardOptions) {
   const levels: ReplyLevel[] = [];
-  const guard = createNoiseGuard(options, (level) => levels.push(level));
+  const words: HeardWords[] = [];
+  const guard = createNoiseGuard(options, (level) => levels.push(level), (heard) => words.push(heard));
   const detector = new ScriptedVAD();
   const stream = guard.vad(detector).stream();
   const output = guard.output(new Speaker());
@@ -73,7 +74,7 @@ function call(options?: NoiseGuardOptions) {
     return counted;
   }
   return {
-    guard, hear, levels,
+    guard, hear, levels, words,
     stopReply: () => output.onPlaybackFinished({ playbackPosition: 0, interrupted: false }),
     cutReply: () => output.clearBuffer(),
   };
@@ -291,6 +292,24 @@ describe("the noise guard", () => {
     const line = await quietOverReply();
     for (const text of interims) line.guard.transcript(transcript(text, INTERIM_TRANSCRIPT));
     expect(line.guard.transcript(transcript(final))).toEqual([]);
+  });
+
+  it.each<[string, [string, stt.SpeechEventType][], HeardWords[]]>([
+    ["a stop word in an interim", [["Moment.", INTERIM_TRANSCRIPT]], ["stop"]],
+    ["one other word, which may be a misheard stop word", [["Waschbecken.", INTERIM_TRANSCRIPT]], []],
+    ["a stop word with the words around it", [["Warte mal, bitte.", INTERIM_TRANSCRIPT]], ["stop"]],
+    ["a sentence that begins as a stop", [["Moment.", INTERIM_TRANSCRIPT], ["Moment, ich wollte", INTERIM_TRANSCRIPT]], ["stop", "other"]],
+    ["an empty interim", [["", INTERIM_TRANSCRIPT]], []],
+    ["a stop word taken back", [["Moment", INTERIM_TRANSCRIPT], ["", INTERIM_TRANSCRIPT]], ["stop", "other"]],
+    ["a stop word taken back by a preflight", [["Moment", PREFLIGHT_TRANSCRIPT], ["", PREFLIGHT_TRANSCRIPT]], ["stop", "other"]],
+    ["a stop word whose final is empty", [["Moment", INTERIM_TRANSCRIPT], ["", FINAL_TRANSCRIPT]], ["stop", "other"]],
+    ["a dropped final", [["Valter.", FINAL_TRANSCRIPT]], ["other"]],
+    ["a final that goes through to cut the reply", [["Stopp.", FINAL_TRANSCRIPT]], []],
+  ])("says what a paused reply should do for %s", async (_name, said, heard) => {
+    const line = await quietOverReply();
+    line.words.length = 0;
+    for (const [text, type] of said) line.guard.transcript(transcript(text, type));
+    expect(line.words).toEqual(heard);
   });
 
   it("reports the level of speech over the reply only, with the level it had to reach", async () => {

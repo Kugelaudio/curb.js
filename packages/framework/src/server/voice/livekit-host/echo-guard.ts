@@ -57,9 +57,13 @@ const MAX_HOLD_MS = 1000;
  * reply does not play on in a gap: it stays held for `MAX_VOICE_HOLD_MS`, so that the transcript
  * of a word too short or faint for the detector to interrupt on can still cut it. */
 const HELD_VOICE_MS = 150;
-/** Time enough for that transcript. A silence of 2 s sounds like the agent stopped, and a hold can
- * run into the pause between two sentences. */
+/** Time enough for that transcript, its first interim at least (about 0.7 s after the word
+ * began). A silence of 2 s sounds like the agent stopped, and a hold can run into the pause between
+ * two sentences. */
 const MAX_VOICE_HOLD_MS = 1500;
+/** A reply held for words that say to stop waits this long for the final that cuts it, which
+ * comes 1 to 2.5 s after the word. */
+const MAX_STOP_HOLD_MS = 3000;
 /** How long before the hold the voice may have begun. */
 const HELD_ONSET_MS = 200;
 /** A reply held this often for speech that stopped nothing is held no more: an echo cancellation
@@ -88,10 +92,11 @@ export function createEchoGuard(options: {
   now?: () => number;
   /** Holds the reply playing now, and lets it go on. `hold` is false when it did not. */
   playout?: { hold(): boolean; release(): void };
-  /** Keeps a reply held for a voice until its transcript can cut it (`MAX_VOICE_HOLD_MS`). Off
-   * where something else rejects quiet voices, as the noise guard does. */
-  holdForWords?: boolean;
 }): EchoGuard & {
+  /** What speech-to-text has of the sound going on, where the noise guard judges it: `"stop"` for
+   * words that only say to stop, which hold the reply until their final cuts it, `"other"` for
+   * words the held reply need not wait for, which lets it play on. */
+  heardWords(words: "stop" | "other"): void;
   /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
    * frame the session hears must come through here once this is used. */
   microphone(frame: AudioFrame): AudioFrame;
@@ -102,9 +107,9 @@ export function createEchoGuard(options: {
   /** The microphone before cancellation, not yet heard by the matcher. */
   const raw: Int16Array[] = [];
   let rawLength = 0;
-  /** When the reply was held and the detector last heard speech, and whether what it heard is a
-   * voice (`HELD_VOICE_MS`); null while the reply plays. */
-  let hold: { since: number; heardAt: number; voice: boolean } | null = null;
+  /** When the reply was held and the detector last heard speech, whether what it heard is a
+   * voice (`HELD_VOICE_MS`), and whether its words said to stop; null while the reply plays. */
+  let hold: { since: number; heardAt: number; voice: boolean; stop: boolean } | null = null;
   /** A hold ran out: no other until the detector has been quiet since this. */
   let holdSpent: number | null = null;
   /** Ends a hold when no window of audio does: a muted or departed caller sends none. */
@@ -153,23 +158,28 @@ export function createEchoGuard(options: {
     holdTimer = setTimeout(expire, ms);
     holdTimer.unref?.();
   };
+  const begin = () => {
+    if (!options.playout?.hold()) return;
+    const at = now();
+    hold = { since: at, heardAt: at, voice: false, stop: false };
+    freeze();
+    expireIn(MAX_HOLD_MS);
+  };
+  /** The longest the hold going on may last. */
+  const limit = ({ voice, stop }: { voice: boolean; stop: boolean }) => (stop ? MAX_STOP_HOLD_MS : voice ? MAX_VOICE_HOLD_MS : MAX_HOLD_MS);
   const holdOnSpeech = (probability: number) => {
     const at = now();
     if (probability >= HOLD_PROBABILITY) {
       if (holdSpent !== null) holdSpent = at;
       else if (hold) hold.heardAt = at;
-      else if (emptyHolds < MAX_EMPTY_HOLDS && options.playout?.hold()) {
-        hold = { since: at, heardAt: at, voice: false };
-        freeze();
-        expireIn(MAX_HOLD_MS);
-      }
+      else if (emptyHolds < MAX_EMPTY_HOLDS) begin();
     } else if (holdSpent !== null && at - holdSpent >= RELEASE_AFTER_MS) holdSpent = null;
     if (!hold) return;
-    if (options.holdForWords !== false && !hold.voice && matcher.evidence(hold.since - HELD_ONSET_MS).unexplainedMs >= HELD_VOICE_MS) {
+    if (!hold.voice && matcher.evidence(hold.since - HELD_ONSET_MS).unexplainedMs >= HELD_VOICE_MS) {
       hold.voice = true;
-      expireIn(MAX_VOICE_HOLD_MS - (at - hold.since));
+      expireIn(limit(hold) - (at - hold.since));
     }
-    if (at - hold.since >= (hold.voice ? MAX_VOICE_HOLD_MS : MAX_HOLD_MS)) expire();
+    if (at - hold.since >= limit(hold)) expire();
     else if (!hold.voice && at - hold.heardAt >= RELEASE_AFTER_MS) release();
   };
 
@@ -311,6 +321,21 @@ export function createEchoGuard(options: {
       rawLength += frame.data.length;
       if (rawLength > MAX_RAW) takeRaw(rawLength - MAX_RAW);
       return new AudioFrame(canceller.process(frame.data), frame.sampleRate, frame.channels, frame.samplesPerChannel);
+    },
+    heardWords(words) {
+      if (options.onPhone()) return;
+      if (words === "other") {
+        if (!hold) return;
+        // Not again for the same sound.
+        holdSpent = now();
+        release();
+        return;
+      }
+      // Also a reply no sound has held, or one held twice for nothing: these words are not nothing.
+      if (!hold) begin();
+      if (!hold) return;
+      hold.voice = hold.stop = true;
+      expireIn(MAX_STOP_HOLD_MS - (now() - hold.since));
     },
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),

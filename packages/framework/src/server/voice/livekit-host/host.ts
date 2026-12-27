@@ -427,15 +427,15 @@ async function startCascadedCall(
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
       release: () => room.releaseReply?.(),
     },
-    // The noise guard rejects quiet voices, which would hold the reply for nothing.
-    holdForWords: !noiseGuard,
     onPhone: () =>
       isPhoneCall(bundle.runtime.info.snapshot()) || callerSide(room.participants()).some((caller) => caller.kind === ParticipantKind.SIP),
   });
   // Nor, on a call that turns it on, are people further away from the caller's microphone
   // (noise-guard.ts).
   // What it hears over a reply goes on that reply's audio, for the call's record.
-  const noise = noiseGuard ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level)) : null;
+  const noise = noiseGuard
+    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words))
+    : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
