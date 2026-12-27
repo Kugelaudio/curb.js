@@ -218,6 +218,72 @@ describe("the noise guard", () => {
     expect(after.guard.transcript(transcript("so what now"))).toHaveLength(1);
   });
 
+  // The caller drops their voice: 13 dB below the level of their first turn, over the reply.
+  async function quietOverReply() {
+    const line = call();
+    await line.hear(640, at(-20));
+    await line.hear(256, 0, { speech: false });
+    line.guard.transcript(transcript("I have a question"));
+    await line.hear(640, at(-33), { replying: true });
+    return line;
+  }
+
+  it.each([
+    "Stopp.",
+    "Stop!",
+    "Stopp, stopp.",
+    "Moment.",
+    "Moment mal, bitte.",
+    "Warte mal!",
+    "Warten Sie.",
+    "Halt.",
+    "Nein, halt.",
+    "Einen Moment.",
+    "Wait.",
+    "Wait a second, please.",
+    "Hold on.",
+    "Hang on a sec.",
+  ])("lets a quiet %j over the reply through, and learns no level from it", async (said) => {
+    const line = await quietOverReply();
+    expect(line.guard.transcript(transcript(said))).toHaveLength(1);
+    expect(line.guard.thresholdDbfs()).toBe(-27);
+  });
+
+  it.each([
+    "Stopp das Meeting auf morgen.",
+    "Warte, ich komme gleich.",
+    "Please wait here for me.",
+    "Bitte.",
+    "No, no.",
+    "Okay.",
+    "Valter.",
+    "Wait 500.",
+    "",
+  ])("drops a quiet %j over the reply", async (said) => {
+    const line = await quietOverReply();
+    expect(line.guard.transcript(transcript(said))).toEqual([]);
+  });
+
+  it("takes a stop word from the last interim when the final got it wrong", async () => {
+    const line = await quietOverReply();
+    expect(line.guard.transcript(transcript("Warte.", INTERIM_TRANSCRIPT))).toHaveLength(1);
+    expect(line.guard.transcript(transcript("Valter"))).toHaveLength(1);
+    // Only for that final.
+    await line.hear(640, at(-33), { replying: true });
+    expect(line.guard.transcript(transcript("Valter"))).toEqual([]);
+  });
+
+  it.each([
+    ["the speech went on past the stop word", ["Warte."], "Warte ich komme."],
+    ["a later interim holds more than the stop word", ["Warte.", "Warte ich komme"], "Warte ich komme."],
+    ["the final holds only digits", ["Moment."], "500 600"],
+    ["the interim was taken back as the agent's own voice", ["Moment.", ""], "Valter"],
+  ])("drops the final when %s", async (_name, interims, final) => {
+    const line = await quietOverReply();
+    for (const text of interims) line.guard.transcript(transcript(text, INTERIM_TRANSCRIPT));
+    expect(line.guard.transcript(transcript(final))).toEqual([]);
+  });
+
   it("reports the level of speech over the reply only, with the level it had to reach", async () => {
     const line = call();
     await line.hear(640, at(MIN_LEVEL_DB - 15));
