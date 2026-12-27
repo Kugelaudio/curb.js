@@ -326,11 +326,12 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
   afterEach(() => void vi.restoreAllMocks());
 
   /** A guard fed one detector window at a time, and when it held and released the reply. */
-  function listening(onPhone = false) {
+  function listening(onPhone = false, wordsHeard = false) {
     let clock = 0;
     const calls: string[] = [];
     const guard = createEchoGuard({
       onPhone: () => onPhone,
+      wordsHeard,
       now: () => clock,
       playout: {
         hold: () => (calls.push(`hold ${clock}`), true),
@@ -403,6 +404,14 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
   });
 
   // With the noise guard on, speech-to-text's words decide what becomes of a held reply.
+  it("holds a voice for a second at most where the words are read as they come", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(60, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1000);
+    expect(heldMs()).toBeLessThanOrEqual(1032);
+  });
+
   it("keeps a reply held for stop words until their final cuts it, three seconds at most", async () => {
     const { calls, windows, guard, heldMs } = listening();
     await windows(6, 0.9);

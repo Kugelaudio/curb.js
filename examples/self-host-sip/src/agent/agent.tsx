@@ -1,4 +1,4 @@
-import { Agent, GlobalTools, SystemPrompt, Text, Tool, defineAgent, useCall, useCaller, z } from "curb";
+import { Agent, GlobalTools, SystemPrompt, Text, Tool, TransferCallTool, defineAgent, useCall, useCaller, z } from "curb";
 import { openai, openaiCompatible } from "curb/providers";
 
 /**
@@ -14,6 +14,12 @@ const llm = openaiCompatible({
 async function recordCallback(request: { name: string; phone: string; reason: string }) {
   console.log(`[front-desk] callback for ${request.name} on ${request.phone}: ${request.reason}`);
 }
+
+/**
+ * The number of a colleague who takes calls. Set it when `npm run handover` runs beside the worker
+ * and lists the number in HANDOVER_ALLOWED_TARGETS; without it the agent offers callbacks only.
+ */
+const colleague = process.env.HANDOVER_TARGET?.trim();
 
 /** What the phone line says about this call, as lines in the context. */
 function PhoneLine() {
@@ -64,6 +70,13 @@ export function App() {
       <PhoneLine />
       <GlobalTools>
         <CallbackTool />
+        {colleague ? (
+          <TransferCallTool
+            to={colleague}
+            description="Put the caller through to the front desk when they ask for a person. If nobody can take the call, offer a callback."
+            warm
+          />
+        ) : null}
       </GlobalTools>
     </Agent>
   );

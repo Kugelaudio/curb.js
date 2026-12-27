@@ -45,8 +45,8 @@
 // - A misheard first interim of two words or more resumes a reply that a stop word had paused.
 // - Stop words are known in English and German only.
 // - Somebody further away who says nothing but a stop word stops the reply too.
-// - Somebody further away talking over the reply pauses it until their words are known, about a
-//   second, and at most 1.5 s.
+// - Somebody further away talking over the reply, or a babble of voices, pauses it until words are
+//   known, at most 1 s.
 // - Distant speech louder than the threshold interrupts and is answered.
 // - Interims are not held back; only finals are.
 
