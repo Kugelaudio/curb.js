@@ -691,6 +691,27 @@ textTest("Nova's arena gives a group the smallest free arena and never books it 
   assert.deepEqual(out, ["big", false, "small", false, false]);
 });
 
+// Nova offers from this list without a tool call, so a time can be taken or pass before the booking.
+textTest("Nova's list of free times follows the bookings, and the booking checks again", () => {
+  const out = templateModule("nova/src/agent/arena.ts", `
+    const now = new Date("2026-12-27T15:30:00Z"); // 16:30 in Berlin
+    const request = { date: "2026-12-28", time: "17:00", players: 8, name: "Ben" };
+    const line = (bookings, date) => m.freeList(bookings, now).split("\\n").find((l) => l.includes(date));
+    const taken = m.bookArena([], request, now).booking;
+    return {
+      before: line([], "2026-12-28"),
+      after: line([taken], "2026-12-28"),
+      again: m.bookArena([taken], request, now).ok,
+      passed: m.bookArena([], { ...request, date: "2026-12-27" }, new Date("2026-12-27T16:05:00Z")).ok,
+      nextYear: line([], "2027-01-02") !== undefined,
+    };
+  `);
+  const all = "14:00, 15:00, 16:00, 17:00, 18:00, 19:00, 20:00, 21:00";
+  assert.equal(out.before, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 12 players: ${all}`);
+  assert.equal(out.after, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 6 players: ${all}; 7 to 12 players: 14:00, 15:00, 16:00, 18:00, 19:00, 20:00, 21:00`);
+  assert.deepEqual([out.again, out.passed, out.nextYear], [false, false, true]);
+});
+
 textTest("Milo's home starts the wake-up ten minutes early and calls itself pretend", () => {
   const out = templateModule("milo/src/agent/home.ts", `
     return [m.minutesBefore("07:00", 10), m.minutesBefore("00:05", 10), m.describeHome(m.START_HOME)];

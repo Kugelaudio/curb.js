@@ -70,3 +70,18 @@ export function bookArena(
   if (!arena) return { ok: false, message: "No arena is free for that group then. Offer a time from check_free_times." };
   return { ok: true, booking: { ...request, arena: arena.name, id: `N-${bookings.length + 1}` } };
 }
+
+/** The free start times of today and the next days, for Nova's context, so it can offer a time without a tool call. */
+export function freeList(bookings: Booking[], now: Date, days = 8): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const lines = Array.from({ length: days }, (_, i) => {
+    const day = new Date(Date.parse(`${today}T12:00:00Z`) + i * 86_400_000);
+    const iso = day.toISOString().slice(0, 10);
+    const spoken = day.toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const small = freeTimes(bookings, iso, ARENAS[0]!.players, now).join(", ") || "none";
+    const big = freeTimes(bookings, iso, ARENAS[1]!.players, now).join(", ") || "none";
+    const times = small === big ? `1 to 12 players: ${small}` : `1 to 6 players: ${small}; 7 to 12 players: ${big}`;
+    return `${spoken}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : ""} = ${iso}: ${times}`;
+  });
+  return `Free start times right now:\n${lines.join("\n")}`;
+}

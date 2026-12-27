@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeTimes, isFlavour, pastDate } from "./arena.js";
+import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -10,11 +10,16 @@ import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeTimes, isFlavour, 
 
 export const useArena = createAgentStore<{
   bookings: Booking[];
-  add: (booking: Booking) => void;
+  book: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   orderCake: (id: string, cake: string) => void;
-}>("nova", (set) => ({
+}>("nova", (set, get) => ({
   bookings: [],
-  add: (booking) => set((state) => ({ bookings: [...state.bookings, booking] })),
+  // Checks again against the bookings and the clock of this very moment: a time listed earlier may be gone.
+  book: (request) => {
+    const result = bookArena(get().bookings, request, new Date());
+    if (result.ok) set((state) => ({ bookings: [...state.bookings, result.booking] }));
+    return result;
+  },
   orderCake: (id, cake) => set((state) => ({ bookings: state.bookings.map((b) => (b.id === id ? { ...b, cake } : b)) })),
 }));
 
@@ -36,7 +41,7 @@ const cakeSchema = z.object({
 /** The bookings of this call, in Nova's context. */
 function Bookings() {
   const bookings = useArena((s) => s.bookings);
-  const add = useArena((s) => s.add);
+  const book = useArena((s) => s.book);
   const orderCake = useArena((s) => s.orderCake);
 
   return (
@@ -49,11 +54,12 @@ function Bookings() {
               .map((b) => `${b.id} ${b.name}, ${b.players} players, ${b.date} ${b.time}, ${b.arena} arena${b.cake ? `, ${b.cake} cake` : ""}`)
               .join("; ")}.`}
       </Text>
+      <Text>{freeList(bookings, new Date())}</Text>
       <GlobalTools>
         <Tool
           schema={freeSchema}
           name="check_free_times"
-          description="List the free start times on a day for a group of a given size."
+          description="List the free start times on a day for a group of a given size. Only for a day that is not in the list of free start times in your context."
           onSubmit={(input) => {
             const now = new Date();
             const past = pastDate(input.date, now);
@@ -67,9 +73,8 @@ function Bookings() {
           name="book_arena"
           description="Book a game at a free time, after the caller said yes to the day and time."
           onSubmit={(input) => {
-            const result = bookArena(bookings, input, new Date());
+            const result = book(input);
             if (!result.ok) return result;
-            add(result.booking);
             return { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` };
           }}
         />
@@ -102,7 +107,7 @@ export function App() {
         - book a game,
         - order a birthday cake for a booked game.
 
-        A time is free only when check_free_times said so, and a game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        A time is free only when the list of free start times in your context or check_free_times says so. For a day in that list, answer from the list at once and do not call check_free_times. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
         Offer a birthday cake when someone has a birthday, and ask which flavour before you order it. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       <Bookings />
