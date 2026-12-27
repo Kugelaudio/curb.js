@@ -9,7 +9,7 @@ initializeLogger({ pretty: false, level: "silent" });
 const RATE = 16000;
 const WINDOW_MS = 32;
 const SAMPLES = (RATE * WINDOW_MS) / 1000;
-const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT } = stt.SpeechEventType;
+const { FINAL_TRANSCRIPT, INTERIM_TRANSCRIPT, PREFLIGHT_TRANSCRIPT } = stt.SpeechEventType;
 /** A square wave whose level is `db` dBFS. */
 const at = (db: number) => Math.round(32768 * 10 ** (db / 20));
 
@@ -300,6 +300,9 @@ describe("the noise guard", () => {
     ["a stop word with the words around it", [["Warte mal, bitte.", INTERIM_TRANSCRIPT]], ["stop"]],
     ["a sentence that begins as a stop", [["Moment.", INTERIM_TRANSCRIPT], ["Moment, ich wollte", INTERIM_TRANSCRIPT]], ["stop", "other"]],
     ["an empty interim", [["", INTERIM_TRANSCRIPT]], []],
+    ["a stop word taken back", [["Moment", INTERIM_TRANSCRIPT], ["", INTERIM_TRANSCRIPT]], ["stop", "other"]],
+    ["a stop word taken back by a preflight", [["Moment", PREFLIGHT_TRANSCRIPT], ["", PREFLIGHT_TRANSCRIPT]], ["stop", "other"]],
+    ["a stop word whose final is empty", [["Moment", INTERIM_TRANSCRIPT], ["", FINAL_TRANSCRIPT]], ["stop", "other"]],
     ["a dropped final", [["Valter.", FINAL_TRANSCRIPT]], ["other"]],
     ["a final that goes through to cut the reply", [["Stopp.", FINAL_TRANSCRIPT]], []],
   ])("says what a paused reply should do for %s", async (_name, said, heard) => {

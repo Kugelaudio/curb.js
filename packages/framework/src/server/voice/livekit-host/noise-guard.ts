@@ -316,9 +316,12 @@ export function createNoiseGuard(
       const text = event.alternatives?.[0]?.text ?? "";
       if (event.type !== stt.SpeechEventType.FINAL_TRANSCRIPT) {
         if (event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT) {
-          // An empty one takes back what was shown: the echo guard found the agent's own voice.
-          if (!text) stopWords = 0;
-          else if (asksToStop(text)) {
+          // An empty one takes back what was shown: the echo guard found the agent's own voice. No
+          // final will then cut a reply those words paused.
+          if (!text) {
+            if (stopWords > 0) heardWords?.("other");
+            stopWords = 0;
+          } else if (asksToStop(text)) {
             stopWords = Math.max(stopWords, wordsOf(text).length);
             heardWords?.("stop");
           } else if (saysMore(text)) heardWords?.("other");
@@ -327,11 +330,12 @@ export function createNoiseGuard(
       }
       const words = wordsOf(text).length;
       const stop = asksToStop(text) || (words > 0 && words <= stopWords);
+      const takenBack = words === 0 && stopWords > 0;
       stopWords = 0;
       // Judge every final, also one that goes through as a stop: the next is judged from here on.
-      if (judgeFinal() || stop) return [event];
-      heardWords?.("other");
-      return [];
+      const passes = judgeFinal() || stop;
+      if (!passes || takenBack) heardWords?.("other");
+      return passes ? [event] : [];
     },
     close() {
       for (const close of closers.splice(0)) close();
