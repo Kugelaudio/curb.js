@@ -271,7 +271,8 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
       await waitFor(() => expect(ctx.requests).toHaveLength(2));
-      expect(ctx.events("voice_reply_interrupted")).toEqual([expect.objectContaining({ cause: "caller_speech" })]);
+      // Reported once the cut reply has wound down, which can be after the next request.
+      await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([expect.objectContaining({ cause: "caller_speech" })]));
       expect(ctx.callerTurns()).toEqual(["How does it work?", "step by step"]);
     } finally {
       await ctx.cleanup();
