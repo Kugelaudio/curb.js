@@ -349,6 +349,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
           expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224, noiseGuard: true }]);
           const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
           await ctx.relay.microphone(loud(400));
+          await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
           ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
           await waitFor(() =>
             expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech", noiseGuard: measured }]),
@@ -369,6 +370,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
         const ctx = await setupGuarded();
         try {
           await ctx.relay.microphone(loud(400));
+          await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
           ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
           await waitFor(() =>
             expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null, cause: "caller_speech", noiseGuard: measured }]),
@@ -381,8 +383,12 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       it.concurrent("records no level for a cut of audio that had already played", async () => {
         const ctx = await setupGuarded();
         try {
+          const states: string[] = [];
+          ctx.session().on(livekitVoice.AgentSessionEventTypes.UserStateChanged, ({ newState }) => void states.push(newState));
           // Too short to stop the reply, long enough to be measured.
           await ctx.relay.microphone(loud(192));
+          // The reply must still be playing when the burst is heard, however late that is.
+          await waitFor(() => expect(states).toEqual(["speaking", "listening"]));
           expect(ctx.relay.count("audio_clear")).toBe(0);
           ctx.relay.say({ type: "playout_done", playedMs: 5000 });
           await waitFor(() => expect(ctx.requests).toHaveLength(1));
@@ -589,6 +595,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       try {
         const replyId = playing(ctx);
         await ctx.relay.microphone(loud(400));
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         await ctx.heard("Stop.");
         await waitFor(() => expect(ctx.events("voice_reply_audio_started")).toHaveLength(2));
