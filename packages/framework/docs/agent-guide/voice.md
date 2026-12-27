@@ -212,9 +212,9 @@ over a host's media relay, Curb does two more things, with nothing to set:
   half, so that a short or faint "stop" can still cut it once speech recognition has written it
   down; a voice in the room that is no word for the agent is then heard as a gap of that length.
   After two such gaps in one reply, the reply is no longer quieted early.
-  With [`VOICE_NOISE_GUARD`](./configuration.md) on, a stop word that speech recognition has begun
-  to write down keeps the reply quiet until it is cut, however quietly it was said, and two or more
-  words of anything else let it play on at once.
+  With [`VOICE_NOISE_GUARD`](./configuration.md) on, the gap is a second at most: a stop word that
+  speech recognition has begun to write down by then keeps the reply quiet until it is cut, however
+  quietly it was said, and two or more words of anything else let it play on at once.
 - The agent's own voice, coming back through the caller's speaker, is taken out of what speech
   recognition hears. It learns the echo from the first second or two the agent speaks; in that
   moment the caller can still be harder to make out.

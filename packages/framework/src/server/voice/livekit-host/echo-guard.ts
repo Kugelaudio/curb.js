@@ -57,9 +57,10 @@ const MAX_HOLD_MS = 1000;
  * reply does not play on in a gap: it stays held for `MAX_VOICE_HOLD_MS`, so that the transcript
  * of a word too short or faint for the detector to interrupt on can still cut it. */
 const HELD_VOICE_MS = 150;
-/** Time enough for that transcript, its first interim at least (about 0.7 s after the word
- * began). A silence of 2 s sounds like the agent stopped, and a hold can run into the pause between
- * two sentences. */
+/** Time enough for that transcript. A silence of 2 s sounds like the agent stopped, and a hold can
+ * run into the pause between two sentences. Where the noise guard reads the words as they come
+ * (`heardWords`), a hold only has to last to the first interim and ends at `MAX_HOLD_MS`: it comes
+ * 0.7 to 0.9 s after the word began, and the hold began about 0.2 s after it. */
 const MAX_VOICE_HOLD_MS = 1500;
 /** A reply held for words that say to stop waits this long for the final that cuts it, which
  * comes 1 to 2.5 s after the word. */
@@ -92,6 +93,8 @@ export function createEchoGuard(options: {
   now?: () => number;
   /** Holds the reply playing now, and lets it go on. `hold` is false when it did not. */
   playout?: { hold(): boolean; release(): void };
+  /** The noise guard reads the words as they come and says what they are (`heardWords`). */
+  wordsHeard?: boolean;
 }): EchoGuard & {
   /** What speech-to-text has of the sound going on, where the noise guard judges it: `"stop"` for
    * words that only say to stop, which hold the reply until their final cuts it, `"other"` for
@@ -165,8 +168,9 @@ export function createEchoGuard(options: {
     freeze();
     expireIn(MAX_HOLD_MS);
   };
+  const voiceHoldMs = options.wordsHeard ? MAX_HOLD_MS : MAX_VOICE_HOLD_MS;
   /** The longest the hold going on may last. */
-  const limit = ({ voice, stop }: { voice: boolean; stop: boolean }) => (stop ? MAX_STOP_HOLD_MS : voice ? MAX_VOICE_HOLD_MS : MAX_HOLD_MS);
+  const limit = ({ voice, stop }: { voice: boolean; stop: boolean }) => (stop ? MAX_STOP_HOLD_MS : voice ? voiceHoldMs : MAX_HOLD_MS);
   const holdOnSpeech = (probability: number) => {
     const at = now();
     if (probability >= HOLD_PROBABILITY) {
