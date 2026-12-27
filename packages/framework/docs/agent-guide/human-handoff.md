@@ -95,7 +95,8 @@ To test a call that is put through, fake the `handoff` tool.
 
 A transfer needs a host that dials: KugelAudio does on a hosted phone call, with the conditions in
 [Outbound calls and forwarding](https://docs.kugelaudio.com/hosted-agents/outbound-calls), and your
-own host can ([Host protocol](./host-protocol.md#transfer-on-your-own-host)). In `curb dev` and on a browser
+own host can ([a ready one for LiveKit SIP](./sip-trunking.md#put-a-caller-through-to-a-person),
+[Host protocol](./host-protocol.md#transfer-on-your-own-host)). In `curb dev` and on a browser
 call it is refused, and `<Handoff>` offers a callback.
 
 ## Transfer from your own code

@@ -437,7 +437,10 @@ A transfer works on any phone call, also when the caller's number is withheld or
 agent counts a call as a phone call when your start request carried `call` or the caller is a
 SIP participant.
 
-Dial the target into the call's LiveKit room. When it joins, the agent stops listening and
+Bring the target into the call's LiveKit room once they have answered. LiveKit's SIP service
+joins a dialled participant while the phone still rings, so dial into a room of its own and connect
+the two after the answer, or the agent falls silent at the first ring. [`examples/self-host-sip`](./sip-trunking.md#put-a-caller-through-to-a-person) does this
+for both kinds of transfer. When the target joins, the agent stops listening and
 speaking; when it leaves and the caller is still there, the agent takes the call back. A host
 that sends no reply in time gives the agent the outcome `failed`, with the code
 `transfer_no_reply`. A direct-join runner takes no host messages, so a transfer there ends the
@@ -459,8 +462,8 @@ the host never receives it.
 | Host to agent | `call.transfer.result` | `{ transferId, outcome, dialStatus }`, with `outcome` one of `answered`, `declined`, `no_answer`, `busy`, `failed`. `answered` means the target is in the call's room, after `connect`; the agent ignores one sent before, such as for the target picking up the consultation dial |
 
 On acceptance, dial the target into the consultation room. The agent joins it with the ticket
-within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, move the target
-into the call's room: their arrival there hands the call to them and the agent leaves the
+within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, bring the target
+into the call's room, by moving them or by connecting the audio of the two rooms (`MoveParticipant` exists only on LiveKit Cloud): their arrival there hands the call to them and the agent leaves the
 consultation. It then leaves the call's room too (`curb.transfer_agent_left`): it disconnects,
 takes no further turn and says nothing to either of them. Leaving is not the end of the
 session. The caller and the target are still talking, so the agent writes no terminal record

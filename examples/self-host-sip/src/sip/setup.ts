@@ -1,14 +1,16 @@
 /**
  * `npm run sip:setup`: makes the inbound trunk and the dispatch rule on your LiveKit server match
  * this project's settings, so a call to one of SIP_PHONE_NUMBERS starts a room of its own with
- * this agent in it.
+ * this agent in it. With SIP_OUTBOUND_ADDRESS set it does the same for the outbound trunk that
+ * transfers to a person are dialled through (`npm run handover`).
  *
- * Safe to run again. The trunk and the rule are found by their names: a missing one is created,
+ * Safe to run again. The trunks and the rule are found by their names: a missing one is created,
  * one that differs from the settings (other numbers, addresses, credentials or agent name, or a
  * rule still naming a trunk you deleted) is updated, and one that matches is left as it is.
  * `--dry-run` prints what it would do and changes nothing. LiveKit may not return a trunk's
- * password, so a changed SIP_AUTH_PASSWORD alone is written only with `--update-password`.
+ * password, so a changed SIP_AUTH_PASSWORD or SIP_OUTBOUND_AUTH_PASSWORD alone is written only with `--update-password`.
  */
+import { SIPMediaConfig, SIPMediaEncryption, SIPTransport } from "@livekit/protocol";
 import {
   RoomAgentDispatch,
   RoomConfiguration,
@@ -16,9 +18,11 @@ import {
   SIPDispatchRuleIndividual,
   type SIPDispatchRuleInfo,
   type SIPInboundTrunkInfo,
+  type SIPOutboundTrunkInfo,
   SipClient,
 } from "livekit-server-sdk";
-import { sipSettingsOrExit } from "./settings";
+import { OUTBOUND_TRUNK_NAME } from "./outbound-trunk";
+import { type OutboundSettings, sipSettingsOrExit } from "./settings";
 
 const TRUNK_NAME = "curb-inbound";
 const RULE_NAME = "curb-inbound-calls";
@@ -50,6 +54,77 @@ function trunkDifferences(trunk: SIPInboundTrunkInfo): string[] {
     differences.push("--update-password asks to write SIP_AUTH_PASSWORD");
   }
   return differences;
+}
+
+const TRANSPORTS: Record<OutboundSettings["transport"], SIPTransport> = {
+  auto: SIPTransport.SIP_TRANSPORT_AUTO,
+  udp: SIPTransport.SIP_TRANSPORT_UDP,
+  tcp: SIPTransport.SIP_TRANSPORT_TCP,
+  tls: SIPTransport.SIP_TRANSPORT_TLS,
+};
+const ENCRYPTIONS: Record<OutboundSettings["mediaEncryption"], SIPMediaEncryption> = {
+  disable: SIPMediaEncryption.SIP_MEDIA_ENCRYPT_DISABLE,
+  allow: SIPMediaEncryption.SIP_MEDIA_ENCRYPT_ALLOW,
+  require: SIPMediaEncryption.SIP_MEDIA_ENCRYPT_REQUIRE,
+};
+const nameOf = (names: Record<string, number>, value: number | undefined) => Object.keys(names).find((name) => names[name] === (value ?? 0)) ?? String(value);
+
+/** What about the existing outbound trunk differs from the settings, in words. */
+function outboundDifferences(trunk: SIPOutboundTrunkInfo, outbound: OutboundSettings): string[] {
+  const differences: string[] = [];
+  if (trunk.address !== outbound.address) differences.push(`its address is ${trunk.address || "not set"}, SIP_OUTBOUND_ADDRESS says ${outbound.address}`);
+  if (!sameSet(trunk.numbers, [outbound.number])) differences.push(`its number is ${shown(trunk.numbers)}, SIP_OUTBOUND_NUMBER says ${outbound.number}`);
+  if (trunk.transport !== TRANSPORTS[outbound.transport]) differences.push(`its transport is ${nameOf(TRANSPORTS, trunk.transport)}, SIP_OUTBOUND_TRANSPORT says ${outbound.transport}`);
+  // A server may report it in the trunk's media settings, in the older field, or in both.
+  const encryption = trunk.media?.encryption ?? trunk.mediaEncryption;
+  if (encryption !== ENCRYPTIONS[outbound.mediaEncryption]) differences.push(`its media encryption is ${nameOf(ENCRYPTIONS, encryption)}, SIP_MEDIA_ENCRYPTION says ${outbound.mediaEncryption}`);
+  const username = outbound.auth?.username ?? "";
+  if (trunk.authUsername !== username) {
+    differences.push(`its auth username is ${trunk.authUsername ? `"${trunk.authUsername}"` : "not set"}, SIP_OUTBOUND_AUTH_USERNAME says ${username ? `"${username}"` : "none"}`);
+  } else if (trunk.authPassword && trunk.authPassword !== (outbound.auth?.password ?? "")) {
+    differences.push("its auth password differs from SIP_OUTBOUND_AUTH_PASSWORD");
+  } else if (!trunk.authPassword && outbound.auth && updatePassword) {
+    differences.push("--update-password asks to write SIP_OUTBOUND_AUTH_PASSWORD");
+  }
+  return differences;
+}
+
+async function setUpOutboundTrunk(outbound: OutboundSettings) {
+  const trunk = (await sip.listSipOutboundTrunk()).find((candidate) => candidate.name === OUTBOUND_TRUNK_NAME);
+  const media = new SIPMediaConfig({ encryption: ENCRYPTIONS[outbound.mediaEncryption] });
+  if (!trunk) {
+    if (dryRun) {
+      console.log(`Would create outbound trunk "${OUTBOUND_TRUNK_NAME}" to ${outbound.address}.`);
+      return;
+    }
+    const created = await sip.createSipOutboundTrunk(OUTBOUND_TRUNK_NAME, outbound.address, [outbound.number], {
+      transport: TRANSPORTS[outbound.transport],
+      authUsername: outbound.auth?.username,
+      authPassword: outbound.auth?.password,
+      media,
+    });
+    console.log(`Created outbound trunk "${OUTBOUND_TRUNK_NAME}": ${created.sipTrunkId}`);
+    return;
+  }
+  const differences = outboundDifferences(trunk, outbound);
+  if (differences.length === 0) {
+    console.log(`Outbound trunk "${OUTBOUND_TRUNK_NAME}" exists and matches the settings: ${trunk.sipTrunkId}`);
+    if (outbound.auth && !trunk.authPassword) {
+      console.log("  LiveKit does not return the trunk's password, so a changed SIP_OUTBOUND_AUTH_PASSWORD cannot be compared. Run npm run sip:setup -- --update-password to write it.");
+    }
+    return;
+  }
+  report("Outbound trunk", OUTBOUND_TRUNK_NAME, trunk.sipTrunkId, differences);
+  if (dryRun) return;
+  trunk.address = outbound.address;
+  trunk.numbers = [outbound.number];
+  trunk.transport = TRANSPORTS[outbound.transport];
+  trunk.media = media;
+  trunk.mediaEncryption = ENCRYPTIONS[outbound.mediaEncryption];
+  trunk.authUsername = outbound.auth?.username ?? "";
+  trunk.authPassword = outbound.auth?.password ?? "";
+  const updated = await sip.updateSipOutboundTrunk(trunk.sipTrunkId, trunk);
+  console.log(`Updated outbound trunk "${OUTBOUND_TRUNK_NAME}": ${updated.sipTrunkId}`);
 }
 
 /** What about an existing rule differs from the settings, in words. */
@@ -136,6 +211,8 @@ try {
       }
     }
   }
+
+  if (settings.outbound) await setUpOutboundTrunk(settings.outbound);
 
   if (dryRun) {
     console.log("Dry run: nothing was changed.");
