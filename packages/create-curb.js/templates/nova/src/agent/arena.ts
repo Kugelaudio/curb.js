@@ -62,6 +62,7 @@ export function bookArena(
   request: { date: string; time: string; players: number; name: string },
   now: Date,
 ): { ok: true; booking: Booking } | { ok: false; message: string } {
+  if (request.players < 1) return { ok: false, message: "No number of players was given. Ask the caller how many will play, and book only once they have said it." };
   const past = pastDate(request.date, now);
   if (past) return { ok: false, message: past };
   if (!START_TIMES.includes(request.time)) return { ok: false, message: "Games do not start then. Offer a time from check_free_times." };

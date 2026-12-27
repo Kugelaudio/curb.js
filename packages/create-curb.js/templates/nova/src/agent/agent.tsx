@@ -36,7 +36,7 @@ export const useArena = createAgentStore<{
 }));
 
 const day = z.iso.date().describe("The day, as YYYY-MM-DD. Work it out from today's date in your context.");
-const players = z.number().int().min(1).max(12).describe("How many people will play.");
+const players = z.number().int().min(0).max(12).describe("How many people will play, as the caller said it. 0 when they have not said a number: never guess one.");
 
 const freeSchema = z.object({ date: day, players });
 const start = z.string().regex(/^\d{2}:00$/, "A start time as HH:00.");
@@ -92,7 +92,8 @@ function Bookings() {
             const past = pastDate(input.date, now);
             if (past) return { ok: false, message: past };
             const free = freeTimes(bookings, input.date, input.players, now);
-            return { ok: true, message: free.length > 0 ? `Free on ${input.date}: ${free.join(", ")}.` : `Nothing is free on ${input.date}.` };
+            const list = free.length > 0 ? `Free on ${input.date}: ${free.join(", ")}.` : `Nothing is free on ${input.date}.`;
+            return { ok: true, message: input.players > 0 ? list : `${list} How many will play is still open: ask.` };
           }}
         />
         <Tool
