@@ -25,7 +25,7 @@ npx curb test             # the conversations in src/agent/*.scenario.ts, pass o
 ## Where things live
 
 - `src/agent/agent.tsx`: the agent: its providers (`<Agent llm stt tts>`), system prompt, opening line and tools.
-- `src/agent/arena.ts`: the two arenas, the booking rules and the arena's time zone; a time that has passed is neither offered nor booked. Put your booking system here.
+- `src/agent/arena.ts`: the two arenas, the booking rules and the arena's time zone; a time that has passed is neither offered nor booked. `offerTimes` speaks its lines in English: translate them if you change the agent's language. Put your booking system here.
 
 ## Test it
 

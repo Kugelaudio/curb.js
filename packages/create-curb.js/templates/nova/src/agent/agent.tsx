@@ -124,7 +124,8 @@ function Bookings() {
 }
 
 export function App() {
-  // The providers Nova talks through. Another language sets `language` on both stt and tts.
+  // The providers Nova talks through. Another language sets `language` on both stt and tts,
+  // and translates the lines `offerTimes` in arena.ts says: they are spoken word for word.
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`

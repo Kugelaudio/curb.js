@@ -151,6 +151,8 @@ its result. When the whole answer follows from the result, return it as `say`:
 The caller hears `say` word for word and the turn ends, with no second model request.
 
 - Only a result with `ok: true` is said. A failed call goes back to the model as usual.
+- When any call of the step fails or is refused, no line is said and the turn goes on: the model
+  answers from the results. A call refused only because a line comes first does not count.
 - The model's later calls in the same step are refused: the caller has not answered yet.
 - Words the model wrote in that step are not said, as with every tool call.
 - Build the line from values your code checked. It is the whole reply, in the agent's language.

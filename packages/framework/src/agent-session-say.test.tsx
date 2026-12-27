@@ -60,9 +60,24 @@ describe("a tool result with `say`", () => {
     const { llm } = scripted([{ text: "", toolCalls: [offer("17:00"), { id: "b1", name: "book", input: {} }] }]);
     const session = new AgentSession(arena(), llm);
 
-    await session.runTurn("Book five.");
+    const reply = await session.runTurn("Book five.");
+
+    expect(reply).toBe("5 pm is free. Shall I book it?");
 
     expect(book).not.toHaveBeenCalled();
     expect(session.messages.filter((message) => message.role === "tool").at(-1)).toMatchObject({ result: { ok: false } });
+  });
+
+  it.each([
+    ["before", [offer("20:00"), offer("17:00", "o2")]],
+    ["after", [offer("17:00"), { id: "x1", name: "no_such_tool", input: {} }]],
+  ])("is not said when another call of the step fails %s it", async (_order, toolCalls) => {
+    const { llm, requests } = scripted([{ text: "", toolCalls }, says("One of them did not work.")]);
+    const session = new AgentSession(arena(), llm);
+
+    const reply = await session.runTurn("Five?");
+
+    expect(reply).toBe("One of them did not work.");
+    expect(requests).toHaveLength(2);
   });
 });

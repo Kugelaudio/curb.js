@@ -73,7 +73,7 @@ export const GREETING_STAYS_OPEN =
 
 /** The answer to a call that follows, in one step, a tool whose line the caller is about to hear. */
 const WAITS_FOR_ANSWER =
-  "Not run: the caller is only now hearing what the previous tool said. Call this after they have answered.";
+  "Not run: the caller has not answered what the previous tool offered. Call this after they have answered.";
 
 /** What two sources want said at the end of one turn, in order. */
 function joinLines(first: string | undefined, second: string | undefined): string | undefined {
@@ -983,6 +983,8 @@ export class AgentSession {
     let held: HeldCall | undefined;
     let goodbye: string | undefined;
     let say: string | undefined;
+    // A call that failed, whatever its place in the step, is the model's to answer: no line is said.
+    let broke = false;
     // end_call runs after every other call of its step, and only when all of them went through:
     // a refused or failed call is the model's to correct, or to tell the caller about, before
     // the call ends. Results are recorded in the order the model wrote the calls.
@@ -1006,6 +1008,7 @@ export class AgentSession {
       let outcome: ToolCallOutcome;
       let durationMs: number | undefined;
       let skill: SkillChange | undefined;
+      let asksFirst = false;
       const repeat = !toolCall.invalid && confirms ? unaskedRepeatOf(next, toolCall) : null;
       if (repeat) toolCall = { ...toolCall, invalid: repeatRefused(toolCall.name, repeat.message) };
       if (!toolCall.invalid && confirms) {
@@ -1014,10 +1017,12 @@ export class AgentSession {
         toolCall = hold.toolCall;
         outcome = hold.outcome;
         held ??= hold.held;
+        asksFirst = hold.held !== undefined;
       } else {
         ({ outcome, durationMs, skill } = await this.executeToolCall(toolCall));
       }
       const ok = outcome.result.ok !== false;
+      if (!ok && !asksFirst && refusal !== WAITS_FOR_ANSWER) broke = true;
       if (!ok && toolCall.name !== END_CALL_TOOL_NAME && !failed.includes(toolCall.name)) failed.push(toolCall.name);
       // Refused (invalid input, CALL_STAYS_OPEN, GREETING_STAYS_OPEN, or a call of its step that
       // failed), an end_call hung up nothing and says nothing.
@@ -1042,6 +1047,8 @@ export class AgentSession {
       next = own.messages;
       executed.push(own.executed);
     }
+
+    if (broke) say = undefined;
 
     // Ends the turn loop immediately even if the model queued other tool
     // calls alongside skip_turn/end_call — every queued call still ran above
