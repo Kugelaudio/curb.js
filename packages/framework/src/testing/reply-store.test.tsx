@@ -675,7 +675,13 @@ describe("remoteReplyStore", () => {
       rmSync(join(dir, "v1"), { recursive: true });
       await play();
       expect(seen.agent).toHaveLength(1);
-      await vi.waitFor(async () => expect(readdirSync(join(dir, "v1"))).toHaveLength(1));
+      // The copy is written after the reply is used. Wait for the file itself: its folder appears first,
+      // and removing that while the write runs fails it, which is a note of its own.
+      await vi.waitFor(() =>
+        expect(readdirSync(join(dir, "v1"), { recursive: true }).map(String).filter((name) => /\.(gz|partial)$/.test(name))).toEqual([
+          expect.stringMatching(/\.json\.gz$/),
+        ]),
+      );
       down = true;
       held.clear();
       rmSync(join(dir, "v1"), { recursive: true });
