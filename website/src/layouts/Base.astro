@@ -6,7 +6,7 @@ import Header from '../components/Header.astro'
 import Footer from '../components/Footer.astro'
 import { OG_IMAGE_ALT, OG_IMAGE_PATH, SITE_NAME, jsonLd, keywords } from '../seo'
 
-const { title, description, path, markdown, pageKeywords, structuredData, noindex, ogType } = Astro.props as {
+const { title, description, path, markdown, pageKeywords, structuredData, noindex, ogType, lightOnly } = Astro.props as {
   title: string
   description: string
   path: string
@@ -15,13 +15,15 @@ const { title, description, path, markdown, pageKeywords, structuredData, noinde
   structuredData?: unknown
   noindex?: boolean
   ogType?: 'website' | 'article'
+  /** The page is drawn for a light ground only: the reader's dark mode waits for the next page, and the switch stays hidden. */
+  lightOnly?: boolean
 }
 const url = new URL(path, Astro.site)
 const image = new URL(OG_IMAGE_PATH, Astro.site)
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-mode={lightOnly ? 'light' : undefined} data-light-only={lightOnly}>
   <head>
     <meta charset="utf-8" />
     <!-- GitHub Pages sends no custom headers, so frame-ancestors, which a meta tag cannot carry, is lost.
@@ -38,7 +40,7 @@ const image = new URL(OG_IMAGE_PATH, Astro.site)
     <meta name="keywords" content={keywords(pageKeywords)} />
     {noindex && <meta name="robots" content="noindex" />}
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content={lightOnly ? '#ffffff' : '#0b0b0b'} media="(prefers-color-scheme: dark)" />
     <script is:inline src="/theme.js"></script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -212,11 +212,12 @@ describe("where a project's upgrade reads from", () => {
 
   const distTags = "https://registry.npmjs.org/-/package/curb.js/dist-tags";
   const newest = "999.0.0";
+  const releases = "https://api.github.com/repos/Kugelaudio/curb.js/releases?per_page=100";
 
   it("a project on the npm alias reads npm's latest", async () => {
     const { dir, asked, logged } = project("npm:curb.js@1.0.0", { [distTags]: { latest: newest } });
     await runUpgrade(["--check"], dir);
-    expect(asked).toEqual([distTags]);
+    expect(asked).toEqual([distTags, releases]);
     expect(logged.join("\n")).toContain(`v${newest} is available. Run \`curb upgrade\` to update.`);
   });
 
@@ -286,7 +287,7 @@ describe("where a project's upgrade reads from", () => {
     const url = "https://mirror.example/npm/-/package/curb.js/dist-tags";
     const { dir, asked } = project("npm:curb.js@1.0.0", { [url]: { latest: newest } });
     await runUpgrade(["--check"], dir);
-    expect(asked).toEqual([url]);
+    expect(asked).toEqual([url, releases]);
   });
 
   it("refuses an argument it does not take, and changes nothing", async () => {
@@ -315,11 +316,11 @@ describe("where a project's upgrade reads from", () => {
     const pkgPath = join(dir, "package.json");
     writeFileSync(pkgPath, JSON.stringify({ dependencies: { curb: "npm:curb.js@1.0.0", react: "19.2.7", "react-dom": "^19.3.1" } }));
     const installed: unknown[] = [];
-    await runUpgrade([], dir, () => {
-      installed.push(JSON.parse(readFileSync(pkgPath, "utf8")).dependencies);
+    await runUpgrade([], dir, (_cwd, command) => {
+      if (command === "npm install") installed.push(JSON.parse(readFileSync(pkgPath, "utf8")).dependencies);
       return { ok: true };
     });
-    expect(asked).toEqual([distTags, manifest]);
+    expect(asked).toEqual([distTags, manifest, releases]);
     expect(installed).toEqual([{ curb: `npm:curb.js@${newest}`, react: "^19.3.0", "react-dom": "^19.3.1" }]);
     const out = logged.join("\n");
     expect(out).toContain(`curb v${newest} needs react ^19.3.0: raising react from 19.2.7 to ^19.3.0.`);
@@ -351,6 +352,73 @@ describe("where a project's upgrade reads from", () => {
     );
     expect(installs).toBe(0);
     expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(before);
+  });
+
+  it("--check and the upgrade print the notes of every release in between, newest first", async () => {
+    const release = (version: string, body: string | null) => ({ tag_name: `v${version}`, body });
+    const { dir, logged } = project("npm:curb.js@1.0.0", {
+      [distTags]: { latest: newest },
+      [releases]: [
+        release("998.0.0", "\n### Fixed\n\n- An older fix\n\n"),
+        release("999.0.0", "### Added\r\n\r\n- A new thing"),
+        release("999.1.0", "- Not installed by this upgrade"),
+        release("998.1.0", null),
+        release(curbVersion(), "- Already here"),
+      ],
+    });
+    await runUpgrade(["--check"], dir);
+    const out = logged.join("\n");
+    expect(out).toContain(`What changed since v${curbVersion()}:\n\n## v999.0.0\n### Added\n- A new thing\n\n## v998.0.0\n### Fixed\n- An older fix\n`);
+    expect(out).not.toMatch(/Not installed|Already here|998\.1\.0/);
+    expect(out).toContain("https://github.com/Kugelaudio/curb.js/releases");
+  });
+
+  /** A project whose install brings a Curb that ships rules, on a registry that has it. */
+  function upgradable() {
+    const made = project("npm:curb.js@1.0.0", {
+      [distTags]: { latest: newest },
+      "https://registry.npmjs.org/curb.js/999.0.0": { peerDependencies: {} },
+    });
+    writeFileSync(join(made.dir, "AGENTS.md"), "# Mine\n");
+    const installRules = () => {
+      const docs = join(made.dir, "node_modules", "curb", "docs");
+      mkdirSync(docs, { recursive: true });
+      writeFileSync(join(docs, "agent-rules.md"), "<!-- BEGIN:curb-rules -->\nRules.\n<!-- END:curb-rules -->\n");
+    };
+    return { ...made, installRules };
+  }
+
+  it("after the install, updates AGENTS.md, checks the project on the new version and names the next step", async () => {
+    const { dir, logged, installRules } = upgradable();
+    const commands: string[] = [];
+    await runUpgrade([], dir, (_cwd, command) => {
+      commands.push(command);
+      if (command === "npm install") installRules();
+      return { ok: true };
+    });
+    expect(commands).toEqual(["npm install", "npx --no-install curb check"]);
+    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toContain("Rules.");
+    expect(logged.join("\n")).toContain("AGENTS.md: updated");
+    // GitHub answered 404: the link alone, and the upgrade went on.
+    expect(logged.join("\n")).toContain("Release notes: https://github.com/Kugelaudio/curb.js/releases");
+    expect(logged.at(-1)).toContain("npx curb test");
+  });
+
+  it("keeps the new version when the project fails its check, and says what to do", async () => {
+    const { dir } = upgradable();
+    const failure = runUpgrade([], dir, (_cwd, command) => (command === "npm install" ? { ok: true } : { ok: false, cause: "exit code 1" }));
+    await expect(failure).rejects.toThrow(/curb v999\.0\.0 is installed, but `curb check` failed .* run `npx curb check` again, then `npx curb test`/);
+    expect(readFileSync(join(dir, "package.json"), "utf8")).toContain("npm:curb.js@999.0.0");
+  });
+
+  it("an up-to-date project gets the installed rules too, but --check writes nothing", async () => {
+    const { dir, installRules } = upgradable();
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ latest: curbVersion() })));
+    installRules();
+    await runUpgrade(["--check"], dir);
+    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe("# Mine\n");
+    await runUpgrade([], dir);
+    expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toContain("Rules.");
   });
 
   it("names the channel when npm has no such dist-tag", async () => {

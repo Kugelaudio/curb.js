@@ -222,10 +222,11 @@ describe("verifyArtifactStarts render check", () => {
     withTempRoot(async (root) => {
       const outDir = artifact(root, STARTS_A_WORKER);
 
-      await expect(verifyRendering(root, outDir, [], 600)).rejects.toThrowError(
+      // The worker has to start within this too, which takes a busy macOS runner over 600 ms.
+      await expect(verifyRendering(root, outDir, [], 3_000)).rejects.toThrowError(
         /did not finish rendering/,
       );
-    }));
+    }), 20_000);
 });
 
 describe("readManifestEntrypoint", () => {

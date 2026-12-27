@@ -12,7 +12,11 @@ always reads the docs of the version it builds on. When the new version needs a 
 the project allows, `react` and `react-dom` are raised with it. If the install fails, `package.json` is restored
 and nothing changes.
 
-To see whether a newer version exists without changing anything:
+It then prints the release notes of every version in between, updates the Curb rules for coding agents
+in the project's `AGENTS.md`, and runs `npx curb check` on the new version
+([`curb upgrade`](./cli/upgrade.md)).
+
+To see whether a newer version exists, and what changed up to it, without changing anything:
 
 ```bash
 npx curb upgrade --check
@@ -55,9 +59,10 @@ Hosted deploys accept a project that installs Curb from npm.
 
 ## After an upgrade
 
-Run `npx curb check`. When a change affects your project, a diagnostic says what to do, with a stable
-code and a fix ([Diagnostics](./diagnostics.md)). Then run `npx curb test`, and read the
-[release notes](https://github.com/Kugelaudio/curb.js/releases) for breaking changes.
+`curb upgrade` runs `npx curb check` for you. When a change affects your project, a diagnostic says what
+to do, with a stable code and a fix ([Diagnostics](./diagnostics.md)). Fix those, then run
+`npx curb test`. The notes it printed are the
+[release notes](https://github.com/Kugelaudio/curb.js/releases), breaking changes included.
 
 ## Changes to `curb test` in v1.30
 

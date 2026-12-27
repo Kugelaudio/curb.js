@@ -72,6 +72,8 @@ const AUDIBLE = 10 ** -7.6;
 const PAUSE = 200 / HOP_MS;
 /** Somebody is speaking when the last voiced moment is at most this old. */
 const ONGOING = 60 / HOP_MS;
+/** Queued audio this far past a pause may already be on its way to the speaker. */
+const IN_FLIGHT_MS = 100;
 
 /** Power of one 10 ms hop, without smearing a consonant across the FFT window. */
 function hopPower(read: (i: number) => number): number {
@@ -183,7 +185,8 @@ export class EchoMatcher {
   private readonly reference = new Float32Array((REFERENCE_MS * RATE) / 1000);
   /** One past the last sample handed to the speaker, which may lie in the future. */
   private referenceEnd = 0;
-  private pausedAt: number | null = null;
+  /** While the speaker is paused, the audio queued from the pause on; a resume plays it. */
+  private held: Float32Array[] | null = null;
   private readonly referenceFine = new Float32Array(REFERENCE_FRAMES * BINS);
   private readonly referenceShape = new Float32Array(REFERENCE_FRAMES * BANDS);
   /** Which frame a slot of `referenceFine` holds, and whether it has sound. */
@@ -214,36 +217,61 @@ export class EchoMatcher {
   /** Agent audio handed to the speaker. It plays after what is already queued. */
   played(data: Int16Array, sampleRate: number, channels = 1): void {
     const samples = toMono16k(data, sampleRate, channels);
-    const start = Math.max(this.referenceEnd, Math.round((this.pausedAt ?? this.now()) * (RATE / 1000)));
-    // A gap since the last reply holds audio of the ring's previous round.
-    const size = this.reference.length;
-    for (let at = Math.max(this.referenceEnd, start - size); at < start; at++) this.reference[modulo(at, size)] = 0;
-    for (let i = 0; i < samples.length; i++) this.reference[modulo(start + i, size)] = samples[i]!;
-    this.referenceEnd = start + samples.length;
+    if (this.held) this.held.push(samples);
+    else this.write(samples, Math.max(this.referenceEnd, Math.round(this.now() * (RATE / 1000))));
   }
 
-  /** The queued rest of the reply will not play. */
-  cut(): void {
-    const at = Math.round((this.pausedAt ?? this.now()) * (RATE / 1000));
+  /** Puts audio at sample `start`, adding it to any that is already there. */
+  private write(samples: Float32Array, start: number): void {
+    const size = this.reference.length;
+    const end = this.referenceEnd;
+    // A gap since the last reply holds audio of the ring's previous round.
+    for (let at = Math.max(end, start - size); at < start; at++) this.reference[modulo(at, size)] = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const slot = modulo(start + i, size);
+      this.reference[slot] = samples[i]! + (start + i < end ? this.reference[slot]! : 0);
+    }
+    this.referenceEnd = Math.max(end, start + samples.length);
+  }
+
+  /** Forgets the audio from sample `at` on, which will not play there. */
+  private forget(at: number): void {
     for (let i = at; i < this.referenceEnd; i++) this.reference[modulo(i, this.reference.length)] = 0;
     this.referenceEnd = Math.min(this.referenceEnd, at);
   }
 
+  /** The queued rest of the reply will not play. */
+  cut(): void {
+    // While paused it waits in `held`, and what is left here may already have played.
+    if (this.held) this.held = [];
+    else this.forget(Math.round(this.now() * (RATE / 1000)));
+  }
+
   pause(): void {
-    this.pausedAt ??= this.now();
+    if (this.held) return;
+    const from = Math.round(this.now() * (RATE / 1000));
+    const size = this.reference.length;
+    this.held = [Float32Array.from({ length: Math.max(0, this.referenceEnd - from) }, (_, i) => this.reference[modulo(from + i, size)]!)];
+    // Only what is in flight can still be heard from here, and stays where its echo is due.
+    this.forget(from + (IN_FLIGHT_MS * RATE) / 1000);
   }
 
   /** The queued rest plays from now on. */
   resume(): void {
-    if (this.pausedAt === null) return;
-    const from = Math.round(this.pausedAt * (RATE / 1000));
+    if (!this.held) return;
     const to = Math.round(this.now() * (RATE / 1000));
-    this.pausedAt = null;
-    const size = this.reference.length;
-    const rest = Float32Array.from({ length: Math.max(0, this.referenceEnd - from) }, (_, i) => this.reference[modulo(from + i, size)]!);
-    for (let at = from; at < to && at < from + size; at++) this.reference[modulo(at, size)] = 0;
-    for (let i = 0; i < rest.length; i++) this.reference[modulo(to + i, size)] = rest[i]!;
-    if (rest.length > 0) this.referenceEnd = to + rest.length;
+    // After a short hold the audio in flight has not ended yet: either may be heard.
+    let at = to;
+    for (const samples of this.held) {
+      this.write(samples, at);
+      at += samples.length;
+    }
+    this.held = null;
+    // What was compared during the pause did not see the audio that plays from here.
+    for (let frame = Math.floor((to - FFT_SIZE) / HOP); frame * HOP <= to; frame++) {
+      const slot = modulo(frame, REFERENCE_FRAMES);
+      if (this.referenceFrame[slot] === frame) this.referenceFrame[slot] = -1;
+    }
   }
 
   /** Microphone audio that just arrived, and how likely the voice detector finds speech in it. */

@@ -31,7 +31,8 @@ skills, tools and spoken-reply rules, end_call included, with the LLM keys from 
 project's .env. Prints the reply, one line per tool call ([tool name ok|refused|held|faked]
 input), errors, and the context the turn added. When the caller's words answer an action
 held for their yes (<Tool confirm>), one line says how they were taken and what became of
-the action: [confirmation yes|no|unclear] "<words>": <tool> ran|did not run|still waits.
+the action: [confirmation yes|no|unclear] "<words>": <tool> ran|did not run|still waits,
+or, after the second unclear answer, did not run and was dropped.
 
 A new conversation opens as a call does, before the caller's words: with the agent's
 greeting (firstTurn "agent") or its fixed line (firstTurn { say }, no model call), printed

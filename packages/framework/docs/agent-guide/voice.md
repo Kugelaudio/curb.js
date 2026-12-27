@@ -18,7 +18,7 @@ tree.
 | `anthropic(model)` | | `ANTHROPIC_API_KEY` |
 | `openai(model)` | | `OPENAI_API_KEY` |
 | `openaiCompatible({ baseURL, model, ... })` | `reasoningEffort`, `temperature`, `topP`, `body` | `AGENT_LLM_API_KEY`, else `OPENAI_API_KEY`, else none |
-| `kugelaudio.stt(...)` | `language`, `turnDetection`, `turnDetectionLevel`, `boostedPhrases`, `dictionaryIds`, `projectId`, `revisionWaitMs` | `KUGELAUDIO_API_KEY` |
+| `kugelaudio.stt(...)` | `language`, `turnDetection`, `turnDetectionLevel`, `boostedPhrases`, `dictionaryIds`, `projectId`, `revisionWaitMs`, `speakerLabels` | `KUGELAUDIO_API_KEY` |
 | `azure.stt(...)` | `language`, `region`, `segmentationMs` | `AZURE_SPEECH_KEY` (`AZURE_SPEECH_REGION` default region, else `eastus`) |
 | `deepgram.stt(...)` | `model`, `language` | `DEEPGRAM_API_KEY` |
 | `elevenlabs.stt(...)` / `elevenlabs.tts(...)` | `model` / `voice`, `model` | `ELEVEN_API_KEY` |
@@ -198,7 +198,29 @@ Three settings in `.env` change how Curb listens:
 |---|---|---|
 | `VOICE_ENDPOINTING_MIN_MS` | 300 | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs` |
 | `VOICE_ENDPOINTING_MAX_MS` | 3000 | How long a turn stays open when a LiveKit turn-detection model, set through [`defineAgent({ pipeline })`](./livekit-pipeline.md), expects the caller to go on. Without one it is not used |
-| `VOICE_SILENCE_FOLLOWUP_MS` | 6000 | How long the agent waits in silence before it checks in |
+| `VOICE_SILENCE_FOLLOWUP_MS` | 2500 after a skipped turn (15000 when the caller asked for time), 6000 with `s2s` | How long the agent waits in silence before it checks in |
+| `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (128 ms at the caller's own level less 7 dB, never above -21 dBFS), so quieter office noise and colleagues further away do not, and drops what speech-to-text writes down of speech heard only over the agent below that level. A caller who drops their voice still stops the reply by saying only a stop word, in English or German ("stop", "wait", "hold on", "Stopp", "Moment", "warte"), once speech-to-text has written it down, a second or so later. Experimental: anything else said far more quietly than before is taken for someone further away, so the reply plays on and the words are dropped. Somebody further away who says only a stop word stops the reply too |
+
+## Talking over the agent
+
+A caller who speaks over a reply stops it. On a `curb dev` call without LiveKit and on a call
+over a host's media relay, Curb does two more things, with nothing to set:
+
+- The reply goes quiet at the first sound that may be the caller's voice, before it is clear that
+  it is. If nothing follows, it plays on from where it stopped, so a cough or a clatter can be
+  heard as a short gap. A sound with more voice in it keeps the reply quiet for up to a second and a
+  half, so that a short or faint "stop" can still cut it once speech recognition has written it
+  down; a voice in the room that is no word for the agent is then heard as a gap of that length.
+  After two such gaps in one reply, the reply is no longer quieted early.
+  With [`VOICE_NOISE_GUARD`](./configuration.md) on, the gap is a second at most: a stop word that
+  speech recognition has begun to write down by then keeps the reply quiet until it is cut, however
+  quietly it was said, and two or more words of anything else let it play on at once.
+- The agent's own voice, coming back through the caller's speaker, is taken out of what speech
+  recognition hears. It learns the echo from the first second or two the agent speaks; in that
+  moment the caller can still be harder to make out.
+
+Neither happens on a phone call, or in a LiveKit room. A reply that cannot be interrupted is not
+quieted.
 
 ## Next steps
 

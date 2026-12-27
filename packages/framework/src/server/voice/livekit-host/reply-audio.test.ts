@@ -99,6 +99,29 @@ describe("which reply the agent's audio is", () => {
     // It played to its end: there is nothing of it to bind a cut to.
     expect(t.replies.interruptedReply("item_a")).toBeNull();
     expect(t.replies.interruptedReply("unknown")).toBeNull();
+    // The same by speech, for a reply LiveKit committed no item of.
+    expect(t.replies.interruptedSpeech("speech_b")).toBe("speech_b");
+    expect(t.replies.interruptedSpeech("speech_a")).toBeNull();
+  });
+
+  it("keeps a frame between a clear and its flush in the cut segment", async () => {
+    const t = setup();
+    const a = t.speech("speech_a");
+    await t.output.captureFrame(frame());
+    t.output.clearBuffer();
+    // One more frame was already on its way when the reply was cut.
+    await t.output.captureFrame(frame());
+    t.output.flush();
+    t.sink.played(true);
+    const b = t.speech("speech_b");
+    await t.segment();
+    t.output.clearBuffer();
+    t.sink.played(true);
+    a.chatItems.push({ id: "item_a" });
+    b.chatItems.push({ id: "item_b" });
+    expect(t.started.map((s) => s.replyId)).toEqual(["speech_a", "speech_b"]);
+    expect(t.replies.interruptedReply("item_a")).toBe("speech_a");
+    expect(t.replies.interruptedReply("item_b")).toBe("speech_b");
   });
 
   it("names none when the reply was cut before its next step spoke", async () => {
@@ -110,6 +133,29 @@ describe("which reply the agent's audio is", () => {
     t.output.clearBuffer();
     a.chatItems.push({ id: "step_1" }, { id: "step_2" });
     expect(t.replies.interruptedReply("step_2")).toBeNull();
+  });
+
+  it("keeps each segment's loudest level apart, also once the next reply plays", async () => {
+    const t = setup();
+    const level = (speechDbfs: number) => ({ speechDbfs, thresholdDbfs: -21 });
+    t.speech("speech_a");
+    await t.segment();
+    t.replies.heard(level(-30));
+    t.replies.heard(level(-12));
+    t.replies.heard(level(-25));
+    // Still playing: a cut with no ID yet is this segment's.
+    expect(t.replies.levelOf(null, "speech_a")).toEqual(level(-12));
+    t.sink.played(false);
+    // The step after its tool call has not spoken: the earlier one's level is not it.
+    expect(t.replies.levelOf(null, "speech_a")).toBeUndefined();
+    t.speech("speech_b");
+    await t.segment();
+    t.replies.heard(level(-15));
+    expect(t.replies.levelOf("speech_a", "speech_a")).toEqual(level(-12));
+    expect(t.replies.levelOf("speech_b", "speech_b")).toEqual(level(-15));
+    // Stopped before it spoke, or no speech known.
+    expect(t.replies.levelOf(null, "speech_c")).toBeUndefined();
+    expect(t.replies.levelOf(null, undefined)).toBeUndefined();
   });
 
   it("names the reply a pause stopped, once", async () => {

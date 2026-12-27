@@ -96,7 +96,7 @@ const PLAIN_LANGUAGES = new Set(['', 'text', 'plaintext', 'txt'])
 const CLI_LINE = /^\s*(?:\$\s+)?(?:npm\s+create\s+curb(?:\.js)?\b|(?:npx|pnpm\s+(?:dlx|exec)|yarn|bunx)\s+curb\b|curb\s+[a-z])/
 
 export interface CopiedEvent {
-  event: 'cli_command_copied' | 'code_copied' | 'agent_prompt_copied' | 'email_copied'
+  event: 'cli_command_copied' | 'code_copied' | 'agent_prompt_copied'
   properties: Record<string, string>
 }
 
@@ -105,9 +105,8 @@ export interface CopiedEvent {
  * `curb` CLI is `cli_command_copied`, carrying the first such line and its subcommand. Only the
  * command line is sent, never the rest of the block.
  */
-export function copiedEvent(kind: 'code' | 'prompt' | 'email', text: string, language = ''): CopiedEvent {
+export function copiedEvent(kind: 'code' | 'prompt', text: string, language = ''): CopiedEvent {
   if (kind === 'prompt') return { event: 'agent_prompt_copied', properties: {} }
-  if (kind === 'email') return { event: 'email_copied', properties: {} }
   const lang = language.toLowerCase()
   const line = SHELL_LANGUAGES.has(lang) || PLAIN_LANGUAGES.has(lang) ? text.split('\n').find((candidate) => CLI_LINE.test(candidate)) : undefined
   if (!line) return { event: 'code_copied', properties: { language: lang || 'text' } }

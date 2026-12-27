@@ -1,0 +1,70 @@
+---
+import Button from './Button.astro'
+import DocIcon from '../../icons/landing/doc.svg'
+import WaveIcon from '../../icons/landing/wave.svg'
+---
+
+<section class="w row flip" id="glue">
+  <div class="words">
+    <h2>No glue code</h2>
+    <p class="lead">
+      When you build a website, you don’t write code that decides which pixel to show. With Curb, you don’t write code that decides what
+      your agent sees. When something changes on the call, the page changes too.
+    </p>
+    <Button href="#build">Start building</Button>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare viv chg on-green">
+      <div class="win">
+        <div class="wh">
+          <span class="pn">
+            <DocIcon />
+            Booking
+          </span>
+          <span>Before</span>
+        </div>
+        <div class="wb">
+          <p class="now">
+            Saturday, 19:00 is <b>free</b>
+          </p>
+          <p class="can">
+            <small>Nova can</small>
+            <span>Book the visit</span>
+          </p>
+        </div>
+      </div>
+      <div class="then">
+        <p class="say you">
+          <b class="sr">Caller: </b>
+          <span class="wd" aria-hidden="true">
+            <i>
+              <WaveIcon />
+            </i>
+          </span>
+          <span class="bb">
+            <span>Yes, please.</span>
+          </span>
+        </p>
+      </div>
+      <div class="win">
+        <div class="wh">
+          <span class="pn">
+            <DocIcon />
+            Booking
+          </span>
+          <span>After</span>
+        </div>
+        <div class="wb">
+          <p class="now">
+            Saturday, 19:00 is <mark>booked</mark>
+          </p>
+          <p class="can">
+            <small>Nova can</small>
+            <span>Move the visit</span>
+            <span>Cancel the visit</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

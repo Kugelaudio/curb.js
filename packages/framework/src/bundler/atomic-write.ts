@@ -19,6 +19,7 @@ export async function writeFileAtomic(
   path: string,
   content: string,
   rename: (from: string, to: string) => Promise<void> = fsRename,
+  retryDelaysMs: readonly number[] = RETRY_DELAYS_MS,
 ): Promise<void> {
   const tmp = `${path}.${process.pid}.${++atomicWriteCounter}.tmp`;
   await writeFile(tmp, content, "utf8");
@@ -32,8 +33,8 @@ export async function writeFileAtomic(
         await rm(tmp, { force: true });
         throw error;
       }
-      if (attempt < RETRY_DELAYS_MS.length) {
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+      if (attempt < retryDelaysMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
         continue;
       }
       const current = await readFile(path, "utf8").catch(() => undefined);

@@ -35,7 +35,14 @@ function fieldToZodSchema(field: FieldDefinition) {
       schema = z.coerce.number().int();
       break;
     case "boolean":
-      schema = z.coerce.boolean();
+      // z.coerce.boolean() is Boolean(value), which makes the string "false" true.
+      schema = z.preprocess((value) => {
+        if (typeof value !== "string") return value;
+        const normalized = value.trim().toLowerCase();
+        if (normalized === "true") return true;
+        if (normalized === "false") return false;
+        return value;
+      }, z.boolean());
       break;
   }
 

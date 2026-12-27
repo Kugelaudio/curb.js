@@ -1,0 +1,22 @@
+---
+import CopyIcon from '../../icons/landing/copy.svg'
+
+/**
+ * Copies a prompt from `Prompts.astro`. Without JavaScript, or when the browser refuses the clipboard,
+ * the button opens that prompt so it can be selected by hand.
+ */
+interface Props {
+  prompt?: 'own' | 'arena'
+  label?: string
+  class?: string
+}
+const { prompt = 'own', label = 'Copy prompt for coding agents', class: extra } = Astro.props
+---
+
+<button type="button" class:list={['cpy', extra]} popovertarget={`prompt-${prompt}`} data-copy-prompt>
+  <CopyIcon />
+  <span class="cpt">
+    <span>{label}</span>
+    <span aria-hidden="true">Copied</span>
+  </span>
+</button>

@@ -1,0 +1,20 @@
+---
+import { agentPrompt } from '../../agent-prompt'
+
+const prompts = [
+  { id: 'prompt-own', text: agentPrompt(Astro.site!) },
+  { id: 'prompt-arena', text: agentPrompt(Astro.site!, 'arena') },
+]
+---
+
+{prompts.map(({ id, text }) => (
+  <div class="pst" id={id} popover aria-label="Prompt for coding agents">
+    <div class="psh">
+      <p>Press the text to select it, then copy it.</p>
+      <button type="button" popovertarget={id} popovertargetaction="hide">
+        Close
+      </button>
+    </div>
+    <pre>{text}</pre>
+  </div>
+))}

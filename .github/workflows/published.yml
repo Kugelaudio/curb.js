@@ -19,13 +19,9 @@ concurrency:
 
 jobs:
   installed:
-    name: installed (${{ matrix.tag }})
+    name: installed (latest, preview)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        tag: [latest, preview]
     env:
       # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -37,6 +33,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12'
-      - env:
-          TAG: ${{ matrix.tag }}
-        run: node scripts/published-install-test.mjs "$(npm view "curb.js@$TAG" version)"
+      # Both tags on one machine at once: each run has its own folder and npm cache, and the
+      # time goes to waiting on the registry and installing.
+      - parallel:
+          - name: latest
+            run: node scripts/published-install-test.mjs "$(npm view curb.js@latest version)"
+          - name: preview
+            run: node scripts/published-install-test.mjs "$(npm view curb.js@preview version)"

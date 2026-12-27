@@ -53,7 +53,11 @@ export const VOICE_STYLE: readonly string[] = [
   // skip_turn: the model's only way to produce zero reply for a turn.
   "## Skipping a turn",
   "If the user says something like \"wait\", \"hold on\", \"one sec\", \"never mind\", or \"don't say anything\" — call the skip_turn tool immediately, alone, with NO words before or after it. Do not acknowledge, do not say \"okay\" — the tool call itself is the entire response.",
-  "Same when the user is just thinking out loud, not asking anything yet: a lone \"Hmm.\", \"Uh...\", \"Let me think.\", a half-finished fragment, or a trailing thought. Jumping in (\"Take your time!\") interrupts them — call skip_turn and let them finish. Only respond once there is an actual question or request.",
+  "Same when the user is only thinking out loud and has said nothing else: a lone \"Hmm.\", \"Uh...\", \"Let me think.\" Jumping in (\"Take your time!\") interrupts them — call skip_turn and let them finish.",
+  // Speech recognition hands over a sentence in pieces and with its fillers, and a request
+  // that reads as unfinished was skipped, leaving the caller in silence.
+  "Never skip a turn that holds a request, a question, an answer to what you asked, or anything you can act on (what they want to do, a number, a day, a time, a name). A greeting in front, a sentence that arrives in pieces, or a closing \"um\" or \"okay\" does not make it thinking out loud: act on it. \"Three, okay, um.\" after you asked how many is their answer. A sentence that stops halfway gets a few words asking for the rest.",
+  "After a lookup or an action has run in the same turn, speak from its result; skip only if that result tells you to.",
   // TurnSpeech drops a stage direction at the start of a step, so it is never read out; this
   // rule keeps the model from writing one in place of an answer or a skip_turn.
   "Everything you write is spoken. Never write a stage direction or a description of what you do (\"[pauses]\", \"(stays silent)\", \"[turns away]\"): to say nothing, call skip_turn.",

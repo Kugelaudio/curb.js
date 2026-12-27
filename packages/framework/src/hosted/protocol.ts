@@ -243,6 +243,9 @@ export const HostMessageResponse = z.object({
 
 // --- after-call hooks ---------------------------------------------------------------------
 
+/** What one person said within a caller turn; `speaker` is null when nobody was recognised. */
+const SpeakerPart = z.object({ speaker: nonEmpty.nullable(), text: z.string() });
+
 /** Seconds since the Unix epoch, as every timestamp of a call event is. */
 const epochSeconds = nonNegativeInt;
 
@@ -253,7 +256,9 @@ const epochSeconds = nonNegativeInt;
  * `goals` is null on `call.ended` and an array on `call.evaluated`, empty when the agent
  * declares none. `content: "not_stored"` means `transcript: null` and `call_data: []`.
  * `transcript_truncated` is true when the transcript was too long to send, so null for that
- * reason, not because the call stores nothing. A `call_data` entry's `payload` is null when the
+ * reason, not because the call stores nothing. A caller turn has `speaker_label` (and
+ * `speaker_parts` when several people spoke in it) only when the agent's speech-to-text labels
+ * speakers; see {@link SpeakersEventPayload}. A `call_data` entry's `payload` is null when the
  * message was too large to keep.
  */
 export const CallRecord = z.object({
@@ -275,7 +280,15 @@ export const CallRecord = z.object({
   transcript: z
     .object({
       complete: z.boolean(),
-      turns: z.array(z.object({ role: nonEmpty, text: z.string(), created: epochSeconds })),
+      turns: z.array(
+        z.object({
+          role: nonEmpty,
+          text: z.string(),
+          created: epochSeconds,
+          speaker_label: nonEmpty.optional(),
+          speaker_parts: z.array(SpeakerPart).optional(),
+        }),
+      ),
     })
     .nullable(),
   transcript_truncated: z.boolean(),
@@ -346,6 +359,8 @@ export const ConversationTurn = z.object({
   speaker: z.enum(["caller", "agent"]),
   text: z.string(),
   final: z.boolean(),
+  /** Only on a caller turn whose speakers follow in a `curb.speakers` event. */
+  id: nonEmpty.optional(),
 });
 
 /** `kind` is `curb.<name>`. The terminal record is `curb.ended` with `payload.reason`. */
@@ -380,6 +395,20 @@ export const ToolEventPayload = z.object({
       truncated: z.boolean().optional(),
     })
     .optional(),
+});
+
+/**
+ * The `payload` of the event `curb.speakers`: who spoke in the caller turn whose `id` is
+ * `turnId`. It follows the turn by a few seconds, and again if the service changes its answer;
+ * the last one counts. `speaker` is who spoke most: `S1`, `S2`, ... in the order the call first
+ * heard them. `parts` splits the turn's words by speaker, only when more than one person spoke
+ * in it; a part's `speaker` is null when nobody was recognised there. Like the turn's text, it
+ * can hold the caller's personal data.
+ */
+export const SpeakersEventPayload = z.object({
+  turnId: nonEmpty,
+  speaker: nonEmpty,
+  parts: z.array(SpeakerPart).optional(),
 });
 
 export const ConversationBody = z.discriminatedUnion("type", [ConversationTurn, ConversationEvent]);
@@ -512,6 +541,7 @@ export type HookRunResponse = z.infer<typeof HookRunResponse>;
 export type HookRunState = z.infer<typeof HookRunState>;
 export type HookRunStatus = z.infer<typeof HookRunStatus>;
 export type ToolEventPayload = z.infer<typeof ToolEventPayload>;
+export type SpeakersEventPayload = z.infer<typeof SpeakersEventPayload>;
 export type ConversationBody = z.infer<typeof ConversationBody>;
 export type HostRecordBody = z.infer<typeof HostRecordBody>;
 export type LifecycleBody = z.infer<typeof LifecycleBody>;
@@ -552,6 +582,7 @@ export const PROTOCOL_SCHEMAS = {
   ConversationTurn,
   ConversationEvent,
   ToolEventPayload,
+  SpeakersEventPayload,
   ConversationBody,
   HostRecordBody,
   LifecycleReady,

@@ -1,0 +1,71 @@
+---
+import Button from './Button.astro'
+import SplitIcon from '../../icons/landing/split.svg'
+import WaveIcon from '../../icons/landing/wave.svg'
+---
+
+<section class="w row flip" id="ab">
+  <div class="words">
+    <h2>Then let real callers pick the better version</h2>
+    <p class="lead">Half of your callers get each version. An A/B test shows which one gets more bookings, or whatever counts for you.</p>
+    <Button href="#build">Start building</Button>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare viv on-teal">
+      <div class="abx">
+        <div class="spl">
+          <p>Your callers</p>
+          <SplitIcon />
+        </div>
+        <div class="ver">
+          <p class="vt">
+            <span>
+              Version A<small>Half of your callers</small>
+            </span>
+          </p>
+          <p class="say nova">
+            <b class="sr">Nova: </b>
+            <span class="bb">
+              <span>What’s your name, please?</span>
+            </span>
+            <span class="wd" aria-hidden="true">
+              <i>
+                <WaveIcon />
+              </i>
+            </span>
+          </p>
+          <p class="num">
+            <strong>54</strong>
+            <span>of 100 calls end in a booking</span>
+          </p>
+          <i class="p54"></i>
+        </div>
+        <div class="ver best">
+          <p class="vt">
+            <span>
+              Version B<small>Half of your callers</small>
+            </span>
+            <span class="won">More bookings</span>
+          </p>
+          <p class="say nova">
+            <b class="sr">Nova: </b>
+            <span class="bb">
+              <span>Saturday at seven is free. Shall I book it?</span>
+            </span>
+            <span class="wd" aria-hidden="true">
+              <i>
+                <WaveIcon />
+              </i>
+            </span>
+          </p>
+          <p class="num">
+            <strong>71</strong>
+            <span>of 100 calls end in a booking</span>
+          </p>
+          <i class="p71"></i>
+        </div>
+      </div>
+    </div>
+    <p class="cap">Example numbers</p>
+  </div>
+</section>

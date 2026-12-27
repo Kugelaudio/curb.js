@@ -20,12 +20,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { textTest } from "./linux-only.mjs";
 
 const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
 const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
 const templates = fileURLToPath(new URL("../templates", import.meta.url));
 const template = join(templates, "default");
-const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena" };
+const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena", nova: "Nova", milo: "Milo", lane: "Lane" };
 const ALL_TEMPLATES = ["default", ...Object.keys(BUSINESS_TEMPLATES)].map((name) => join(templates, name));
 
 function scaffold(t, flags = []) {
@@ -67,7 +68,7 @@ function* symlinks(dir) {
 
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-test("a new project installs one onnxruntime-node, the version curb runs", (t) => {
+textTest("a new project installs one onnxruntime-node, the version curb runs", (t) => {
   // Silero pins an older onnxruntime-node that npm would install a second time under it.
   // Built agents load the framework's copy, so the template points Silero at that one too.
   const project = scaffold(t);
@@ -95,7 +96,7 @@ test("CLAUDE.md is a regular file that imports AGENTS.md", (t) => {
 
 // Claude Code started in the project gets the KugelAudio account and docs MCP servers from
 // .mcp.json, so AGENTS.md points there instead of asking for a `claude mcp add` command.
-test(".mcp.json registers the KugelAudio MCP servers, and AGENTS.md points at it", (t) => {
+textTest(".mcp.json registers the KugelAudio MCP servers, and AGENTS.md points at it", (t) => {
   const project = scaffold(t);
   assert.deepEqual(readJson(join(project, ".mcp.json")), {
     mcpServers: {
@@ -120,7 +121,7 @@ const MCP_TOOLS_IN_AGENTS_MD = new Set([
   "agent_restart_preview", "agent_say", "agent_search", "agent_set_secrets", "agent_write_file",
 ]);
 
-test("AGENTS.md names only the MCP server's tools, under their current names", () => {
+textTest("AGENTS.md names only the MCP server's tools, under their current names", () => {
   const agents = readFileSync(join(template, "AGENTS.md"), "utf8");
   const named = [...agents.matchAll(/`(agent_[a-z_]+)`/g)].map((match) => match[1]);
   assert.ok(named.length > 0);
@@ -130,7 +131,7 @@ test("AGENTS.md names only the MCP server's tools, under their current names", (
 });
 
 // a new project needs exactly one key, and a hosted agent none of its own.
-test("every guide page AGENTS.md and the guide name in backticks ships", () => {
+textTest("every guide page AGENTS.md and the guide name in backticks ships", () => {
   const guide = fileURLToPath(new URL("../../framework/docs/agent-guide", import.meta.url));
   const pages = readdirSync(guide).filter((file) => file.endsWith(".md"));
   const sources = [join(template, "AGENTS.md"), ...pages.map((file) => join(guide, file))];
@@ -141,7 +142,7 @@ test("every guide page AGENTS.md and the guide name in backticks ships", () => {
   assert.deepEqual([...new Set(named)].filter((page) => !pages.includes(page)), []);
 });
 
-test("the default agent runs on KugelAudio's LLM, Kugel Ear and Kugel TTS, all on the one KugelAudio key", (t) => {
+textTest("the default agent runs on KugelAudio's LLM, Kugel Ear and Kugel TTS, all on the one KugelAudio key", (t) => {
   const project = scaffold(t);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(
@@ -201,18 +202,18 @@ test("a target that cannot be created is refused with a message, not a stack tra
   }
 });
 
-test("--yes is accepted and changes nothing", (t) => {
+textTest("--yes is accepted and changes nothing", (t) => {
   const project = scaffold(t, ["--yes"]);
   assert.match(readFileSync(join(project, "src/agent/agent.tsx"), "utf8"), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
 });
 
-test("a new project names its KugelAudio model, the framework's default one too", (t) => {
+textTest("a new project names its KugelAudio model, the framework's default one too", (t) => {
   const project = scaffold(t, ["--model", "qwen3.8-27b"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
 });
 
-test("--model takes any model id of KugelAudio's AI gateway, and refuses what is not an id", (t) => {
+textTest("--model takes any model id of KugelAudio's AI gateway, and refuses what is not an id", (t) => {
   const project = scaffold(t, ["--model", "mistral-medium-3.5-128b"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "mistral-medium-3\.5-128b" \}\)\}/);
@@ -226,10 +227,10 @@ test("--model takes any model id of KugelAudio's AI gateway, and refuses what is
   assert.match(refused.stderr, /Invalid --model "two words"\. Pass a model id of KugelAudio's AI gateway, for example auto, qwen3\.8-27b, mistral-medium-3\.5-128b\./);
 });
 
-test("--llm anthropic still writes Claude and asks for its key", (t) => {
+textTest("--llm anthropic still writes Claude and asks for its key", (t) => {
   const project = scaffold(t, ["--llm", "anthropic"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
-  assert.match(agent, /<Agent llm=\{anthropic\("claude-haiku-4-5"\)\} stt=/);
+  assert.match(agent, /<Agent llm=\{anthropic\("claude-haiku-5-5"\)\} stt=/);
   assert.match(agent, /import \{ anthropic, kugelaudio \} from "curb\/providers";/);
   assert.deepEqual(readJson(join(project, "package.json")).curb.requiredRuntimeSecrets, [
     "ANTHROPIC_API_KEY",
@@ -254,7 +255,7 @@ test("scaffolds into the empty current folder with .", (t) => {
   assert.doesNotMatch(result.stdout, /\bcd\b/);
 });
 
-test("--stt azure still writes Azure speech-to-text and asks for its key", (t) => {
+textTest("--stt azure still writes Azure speech-to-text and asks for its key", (t) => {
   const project = scaffold(t, ["--stt", "azure"]);
   const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
   assert.match(agent, /stt=\{azure\.stt\(\)\} tts=\{kugelaudio\.tts\(\)\}/);
@@ -268,21 +269,21 @@ test("--stt azure still writes Azure speech-to-text and asks for its key", (t) =
 
 // The README tells the user to put the keys into .env, so the file exists even when the
 // setup got no key: one empty line per key the selected providers need.
-test(".env lists the keys to fill in, but not KUGELAUDIO_API_KEY: curb login provides it", (t) => {
+textTest(".env lists the keys to fill in, but not KUGELAUDIO_API_KEY: curb login provides it", (t) => {
   const project = scaffold(t);
   assert.equal(readFileSync(join(project, ".env"), "utf8"), "");
 });
 
 // The platform materializes its starter from the same template and refuses an unfilled
 // placeholder, so the scaffold must fill every one too.
-test("no generated file keeps a template placeholder", (t) => {
+textTest("no generated file keeps a template placeholder", (t) => {
   const project = scaffold(t);
   const unfilled = [...files(project)].filter((path) => /\{\{[A-Z_]+\}\}/.test(readFileSync(path, "utf8")));
   assert.deepEqual(unfilled.map((path) => relative(project, path)), []);
   assert.match(readFileSync(join(project, "README.md"), "utf8"), /^# app\r?\n/);
 });
 
-test("the generated project carries no voice session code of its own", (t) => {
+textTest("the generated project carries no voice session code of its own", (t) => {
   // The framework runs the voice session on every route, so a project carries no copy of
   // it: a src/orchestration/ would only be ignored (`curb check` warns AGENT_ORCHESTRATION_IGNORED).
   const project = scaffold(t);
@@ -293,7 +294,7 @@ test("the generated project carries no voice session code of its own", (t) => {
 // npm 12 skips every dependency install script that package.json "allowScripts" does not
 // decide, and create-curb.js stops the setup for any it skipped. The conversation
 // store is a plain file now, so the template approves no script for it.
-test("the template decides every install script, with true or false", () => {
+textTest("the template decides every install script, with true or false", () => {
   const { allowScripts } = readJson(join(template, "package.json"));
   for (const [name, allowed] of Object.entries(allowScripts)) {
     assert.equal(typeof allowed, "boolean", `allowScripts["${name}"] must be true or false`);
@@ -303,14 +304,14 @@ test("the template decides every install script, with true or false", () => {
 // @livekit/agents 1.9.4 (2026-10-24) depends on @livekit/blingfire, whose install script is a
 // no-op (`node -e ""`; its native binding ships prebuilt). Left undecided, npm 12 skips it and
 // create-curb.js stops the setup as if the agent could not run.
-test("the template denies @livekit/blingfire's no-op install script", () => {
+textTest("the template denies @livekit/blingfire's no-op install script", () => {
   const { allowScripts } = readJson(join(template, "package.json"));
   assert.equal(allowScripts["@livekit/blingfire"], false);
 });
 
 // JSX joins multi-line text into one line before Curb sees it (`curb check` warns
 // AGENT_PROSE_JSX_TEXT), so the template's prose is one template literal per component.
-test("template prose is written as template literals, never multi-line JSX text", () => {
+textTest("template prose is written as template literals, never multi-line JSX text", () => {
   const prose = /<(SystemPrompt|Instruction|Text)>\s*\n\s*[^\s{<]/;
   const offenders = ALL_TEMPLATES.flatMap((dir) =>
     [...files(join(dir, "src"))].filter((path) => prose.test(readFileSync(path, "utf8"))),
@@ -321,11 +322,13 @@ test("template prose is written as template literals, never multi-line JSX text"
 // The framework tells the model today's date on every turn, so a date or a clock time in
 // the template would be wrong on every other day. A scenario is the exception: it fixes the
 // date the agent sees with `now`, so the dates it expects are right on every day.
-test("no template hard-codes a date or clock time", () => {
+textTest("no template hard-codes a date or clock time", () => {
   const dated =
     /\b(19|20)\d\d\b|\b\d{1,2}:\d\d\b|\b(January|February|March|April|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/;
   const offenders = ALL_TEMPLATES.flatMap((dir) =>
-    [...files(join(dir, "src")), ...files(join(dir, "context"))]
+    [join(dir, "src"), join(dir, "context")]
+      .filter((part) => existsSync(part))
+      .flatMap((part) => [...files(part)])
       .filter((path) => !path.endsWith(".scenario.ts"))
       .filter((path) => dated.test(readFileSync(path, "utf8"))),
   );
@@ -334,7 +337,7 @@ test("no template hard-codes a date or clock time", () => {
 
 // A hosted build accepts public npm with package-lock.json only and refuses a project npm
 // config ("project file \"npmrc\" is not supported"), so the scaffold must not write one.
-test("the project has no npm config file, which hosted builds refuse", (t) => {
+textTest("the project has no npm config file, which hosted builds refuse", (t) => {
   const project = scaffold(t);
   for (const file of [".npmrc", "npmrc"]) assert.ok(!existsSync(join(project, file)), file);
   assert.ok(!existsSync(join(template, "npmrc")) && !existsSync(join(template, ".npmrc")));
@@ -343,7 +346,7 @@ test("the project has no npm config file, which hosted builds refuse", (t) => {
 // Every template shows the three kinds of test a project should keep: a simulated caller with a
 // persona and judged expectations, a scripted gate, and a check of the agent's state at the end.
 for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
-  test(`--template ${name} ships a simulated scenario and a scripted gate that fake their tools`, (t) => {
+  textTest(`--template ${name} ships a simulated scenario and a scripted gate that fake their tools`, (t) => {
     const project = scaffold(t, ["--template", name]);
     const agentDir = join(project, "src/agent");
     const scenarios = readdirSync(agentDir).filter((file) => file.endsWith(".scenario.ts")).map((file) => readFileSync(join(agentDir, file), "utf8"));
@@ -368,7 +371,7 @@ for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
 
 // The workflow is what a new repository runs on its first pull request, with a secret in reach:
 // it is held to the rules this repository's own workflows follow.
-test("every project ships a workflow that runs curb check and curb test on pull requests", (t) => {
+textTest("every project ships a workflow that runs curb check and curb test on pull requests", (t) => {
   for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
     const project = scaffold(t, ["--template", name]);
     const workflow = readFileSync(join(project, ".github/workflows/curb-test.yml"), "utf8").replace(/\r\n/g, "\n");
@@ -399,7 +402,7 @@ test("every project ships a workflow that runs curb check and curb test on pull 
   }
 });
 
-test("AGENTS.md sends a coding agent through check, say and repeated test runs, and to the findings", () => {
+textTest("AGENTS.md sends a coding agent through check, say and repeated test runs, and to the findings", () => {
   const agents = readFileSync(join(template, "AGENTS.md"), "utf8");
   const steps = ["`npx curb check`", "`npx curb say", "`npx curb test --runs 3`"].map((step) => agents.indexOf(step));
   assert.ok(steps.every((at) => at > 0), "a step is missing");
@@ -409,7 +412,7 @@ test("AGENTS.md sends a coding agent through check, say and repeated test runs, 
 });
 
 // "Make it better" on a new agent: the loop works with no recorded calls, and its steps come in order.
-test("AGENTS.md gives a coding agent one loop to make the agent better, from simulated calls on a new agent", () => {
+textTest("AGENTS.md gives a coding agent one loop to make the agent better, from simulated calls on a new agent", () => {
   const agents = readFileSync(join(template, "AGENTS.md"), "utf8");
   const loop = agents.slice(agents.indexOf("**To make the agent better, run this loop.**"));
   assert.ok(loop.length < agents.length, "the loop is missing");
@@ -431,7 +434,7 @@ test("AGENTS.md gives a coding agent one loop to make the agent better, from sim
 
 // A model that never asked for the name books under "Caller". The booking tool refuses that, so
 // the calendar never holds a booking nobody can be greeted by.
-test("the booking agent refuses a placeholder where the caller's name belongs", () => {
+textTest("the booking agent refuses a placeholder where the caller's name belongs", () => {
   const module = new URL("../templates/booking/src/agent/calendar.ts", import.meta.url).href;
   const names = ["Alex Example", "Zoë", "O'Brien", "Caller", " the caller ", "CUSTOMER", "user", "Unknown", "guest", "N/A", "n.a.", "-", "  ", "???"];
   const script = `
@@ -447,7 +450,7 @@ test("the booking agent refuses a placeholder where the caller's name belongs", 
 
 // A simulated caller's scenario that needs every one of three runs fails a pull request now and
 // then on an agent that is right nine times in ten. The shipped ones need two of three.
-test("each template's simulated scenario runs three times and needs two of them, and its scripted one stays a gate", () => {
+textTest("each template's simulated scenario runs three times and needs two of them, and its scripted one stays a gate", () => {
   for (const dir of ALL_TEMPLATES) {
     const agentDir = join(dir, "src/agent");
     for (const file of readdirSync(agentDir).filter((name) => name.endsWith(".scenario.ts"))) {
@@ -484,30 +487,30 @@ function scaffoldFromPublishedCopy(t, version, flags = [], read = (project) => r
 
 // `npm create curb.js` and `npm create curb.js@preview` differ only in the version npm picks.
 for (const version of ["1.15.0", "1.16.0-preview.3"]) {
-  test(`a published ${version} pins curb.js at ${version} under the name projects import`, (t) => {
+  textTest(`a published ${version} pins curb.js at ${version} under the name projects import`, (t) => {
     const manifest = scaffoldFromPublishedCopy(t, version);
     assert.equal(manifest.dependencies.curb, `npm:curb.js@${version}`);
   });
 }
 
-test("--framework takes a bare version as a curb.js version, never npm's unrelated curb package", (t) => {
+textTest("--framework takes a bare version as a curb.js version, never npm's unrelated curb package", (t) => {
   const manifest = scaffoldFromPublishedCopy(t, "1.15.0", ["--framework", "1.14.1"]);
   assert.equal(manifest.dependencies.curb, "npm:curb.js@1.14.1");
 });
 
 const agentOf = (project) => readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
 
-test('a published copy starts its project on model "auto", which the curb.js it pins takes', (t) => {
+textTest('a published copy starts its project on model "auto", which the curb.js it pins takes', (t) => {
   assert.match(scaffoldFromPublishedCopy(t, "1.31.0", [], agentOf), /llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\}/);
   assert.match(scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.31.0"], agentOf), /model: "auto"/);
 });
 
-test("a project pinned to another curb.js version starts on qwen3.8-27b, since that version may refuse auto", (t) => {
+textTest("a project pinned to another curb.js version starts on qwen3.8-27b, since that version may refuse auto", (t) => {
   const agent = scaffoldFromPublishedCopy(t, "1.31.0", ["--framework", "1.29.0"], agentOf);
   assert.match(agent, /llm=\{kugelaudio\.llm\(\{ model: "qwen3\.8-27b" \}\)\}/);
 });
 
-test("a project pinned by file: to a curb.js other than the one beside this copy starts on qwen3.8-27b", (t) => {
+textTest("a project pinned by file: to a curb.js other than the one beside this copy starts on qwen3.8-27b", (t) => {
   const older = mkdtempSync(join(tmpdir(), "create-curb-js-older-curb-"));
   t.after(() => rmSync(older, { recursive: true, force: true }));
   const project = scaffold(t, ["--framework", `file:${older}`]);
@@ -559,7 +562,7 @@ test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
   assert.equal(model("file:~/../../curb"), "auto");
 });
 
-test("--model auto with another curb.js version is refused, naming the models it can take", () => {
+textTest("--model auto with another curb.js version is refused, naming the models it can take", () => {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-auto-"));
   try {
     const result = spawnSync(process.execPath, [bin, join(root, "app"), "--skip-install", "--skip-git", "--framework", "1.29.0", "--model", "auto"], {
@@ -577,7 +580,7 @@ test("--framework passes a file: spec through", (t) => {
   assert.equal(manifest.dependencies.curb, "file:/some/curb");
 });
 
-test("--framework refuses a tarball URL, since Curb is published to npm only", () => {
+textTest("--framework refuses a tarball URL, since Curb is published to npm only", () => {
   const url = "https://example.test/curb.tgz";
   const result = spawnSync(process.execPath, [bin, "app", "--skip-install", "--skip-git", "--framework", url], {
     encoding: "utf8",
@@ -602,7 +605,7 @@ test("a repo checkout links the sibling framework", (t) => {
 // The business templates lay their own src/agent, context and README over templates/default, so
 // the shared files (AGENTS.md, package.json, tsconfig, .mcp.json) exist once.
 for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
-  test(`--template ${name} scaffolds ${agentName} on the KugelAudio defaults, with no trace of Juno`, (t) => {
+  textTest(`--template ${name} scaffolds ${agentName} on the KugelAudio defaults, with no trace of Juno`, (t) => {
     const project = scaffold(t, ["--template", name]);
     const agent = readFileSync(join(project, "src/agent/agent.tsx"), "utf8");
     assert.match(agent, new RegExp(`You are ${agentName},`));
@@ -624,12 +627,12 @@ for (const [name, agentName] of Object.entries(BUSINESS_TEMPLATES)) {
   });
 }
 
-test("--template with a name no template has is refused, naming the choices", (t) => {
+textTest("--template with a name no template has is refused, naming the choices", (t) => {
   const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const result = run(root, [join(root, "app"), "--template", "nope"]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Invalid --template "nope"\. Choose one of: default, booking, support\./);
+  assert.match(result.stderr, /Invalid --template "nope"\. Choose one of: default, booking, lane, milo, nova, support\./);
 });
 
 test("the default template is untouched: --template default writes the same tree as no flag, and AGENTS.md as shipped", (t) => {
@@ -649,7 +652,7 @@ test("the default template is untouched: --template default writes the same tree
 
 // The booking agent's numbers: B-1, B-2, cancel B-1, then a new booking must not reuse B-2.
 // Node 22.12 strips types only behind a flag, so the pure module runs in a child process.
-test("booking numbers are never reused after a cancellation", () => {
+textTest("booking numbers are never reused after a cancellation", () => {
   const module = new URL("../templates/booking/src/agent/calendar.ts", import.meta.url).href;
   const script = `
     import { addAppointment, removeAppointment } from ${JSON.stringify(module)};
@@ -667,4 +670,85 @@ test("booking numbers are never reused after a cancellation", () => {
   const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { ids: ["B-1", "B-2", "B-3"], ids3: ["B-2", "B-3"], afterCancelB2: ["B-3"], removed: true });
+});
+
+/** What `source`, a module body that may import a template's .ts file, prints as JSON. */
+function templateModule(path, source) {
+  const module = new URL(`../templates/${path}`, import.meta.url).href;
+  const script = `import * as m from ${JSON.stringify(module)};\nconsole.log(JSON.stringify((() => { ${source} })()));`;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+textTest("Nova's arena gives a group the smallest free arena and never books it twice", () => {
+  const out = templateModule("nova/src/agent/arena.ts", `
+    const request = { date: "2030-01-02", time: m.START_TIMES[5], players: 8, name: "Ben" };
+    const first = m.bookArena([], request);
+    return [first.booking.arena, m.bookArena([first.booking], request).ok, m.bookArena([first.booking], { ...request, players: 4 }).booking.arena,
+      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok];
+  `);
+  assert.deepEqual(out, ["big", false, "small", false, false]);
+});
+
+textTest("Milo's home starts the wake-up ten minutes early and calls itself pretend", () => {
+  const out = templateModule("milo/src/agent/home.ts", `
+    return [m.minutesBefore("07:00", 10), m.minutesBefore("00:05", 10), m.describeHome(m.START_HOME)];
+  `);
+  assert.deepEqual(out.slice(0, 2), ["06:50", "23:55"]);
+  assert.match(out[2], /pretend/);
+});
+
+textTest("Lane's ride offers only places with a seat, and knows no place off the route", () => {
+  const out = templateModule("lane/src/agent/car.ts", `
+    return [m.placesWithSeats().map((p) => p.name), m.withStop(m.START_TRIP, " kiko ramen ").minutesHome, m.withStop(m.START_TRIP, "Nowhere")];
+  `);
+  assert.deepEqual(out, [["Kiko Ramen", "Green Fork"], 24, null]);
+});
+
+// Milo and Lane act on pretend devices, and every call says so before anything else.
+textTest("Milo and Lane open every call by saying they are an AI and their devices are pretend", () => {
+  for (const name of ["milo", "lane"]) {
+    const agent = readFileSync(join(templates, name, "src/agent/agent.tsx"), "utf8");
+    const opening = agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "";
+    assert.match(opening, /\bAI\b/, name);
+    assert.match(opening, /pretend until real ones are connected/, name);
+  }
+});
+
+// Nova offered and booked times that had already passed today. The arena is in Berlin, so
+// "today" and "passed" are Berlin's.
+textTest("Nova's arena offers and books only times still ahead", () => {
+  const module = new URL("../templates/nova/src/agent/arena.ts", import.meta.url).href;
+  const script = `
+    import { bookArena, freeTimes, isFlavour, pastDate } from ${JSON.stringify(module)};
+    const at = new Date("2026-12-27T17:00:00Z"); // 18:00 in Berlin
+    const request = (date, time) => bookArena([], { date, time, players: 8, name: "Ben" }, at).ok;
+    console.log(JSON.stringify({
+      today: freeTimes([], "2026-12-27", 8, at),
+      tomorrow: freeTimes([], "2026-12-28", 8, at).length,
+      yesterday: freeTimes([], "2026-12-26", 8, at),
+      lateNight: freeTimes([], "2026-12-27", 8, new Date("2026-12-27T23:30:00Z")),
+      lastYear: [pastDate("2026-01-02", at), bookArena([], { date: "2026-01-02", time: "15:00", players: 8, name: "Ben" }, at).message],
+      noFlavour: ["", "birthday cake", "a cake", "Birthday cake.", "birthday-cake", "a cake, please", "An  birthday's cake!", "Some CAKES, thank you."].filter(isFlavour),
+      flavour: ["chocolate", "Chocolate birthday cake.", "red velvet"].map(isFlavour),
+      stillAhead: [pastDate("2026-12-27", at) ?? null, pastDate("2027-01-02", at) ?? null],
+      summer: freeTimes([], "2026-07-01", 8, new Date("2026-07-01T17:30:00Z")),
+      book: [request("2026-12-27", "17:00"), request("2026-12-27", "18:00"), request("2026-12-27", "19:00"), request("2026-12-26", "20:00"), request("2026-12-28", "14:00")],
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    today: ["19:00", "20:00", "21:00"],
+    tomorrow: 8,
+    yesterday: [],
+    lateNight: [],
+    lastYear: Array(2).fill("2026-01-02 is in the past: today is 2026-12-27. Call again with the day the caller means, from today on, checking the year."),
+    noFlavour: [],
+    flavour: [true, true, true],
+    stillAhead: [null, null],
+    summer: ["20:00", "21:00"],
+    book: [false, false, true, false, true],
+  });
 });

@@ -27,6 +27,7 @@ Run it before `curb test`: a scenario it passes cannot fail on a misspelled name
 
 | Version | Changes |
 |---|---|
+| v1.41.0 | Warns `AGENT_MODEL_ALWAYS_THINKS` when a Claude model cannot turn thinking off |
 | v1.30.0 | Checks every scenario against the agent (`SCENARIO_UNKNOWN_SKILL`, `SCENARIO_UNKNOWN_TOOL`, `SCENARIO_INFO_MISSING`), instruction text against its tools (`INSTRUCTION_UNKNOWN_TOOL`) and `mcp.tools.json` against its servers (`MCP_TOOLS_STALE`) |
 | v1.19.0 | Fails `AGENT_VOICE_NOT_FOUND` when KugelAudio does not have a voice id the agent sets |
 | v1.6.0 | Warns `AGENT_LITERAL_DATE` when text the model reads hard-codes a date |

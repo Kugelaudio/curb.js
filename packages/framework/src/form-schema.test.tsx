@@ -404,6 +404,33 @@ describe("a <Field> tool", () => {
   });
 });
 
+describe("a boolean <Field>", () => {
+  const required: FieldDefinition[] = [{ name: "confirmed", type: "boolean", required: true }];
+  const optional: FieldDefinition[] = [{ name: "confirmed", type: "boolean" }];
+
+  it.each([
+    ["false", false],
+    ["FALSE", false],
+    [" false ", false],
+    ["true", true],
+    ["TRUE", true],
+    [" true ", true],
+    [true, true],
+    [false, false],
+  ])("reads %j as %j", (value, expected) => {
+    expect(validateToolInput("confirm", required, { confirmed: value })).toEqual({ confirmed: expected });
+  });
+
+  it.each(["yes", "maybe", "0", "1", ""])("refuses %j instead of turning it into true", (value) => {
+    expect(() => validateToolInput("confirm", required, { confirmed: value })).toThrow();
+    expect(() => validateToolInput("confirm", optional, { confirmed: value })).toThrow();
+  });
+
+  it("accepts an optional boolean left out", () => {
+    expect(validateToolInput("confirm", optional, {})).toEqual({});
+  });
+});
+
 describe("a <Tool tryWith>", () => {
   const verifySchema = z.object({
     customerNumber: z.string().describe("Customer number in the form K-123456."),

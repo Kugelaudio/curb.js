@@ -6,14 +6,24 @@ export const CREATE_COMMAND = 'npm create curb.js .'
 /** `>=22.12.0` as a person says it: 22.12. */
 export const NODE_FLOOR = framework.engines.node.replace(/^>=(\d+\.\d+)\.\d+$/, '$1')
 
-/** What the hero's button copies: a prompt that starts a coding agent on Curb. It links to the docs rather than repeating them. */
-export function agentPrompt(site: URL): string {
+/** The agent a prompt asks for: the reader's own, or the laser tag arena the home page uses as its example. */
+const TASKS = {
+  own: { goal: 'Help me build a voice AI agent with Curb.', ask: 'what the agent should do' },
+  arena: {
+    goal: 'Build an agent that answers the phone for our laser tag arena. It books visits and quotes prices from our list. Use Curb.',
+    ask: 'for the price list and the opening hours',
+  },
+}
+
+/** What the home page's copy buttons copy: a prompt that starts a coding agent on Curb. It links to the docs rather than repeating them. */
+export function agentPrompt(site: URL, task: keyof typeof TASKS = 'own'): string {
+  const { goal, ask } = TASKS[task]
   const url = (path: string) => new URL(path, site).href
-  return `Help me build a voice AI agent with Curb.
+  return `${goal}
 
 Curb is an open-source framework for building voice AI agents in React. Components decide what the agent knows and can do, and Curb handles speech, turn-taking and interruptions. It runs on LiveKit Agents.
 
-Your first step: ask me what the agent should do. Then read the docs, create the project and build it.
+Your first step: ask me ${ask}. Then read the docs, create the project and build it.
 
 Docs, to read before you write code:
 - ${url('/llms.txt')}: every docs page, with a link to its Markdown

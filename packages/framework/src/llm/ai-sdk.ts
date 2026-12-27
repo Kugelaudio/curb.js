@@ -25,6 +25,7 @@ import type { AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types
 import { normalizeLlmPunctuation } from "./punctuation.js";
 import { hostKeyPendingFix, keyPageSentence, LLM_KEYS, PLATFORM_PROVIDED } from "../provider-keys.js";
 import type { LlmDescriptor } from "../providers.js";
+import { alwaysThinks } from "./always-thinks.js";
 import { resolveLlmProvider, type LlmProviderConfig } from "./provider.js";
 import { keepAliveFetch } from "./keep-alive-fetch.js";
 import { quietSdkWarnings } from "./sdk-warnings.js";
@@ -59,6 +60,16 @@ type ModelCall = Pick<
   "model" | "providerOptions" | "temperature" | "topP" | "seed" | "maxOutputTokens"
 >;
 
+/** The least thinking an Anthropic model allows, because a caller hears it as silence. A model
+ * that cannot turn thinking off gets the lowest effort instead of its default, `medium`. */
+export function anthropicOptions(modelName: string) {
+  return {
+    thinking: { type: "disabled" },
+    sendReasoning: false,
+    ...(alwaysThinks(modelName) ? { effort: "low" as const } : {}),
+  } satisfies AnthropicProviderOptions;
+}
+
 /** The chat model the llm descriptor names, plus the call options that only apply to that
  * provider. `streamUsage` asks an OpenAI-compatible endpoint to end its stream with the usage. */
 async function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): Promise<ModelCall> {
@@ -92,12 +103,7 @@ async function buildModel(options: AiSdkAgentOptions, streamUsage: boolean): Pro
       const { createAnthropic } = await (anthropicSdkPromise ??= import("@ai-sdk/anthropic"));
       return {
         model: createAnthropic({ apiKey: getAnthropicApiKey(), fetch: keepAliveFetch })(modelName),
-        providerOptions: {
-          anthropic: {
-            thinking: { type: "disabled" },
-            sendReasoning: false,
-          } satisfies AnthropicProviderOptions,
-        },
+        providerOptions: { anthropic: anthropicOptions(modelName) },
       };
     }
     case "openai": {

@@ -12,6 +12,7 @@
 
 import type { AudioFrame } from "@livekit/rtc-node";
 import { voice } from "@livekit/agents";
+import type { ReplyLevel } from "./noise-guard.js";
 
 /** A speech LiveKit created, as far as this module reads it. */
 export type ReplySpeech = {
@@ -25,6 +26,8 @@ type Segment = {
   readonly speechId: string | null;
   /** Set once the output below reports its playout: whether it was cut. */
   interrupted?: boolean;
+  /** The loudest speech heard while it played, on a call that measures it. */
+  level?: ReplyLevel;
 };
 
 export type ReplyAudioStart = {
@@ -34,32 +37,45 @@ export type ReplyAudioStart = {
   speechId: string | null;
 };
 
-export type ReplyAudio = {
+export type ReplyAudio<Speech extends ReplySpeech = ReplySpeech> = {
   /** Wrap the session's audio output; the outermost wrapper sees what LiveKit sends. */
   output(next: voice.AudioOutput): voice.AudioOutput;
   /** A speech LiveKit created, to find the reply of its chat items later. */
-  speechCreated(speech: ReplySpeech): void;
+  speechCreated(speech: Speech): void;
+  /** The speech `itemId` is an item of, or undefined when LiveKit did not say. */
+  speechOf(itemId: string): Speech | undefined;
   /** The reply whose cut audio `itemId` is, or null when none of its audio was cut playing. */
   interruptedReply(itemId: string): string | null;
+  /** The reply of `speechId` whose audio was cut, or null when none of it was cut playing. */
+  interruptedSpeech(speechId: string): string | null;
   /** The reply that was playing when LiveKit paused the output, or null when none was. */
   pausedReply(): string | null;
+  /** Speech heard over the segment playing now. */
+  heard(level: ReplyLevel): void;
+  /** The loudest speech heard over the segment `replyId`, or with no `replyId`, over the segment
+   * of `speechId` whose playout is not reported yet. Undefined when none was heard, or there is no
+   * such segment: a reply, or the step after a tool call, that was stopped before it spoke. */
+  levelOf(replyId: string | null, speechId: string | undefined): ReplyLevel | undefined;
 };
 
 /** How many speeches stay findable: an interrupted reply is reported right after it is cut. */
 const SPEECHES_KEPT = 32;
 
-export function createReplyAudio(options: {
+export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(options: {
   /** The speech LiveKit is playing now (`session._activity.currentSpeech`). */
   currentSpeech: () => string | undefined;
   /** A segment's first frame is about to go out. */
   started: (start: ReplyAudioStart) => void;
-}): ReplyAudio {
-  const speeches: ReplySpeech[] = [];
+  /** LiveKit paused the output, which it does for the caller's voice only. */
+  paused?: () => void;
+  /** LiveKit let the output play again. */
+  resumed?: () => void;
+}): ReplyAudio<Speech> {
+  const speeches: Speech[] = [];
   /** Every segment of a speech, oldest first. */
   const bySpeech = new Map<string, Segment[]>();
   /** Segments sent whose playout the output below has not reported yet, oldest first. */
   const unfinished: Segment[] = [];
-  let open: Segment | null = null;
   let anonymous = 0;
   /** What a pause stopped: a segment, or (paused before any audio) the next one to open. */
   let paused: Segment | "next" | null = null;
@@ -88,21 +104,21 @@ export function createReplyAudio(options: {
       super(next.sampleRate, next, { pause: true });
     }
     override async captureFrame(frame: AudioFrame): Promise<void> {
+      // A segment is what the output counts as one: from a frame after a flush to the next flush.
+      // A clear does not end it, so a frame between a clear and its flush is still the cut one.
+      const before = this.capturedPlayoutSegments;
       await super.captureFrame(frame);
-      open ??= openSegment();
+      if (this.capturedPlayoutSegments > before) openSegment();
       await this.next.captureFrame(frame);
     }
     override flush(): void {
       super.flush();
-      open = null;
       this.next.flush();
     }
     override abandonOpenSegment(): void {
       super.abandonOpenSegment();
-      open = null;
     }
     clearBuffer(): void {
-      open = null;
       this.next.clearBuffer();
     }
     override onPlaybackFinished(event: voice.PlaybackFinishedEvent): void {
@@ -112,9 +128,23 @@ export function createReplyAudio(options: {
     }
     override pause(): void {
       paused = unfinished[0] ?? "next";
+      options.paused?.();
       super.pause();
     }
+    override resume(): void {
+      options.resumed?.();
+      super.resume();
+    }
   }
+
+  // Its last segment, if that is what was cut: a reply cut before its next step spoke has only
+  // segments that played to their end.
+  const interruptedSpeech = (speechId: string): string | null => {
+    const last = bySpeech.get(speechId)?.at(-1);
+    return last?.interrupted === true ? last.replyId : null;
+  };
+
+  const speechOf = (itemId: string) => speeches.findLast((s) => s.chatItems.some((item) => item.id === itemId));
 
   return {
     output: (next) => new ReplyAudioOutput(next),
@@ -123,18 +153,28 @@ export function createReplyAudio(options: {
       const dropped = speeches.splice(0, Math.max(0, speeches.length - SPEECHES_KEPT));
       for (const old of dropped) bySpeech.delete(old.id);
     },
+    speechOf,
     interruptedReply(itemId) {
-      const speech = speeches.findLast((s) => s.chatItems.some((item) => item.id === itemId));
-      if (!speech) return null;
-      // Its last segment, if that is what was cut: a reply cut before its next step spoke has
-      // only segments that played to their end.
-      const last = bySpeech.get(speech.id)?.at(-1);
-      return last?.interrupted === true ? last.replyId : null;
+      const speech = speechOf(itemId);
+      return speech ? interruptedSpeech(speech.id) : null;
     },
+    interruptedSpeech,
     pausedReply() {
       const reply = paused === null || paused === "next" ? null : paused.replyId;
       paused = null;
       return reply;
+    },
+    heard(level) {
+      const playing = unfinished[0];
+      if (playing && (!playing.level || level.speechDbfs > playing.level.speechDbfs)) playing.level = level;
+    },
+    levelOf(replyId, speechId) {
+      if (replyId === null) return unfinished.find((segment) => segment.speechId === speechId && speechId !== undefined)?.level;
+      for (const segments of bySpeech.values()) {
+        const segment = segments.find((candidate) => candidate.replyId === replyId);
+        if (segment) return segment.level;
+      }
+      return undefined;
     },
   };
 }

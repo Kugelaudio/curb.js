@@ -162,7 +162,7 @@ Record classes:
 
 | `class` | `producer` | `body` |
 |---|---|---|
-| `conversation` | the session id | `{type: "turn", seq, at, speaker: "caller" \| "agent", text, final}` or `{type: "event", seq, at, kind: "curb.<name>", durationMs?, payload}` |
+| `conversation` | the session id | `{type: "turn", seq, at, speaker: "caller" \| "agent", text, final, id?}` or `{type: "event", seq, at, kind: "curb.<name>", durationMs?, payload}` |
 | `lifecycle` | `runner` | `{event, ...}`: `ready{address, maxSessions, warmupMs}`, `call-started{session, room}`, `call-stopping{session, reason}`, `first-audio{session, monotonicMs, sinceStartMs}`, `draining{signal?, active}`, `ended{reason}` |
 | `host` | the session id | `{type: "host", seq, at, id, name, payload, expectsReply, inReplyTo?}`, a message from the agent to its host |
 
@@ -189,10 +189,12 @@ record writes none of them.
 | `curb.reply_to_client` | every reply the agent gave to the app's `curb.message` RPC (an `ask`) | `{key, id, reply, truncated?}` |
 | `curb.agent_audio_started` | once per call, when the agent's first audio frame is published into the room, the moment the caller can first hear it | `{startedAt, opening, interruptible?}`; see below |
 | `curb.latency` | per stage of each agent reply, when the reply is committed to the conversation (after it has played) | `{metric: "turn_detection" \| "stt" \| "model" \| "tts" \| "first_audio" \| "end_to_end"}`; `durationMs` is that stage's time |
-| `curb.voice_barge_in_ready` | once per voice call that runs speech-to-text, a model and text-to-speech (a speech-to-speech call, `kugelaudio.s2s()`, writes none of the three `curb.voice_*` events), when its session has started and its audio output is wired: from here on the caller's voice can stop a reply. Never on a call whose session failed to start | `{mode, minSpeechMs}`: the session's interruption mode (`"vad"`) and how much continuous speech, in milliseconds, its voice activity detector must hear before it stops a reply (288 unless the project's voice pipeline changed it); either is `null` when the session was built without it |
+| `curb.voice_barge_in_ready` | once per voice call that runs speech-to-text, a model and text-to-speech (a speech-to-speech call, `kugelaudio.s2s()`, writes none of the three `curb.voice_*` events), when its session has started and its audio output is wired: from here on the caller's voice can stop a reply. Never on a call whose session failed to start | `{mode, minSpeechMs, noiseGuard}`: the session's interruption mode (`"vad"`) and how much continuous speech, in milliseconds, its voice activity detector must hear before it stops a reply (224 unless the project's voice pipeline changed it); either is `null` when the session was built without it. `noiseGuard` is whether the call's [noise guard](voice-sessions.md) is on |
 | `curb.voice_reply_audio_started` | right before the first frame of each segment of the agent's voice leaves the agent: every frame from there to the end of that reply's audio is this reply | `{replyId, speechId}`: `replyId` is unique within the call and never reused or changed, and it is what the two events below and a relay's `reply_audio` name. A reply that speaks again after a tool call has one segment per step: the first is the speech's ID, the next ones `<speechId>.2`, `<speechId>.3`. `speechId` is LiveKit's speech, or `null` for audio no speech played (its `replyId` is then `reply_<n>`) |
+| `curb.voice_reply_track` | on a LiveKit call, and on a [media relay](#media-relay) whose `joined` carried `agentAudioTrackSid`, once for each `curb.voice_reply_audio_started`: right after it, or, for a reply that began before the agent's track was published (the call's opening line can), as soon as it is, the bindings still in reply order. None for a reply whose track never got published (the publish failed or the call closed first) | `{replyId, trackSid}`: `trackSid` is the sid of the LiveKit audio track the agent's voice is published on, the track the other participants receive and record it as, and `replyId` the reply that `curb.voice_reply_audio_started` just began on it. Every reply of a call plays on the same track, one after another, so the reply a stretch of that track's audio belongs to is the last one bound to it before that audio began. Not sent on a call that publishes no LiveKit track (a local call in `curb dev`) or whose media relay did not name it |
 | `curb.voice_false_interruption` | a reply paused because the detector heard the caller, and no words were transcribed before LiveKit's false-interruption timeout | `{resumed, replyId}`: `resumed` is `true` when the reply was resumed where it paused and played on, `false` when it could not be (the reply had already ended or been replaced, or the audio output cannot pause), so it stays stopped. `replyId` is the reply whose audio the pause stopped, or `null` when no reply's audio was playing or held back by it |
-| `curb.voice_reply_interrupted` | an agent reply was committed to the conversation without having played to its end | `{replyId}`: the reply whose audio was cut, as the audio output reported its playout; `null` when none of this reply's audio was cut playing (it was stopped before it spoke, or before the step after its tool call spoke). Fires for every interrupted reply, whatever stopped it: the caller speaking over it, a message typed during the call, or the agent's own interruption when a transfer hands the call over. Never for a reply that played to its end |
+| `curb.voice_reply_interrupted` | an agent reply was committed to the conversation without having played to its end, or its audio was cut before any word of it was known to be heard, so none of it was committed | `{replyId, cause, noiseGuard?}`: `noiseGuard` is only on a call whose noise guard is on, `{speechDbfs, thresholdDbfs}`: the loudest speech it measured while the reported reply's audio played and the level that speech had to reach. `speechDbfs` is `null` when it measured none over that audio, a reply stopped before it spoke included, and `thresholdDbfs` is then the level when the event was written. A step after a tool call stopped before it spoke counts nothing from the earlier steps' audio. `replyId` is the reply whose audio was cut, as the audio output reported its playout; `null` when none of this reply's audio was cut playing (it was stopped before it spoke, or before the step after its tool call spoke) or when the output had not reported it yet (the caller hung up during it, usually). `cause` is what stopped the reply first, known without a `replyId` too: `"caller_speech"` when the caller spoke over it or their next turn replaced it, `"call_ended"` when the caller left, the room was lost or the call was closed during it, `"other"` for anything else (a typed message, a transfer that hands the call over, a voice that failed). Only `"caller_speech"` is a barge-in; a caller who speaks over a reply and then hangs up is one. Hosts on a Curb without `cause` cannot tell a hang-up from a barge-in when `replyId` is `null`. Fires for every interrupted reply, whatever stopped it. Never for a reply that played to its end |
+| `curb.speakers` | who spoke in a caller turn, a few seconds after the turn, only when the agent's `kugelaudio.stt()` sets `speakerLabels: true` | `{turnId, speaker, parts?}` (`SpeakersEventPayload` in the schema): `turnId` is the turn's `id`, `speaker` who spoke most of it (`"S1"`, `"S2"`, …), `parts` each person's words in order (`{speaker, text}`, `speaker: null` where nobody was recognised), only when more than one person spoke. Can come twice for one turn: the last one counts |
 | `curb.messages` | once, just before `curb.ended`, only when something is non-zero | `{undeliveredToClient: {[key]: n}, refusedQueuedHostMessages: n}` |
 | `curb.ended` | last | `{reason}` |
 
@@ -261,8 +263,9 @@ runner's own terminal record is lifecycle `ended`, written before the listener c
 Decode every answer and every stream line against the matching `$defs` type of
 `protocol.schema.json`, and run your decoder over the fixtures: each file under
 `protocol-fixtures/valid/` must decode as the type its name starts with, and each file
-under `protocol-fixtures/invalid/` must be refused. `ToolEventPayload` is the one type that is
-not a line or an answer: it is the `payload` of a `curb.tool` event. The schema never forbids unknown
+under `protocol-fixtures/invalid/` must be refused. `ToolEventPayload` and
+`SpeakersEventPayload` are the two types that are not a line or an answer: each is the `payload`
+of its event, `curb.tool` and `curb.speakers`. The schema never forbids unknown
 properties; keep your decoder that lenient, so a newer runner's additions do not break it.
 
 The Curb repository runs this end to end on every change (`npm run smoke:self-host`): it
@@ -434,7 +437,10 @@ A transfer works on any phone call, also when the caller's number is withheld or
 agent counts a call as a phone call when your start request carried `call` or the caller is a
 SIP participant.
 
-Dial the target into the call's LiveKit room. When it joins, the agent stops listening and
+Bring the target into the call's LiveKit room once they have answered. LiveKit's SIP service
+joins a dialled participant while the phone still rings, so dial into a room of its own and connect
+the two after the answer, or the agent falls silent at the first ring. [`examples/self-host-sip`](./sip-trunking.md#put-a-caller-through-to-a-person) does this
+for both kinds of transfer. When the target joins, the agent stops listening and
 speaking; when it leaves and the caller is still there, the agent takes the call back. A host
 that sends no reply in time gives the agent the outcome `failed`, with the code
 `transfer_no_reply`. A direct-join runner takes no host messages, so a transfer there ends the
@@ -456,8 +462,8 @@ the host never receives it.
 | Host to agent | `call.transfer.result` | `{ transferId, outcome, dialStatus }`, with `outcome` one of `answered`, `declined`, `no_answer`, `busy`, `failed`. `answered` means the target is in the call's room, after `connect`; the agent ignores one sent before, such as for the target picking up the consultation dial |
 
 On acceptance, dial the target into the consultation room. The agent joins it with the ticket
-within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, move the target
-into the call's room: their arrival there hands the call to them and the agent leaves the
+within 15 s, or ends the transfer `failed`; it never logs the token. On `connect`, bring the target
+into the call's room, by moving them or by connecting the audio of the two rooms (`MoveParticipant` exists only on LiveKit Cloud): their arrival there hands the call to them and the agent leaves the
 consultation. It then leaves the call's room too (`curb.transfer_agent_left`): it disconnects,
 takes no further turn and says nothing to either of them. Leaving is not the end of the
 session. The caller and the target are still talking, so the agent writes no terminal record
@@ -609,6 +615,10 @@ expects is `joined`, with the room's name and who is there, and it gives up afte
 ```json
 { "type": "joined", "room": "room-1", "participants": [{ "identity": "caller", "kind": 0 }] }
 ```
+
+`joined` may carry `agentAudioTrackSid`, the sid of the LiveKit track the relay publishes the agent's
+voice on. The call's record then binds each reply to that track (`curb.voice_reply_track`), as on a
+direct LiveKit call. Without it, or when it is empty, the call runs the same and writes no binding.
 
 `joined` may carry `features`, a list of what the relay understands beyond this protocol; the agent
 sends such a message only to a relay that listed it, and ignores a name it does not know:

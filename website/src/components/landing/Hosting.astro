@@ -1,0 +1,67 @@
+---
+import Button from './Button.astro'
+import CallsCoveredIcon from '../../icons/landing/calls-covered.svg'
+import CallsRunningOutIcon from '../../icons/landing/calls-running-out.svg'
+---
+
+<section class="w row" id="hosting">
+  <div class="words">
+    <h2>When everyone calls at once, your agent keeps up</h2>
+    <p class="lead">
+      Put it online with one command, or push to GitHub and it goes live after its checks. When calls jump, elbic makes room for them, and
+      gives it back when it’s quiet. There’s no server or backend for you to run.
+    </p>
+    <Button href="#build">Start building</Button>
+    <p class="cap">
+      Example evening with 60 calls at once. Pro takes 32, and up to 64 at €0.10 a minute for the extra calls. Enterprise takes more.
+    </p>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare viv on-sky">
+      <div class="bzs">
+        <div class="win bz own">
+          <div class="wh">
+            <span>On one server of your own</span>
+          </div>
+          <div class="wb">
+            <div class="gph">
+              <CallsRunningOutIcon />
+              <span class="cpl">Room for 20 calls</span>
+              <span class="pk">
+                40 callers don’t
+                <br />
+                get through
+              </span>
+            </div>
+            <p class="tm">
+              <span>16:30</span>
+              <span>18:00, your ad runs</span>
+              <span>20:00</span>
+            </p>
+          </div>
+        </div>
+        <div class="win bz elb">
+          <div class="wh">
+            <span>On elbic</span>
+          </div>
+          <div class="wb">
+            <div class="gph">
+              <CallsCoveredIcon />
+              <span class="cpl">Room grows with the calls</span>
+              <span class="pk">
+                All 60 callers
+                <br />
+                get an answer
+              </span>
+            </div>
+            <p class="tm">
+              <span>16:30</span>
+              <span>18:00, your ad runs</span>
+              <span>20:00</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

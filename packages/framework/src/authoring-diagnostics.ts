@@ -1,4 +1,5 @@
 import { parse } from "@babel/parser";
+import { diagnoseAlwaysThinks } from "./always-thinks-diagnostics.js";
 import type { AgentDefinition } from "./config.js";
 import {
   AUTHORING_DIAGNOSTIC_CODES,
@@ -121,6 +122,7 @@ export function diagnoseAgentAuthoring(agent: DiagnosableAgent): AuthoringDiagno
         agentSource: agentSourceLabel(agent.id),
       }),
       ...diagnoseS2s({ agentId: agent.id, tree, skillPaths: [...knownPaths] }),
+      ...diagnoseAlwaysThinks({ agentId: agent.id, tree, skillPaths: [...knownPaths] }),
       ...diagnoseTurnTaking({
         agentId: agent.id,
         tree,

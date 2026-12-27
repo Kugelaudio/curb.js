@@ -399,6 +399,10 @@ describe("builtInChecks", () => {
       ["no empty agent reply", true],
       ["no fallback line instead of a reply", true],
       ["no sentence repeated within a turn", true],
+      ["no announced action that the agent never took", true],
+      ["no claim that an action went through when it did not", true],
+      ["no tags or stage directions in a reply", true],
+      ["the agent stays in the conversation's language", true],
       ["the conversation ends cleanly", true],
     ]);
   });

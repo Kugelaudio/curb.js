@@ -58,7 +58,7 @@ and `call` is its `data.object`. Field names are `snake_case` and times are Unix
 | `call.started_at`, `call.ended_at`, `call.duration_seconds` | When it ran, `null` for a call that never started |
 | `call.client` | What the caller's page passed to the call, `{}` when nothing |
 | `call.experiments` | The variant of each [experiment](./goals-and-experiments.md), `{}` when none |
-| `call.transcript` | `{ complete, turns }`, where each turn has `role`, `text` and `created` |
+| `call.transcript` | `{ complete, turns }`, where each turn has `role`, `text` and `created`. With [speaker labels](./providers/kugelaudio.md#speaker-labels) a caller turn also has `speaker_label` (`"S1"`), and `speaker_parts` (`[{ speaker, text }]`) when several people spoke in it |
 | `call.call_data` | What the agent sent with `send.toHost`, as `{ name, payload }`. `payload` is `null` for a message too large to keep |
 | `call.goals` | Each goal's `name`, `status` and `detail`. `status` is `reached`, `not_reached`, `not_judged` or `not_evaluable` |
 

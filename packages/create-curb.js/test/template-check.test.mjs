@@ -3,6 +3,7 @@
 // that writes something its framework refuses, such as a model it does not take, fails here
 // instead of in a new project's first run. The projects are checked by one process
 // (check-projects-once.mjs); the `curb` command itself is covered by the framework's CLI tests.
+// Types and rendered text are the same on every system, so CI checks them once (linux-only.mjs).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { leavesTextToLinux } from "./linux-only.mjs";
 
 const execFileAsync = promisify(execFile);
 const pkg = fileURLToPath(new URL("..", import.meta.url));
@@ -22,7 +24,7 @@ const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => name !== "KUGELAUDIO_API_KEY" && !name.startsWith("LIVEKIT_") && !name.startsWith("CURB_")),
 );
 
-describe("template checks", () => {
+describe("template checks", { skip: leavesTextToLinux }, () => {
   const templates = readdirSync(join(pkg, "templates"));
   // Inside the repository, so the projects resolve curb, react and the rest from its node_modules.
   const root = mkdtempSync(join(repo, ".template-check-"));

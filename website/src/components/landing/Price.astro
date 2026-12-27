@@ -1,0 +1,59 @@
+---
+import Button from './Button.astro'
+import TickIcon from '../../icons/landing/tick.svg'
+---
+
+<section class="w row flip" id="price">
+  <div class="words">
+    <h2>€0.05 a minute, not three separate bills</h2>
+    <p class="lead">
+      Build it yourself and you pay for a server, speech recognition and a voice. With KugelAudio’s models, one price covers all three. A
+      thousand minutes cost €50.
+    </p>
+    <div class="cta">
+      <Button href="#build">Start for free</Button>
+      <p class="mr">
+        <a class="tl" href="#pricing">
+          See all prices
+        </a>
+      </p>
+    </div>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare viv on-green">
+      <div class="win">
+        <div class="wh">
+          <span>One minute on a call</span>
+          <span></span>
+        </div>
+        <div class="wb">
+          <ul class="inc">
+            <li>
+              <TickIcon />
+              <span>
+                Hosting<small>It keeps your agent online</small>
+              </span>
+            </li>
+            <li>
+              <TickIcon />
+              <span>
+                Speech recognition<small>It understands what callers say</small>
+              </span>
+            </li>
+            <li>
+              <TickIcon />
+              <span>
+                Voice<small>It answers out loud</small>
+              </span>
+            </li>
+          </ul>
+          <p class="tot">
+            <span>All three together</span>
+            <strong>€0.05</strong>
+          </p>
+          <p class="xt">The language model and phone lines are charged by use, on top.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

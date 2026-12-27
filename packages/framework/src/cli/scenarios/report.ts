@@ -113,8 +113,14 @@ export function toolCallLine(call: ScenarioToolCall): string {
 
 /** The caller's answer to a held action as `curb test` and `curb say` print it: the verdict, the
  * words, and what became of the tool. */
-export function confirmationLine({ tool, answer, verdict, ran }: ScenarioConfirmation): string {
-  const outcome = verdict === "unclear" ? "still waits for the caller's yes" : ran ? "ran" : "did not run";
+export function confirmationLine({ tool, answer, verdict, ran, dropped }: ScenarioConfirmation): string {
+  const outcome = ran
+    ? "ran"
+    : dropped
+      ? "did not run and was dropped: a later yes runs nothing"
+      : verdict === "unclear"
+        ? "still waits for the caller's yes"
+        : "did not run";
   return `[confirmation ${verdict}] ${JSON.stringify(answer)}: ${tool} ${outcome}`;
 }
 

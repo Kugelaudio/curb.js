@@ -1,3 +1,4 @@
+import { PlayoutQueue, type PlayoutEvent } from "../../../preview/voice/pcm.js";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -97,6 +98,201 @@ describe("PageAudioOutput", () => {
     const output = new PageAudioOutput(() => undefined);
     const wrong = new AudioFrame(new Int16Array(480), 48_000, 1, 480);
     await expect(output.captureFrame(wrong)).rejects.toThrow("24000 Hz mono");
+  });
+});
+
+describe("PageAudioOutput, held for a sound that may be the caller", () => {
+  type Sent = Buffer | { type: string };
+  const kinds = (sent: Sent[]) => sent.map((message) => (Buffer.isBuffer(message) ? "pcm" : message.type));
+  const bytes = (sent: Sent[]) => sent.reduce((sum, message) => sum + (Buffer.isBuffer(message) ? message.byteLength : 0), 0);
+  const frameBytes = (LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50) * 2;
+
+  /** An output that has sent ten frames, 200 ms. */
+  async function speaking() {
+    const sent: Sent[] = [];
+    const output = new PageAudioOutput((message) => sent.push(message));
+    for (let i = 0; i < 10; i += 1) await output.captureFrame(outputFrame());
+    return { sent, output };
+  }
+
+  it("silences the page, then plays on from where it stopped", async () => {
+    const { sent, output } = await speaking();
+    expect(output.hold()).toBe(true);
+    expect(sent.at(-1)).toEqual({ type: "audio_clear" });
+    sent.length = 0;
+    await output.captureFrame(outputFrame());
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    expect(sent).toEqual([]);
+
+    const done = finished(output);
+    output.release();
+    // The 140 ms the page dropped, and the frame that came while it was silent.
+    expect(bytes(sent)).toBe(8 * frameBytes);
+    output.flush();
+    output.report({ type: "playout_done", playedMs: 160 });
+    await expect(done).resolves.toEqual({ playbackPosition: 0.22, interrupted: false });
+  });
+
+  it("waits for the page to say what it played before playing on", async () => {
+    const { sent, output } = await speaking();
+    output.hold();
+    sent.length = 0;
+    output.release();
+    expect(sent).toEqual([]);
+    output.report({ type: "playout_cleared", playedMs: 200 });
+    // Nothing left to play: only the silence that keeps the page's segment open.
+    expect(kinds(sent)).toEqual(["pcm"]);
+    sent.length = 0;
+    await output.captureFrame(outputFrame());
+    expect(kinds(sent)).toEqual(["pcm"]);
+  });
+
+  it("flushes what it held when the reply had already been flushed", async () => {
+    const { sent, output } = await speaking();
+    output.flush();
+    output.hold();
+    output.report({ type: "playout_cleared", playedMs: 100 });
+    sent.length = 0;
+    output.release();
+    expect(kinds(sent)).toEqual(["pcm", "pcm", "pcm", "pcm", "pcm", "audio_flush"]);
+  });
+
+  it("cuts a held reply at what was played before the hold", async () => {
+    const { sent, output } = await speaking();
+    output.hold();
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    const done = finished(output);
+    sent.length = 0;
+    output.clearBuffer();
+    await expect(done).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+    expect(bytes(sent)).toBe(0);
+  });
+
+  /** An output and a page that answers as the real one does: from its `PlayoutQueue`, and not at
+   * all to a clear or a flush with no segment open. */
+  function withPage() {
+    const queue = new PlayoutQueue(LOCAL_VOICE_OUTPUT_SAMPLE_RATE);
+    const answers: PlayoutEvent[] = [];
+    const sent: Sent[] = [];
+    const output: PageAudioOutput = new PageAudioOutput((message) => {
+      sent.push(message);
+      if (Buffer.isBuffer(message)) return queue.enqueue(new Float32Array(message.byteLength / 2));
+      if (message.type === "audio_flush") queue.flush();
+      if (message.type === "audio_clear") {
+        const cleared = queue.clear();
+        if (cleared) answers.push(cleared);
+      }
+    });
+    /** The page plays `ms` of what it has, and everything it has to say reaches the server. */
+    const play = (ms: number) => {
+      const event = queue.render(new Float32Array((ms * LOCAL_VOICE_OUTPUT_SAMPLE_RATE) / 1000));
+      if (event) answers.push(event);
+      for (const { type, playedMs } of answers.splice(0))
+        output.report({ type: type === "drained" ? "playout_done" : "playout_cleared", playedMs });
+    };
+    const say = async (frames: number) => {
+      for (let i = 0; i < frames; i += 1) await output.captureFrame(outputFrame());
+    };
+    return { output, sent, play, say, queue };
+  }
+
+  it("is not thrown off by a reply that drained just before the hold's clear", async () => {
+    const { output, play, say, queue } = withPage();
+    await say(5);
+    const first = finished(output);
+    output.flush();
+    // The page drains; its report is still on the way when the hold goes out.
+    const drained = queue.render(new Float32Array(LOCAL_VOICE_OUTPUT_SAMPLE_RATE))!;
+    output.hold();
+    output.report({ type: "playout_done", playedMs: drained.playedMs });
+    await expect(first).resolves.toMatchObject({ interrupted: false });
+
+    await say(10);
+    const second = finished(output);
+    play(60);
+    output.clearBuffer();
+    play(0);
+    await expect(second).resolves.toEqual({ playbackPosition: 0.06, interrupted: true });
+  });
+
+  it.each(["flush", "clear", "hold"] as const)("still gets an answer to a %s after playing on with nothing left", async (next) => {
+    const { output, play, say } = withPage();
+    await say(5);
+    // Everything pushed has played; the segment stays open for a slow voice.
+    play(100);
+    output.hold();
+    output.release();
+    play(0);
+    const done = finished(output);
+    if (next === "flush") {
+      output.flush();
+      play(100);
+      await expect(done).resolves.toEqual({ playbackPosition: 0.1, interrupted: false });
+      return;
+    }
+    if (next === "hold") {
+      output.hold();
+      play(0);
+      output.release();
+      await say(1);
+    }
+    output.clearBuffer();
+    play(0);
+    await expect(done).resolves.toMatchObject({ interrupted: true });
+  });
+
+  it("plays on by the clock when the hold's clear is never answered", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sent, output } = await speaking();
+      output.hold();
+      sent.length = 0;
+      output.release();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(bytes(sent)).toBeGreaterThan(0);
+      // An answer that comes after all is not a barge-in.
+      const done = finished(output);
+      output.flush();
+      output.report({ type: "playout_cleared", playedMs: 0 });
+      output.report({ type: "playout_done", playedMs: 200 });
+      await expect(done).resolves.toMatchObject({ interrupted: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["cut while held", "cut after playing on"])("stops pacing the words while held: %s", async (when) => {
+    const { output, play, say } = withPage();
+    let pacing = true;
+    output.pacing = { pause: () => void (pacing = false), resume: () => void (pacing = true) };
+    let pacingAtCut: boolean | undefined;
+    output.once(voice.AudioOutput.EVENT_PLAYBACK_FINISHED, () => void (pacingAtCut = pacing));
+    await say(10);
+    play(60);
+    output.hold();
+    expect(pacing).toBe(false);
+    play(0);
+    if (when === "cut after playing on") {
+      output.release();
+      expect(pacing).toBe(true);
+    }
+    const done = finished(output);
+    output.clearBuffer();
+    play(0);
+    await done;
+    expect(pacingAtCut).toBe(when === "cut after playing on");
+    expect(pacing).toBe(true);
+  });
+
+  it("has nothing to hold before and after a reply", async () => {
+    const output = new PageAudioOutput(() => undefined);
+    expect(output.hold()).toBe(false);
+    await output.captureFrame(outputFrame());
+    const done = finished(output);
+    output.flush();
+    output.report({ type: "playout_done", playedMs: 20 });
+    await done;
+    expect(output.hold()).toBe(false);
   });
 });
 

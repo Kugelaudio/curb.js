@@ -517,4 +517,23 @@ describe("which reply the agent's voice is", () => {
       features: ["reply_audio"],
     });
   });
+
+  it("knows the track the relay publishes the voice on from its join", async () => {
+    relay = new FakeRelay((r) => r.say({ type: "joined", room: "room-1", participants: [], agentAudioTrackSid: "TR_voice" }));
+    const named = (await open()).room;
+    expect(named.agentAudioTrackSid?.()).toBe("TR_voice");
+    await expect(named.agentAudioTrackPublished?.()).resolves.toBe("TR_voice");
+  });
+
+  it("names no track for a relay that sent none", async () => {
+    const { room } = await open();
+    expect(room.agentAudioTrackSid?.()).toBeUndefined();
+    await expect(room.agentAudioTrackPublished?.()).resolves.toBeUndefined();
+  });
+
+  it("refuses a join whose track sid is not a string", () => {
+    expect(() => parseRelayRoomMessage('{"type":"joined","room":"r","participants":[],"agentAudioTrackSid":7}')).toThrow(
+      /Unknown media relay message/,
+    );
+  });
 });

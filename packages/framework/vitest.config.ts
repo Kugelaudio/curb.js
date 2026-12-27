@@ -1,15 +1,20 @@
 import { readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
-import { needsIsolation } from "../../scripts/ci-graph.mjs";
+import { leftToOthers, needsIsolation } from "../../scripts/ci-graph.mjs";
 
 /** Schedule the heaviest integration/build/CLI/voice files first across both projects so all
  * workers start on the critical path immediately on fresh CI runners (which have no Vitest
  * duration cache) instead of leaving workers idle behind a late-starting slow file. */
 const HEAVY_FILES = [
+  "src/server/voice/livekit-host/noisy-microphone-browser.test.tsx",
+  "src/server/voice/livekit-host/noisy-microphone-phone.test.tsx",
+  "src/bundler/layer-escape-exit.test.ts",
+  "src/server/voice/livekit-host/echo-session.test.tsx",
+  "src/server/voice/livekit-host/failed-call-session.test.tsx",
   "src/bundler/layered-build.test.ts",
   "src/cli/dev.test.ts",
   "src/server/voice/s2s/s2s-call.test.tsx",
@@ -17,6 +22,7 @@ const HEAVY_FILES = [
   "src/cli/build-your-own.test.ts",
   "src/cli/typecheck.test.ts",
   "src/server/voice/livekit-host/echo-guard.test.ts",
+  "src/server/voice/livekit-host/echo-canceller.test.ts",
   "src/cli/run.test.ts",
   "src/bundler/declarations.test.ts",
   "src/cli/test.test.ts",
@@ -42,15 +48,15 @@ const HEAVY_FILES = [
 ];
 const HEAVY_RANK = new Map(HEAVY_FILES.map((file, index) => [file, index]));
 
+/** Where a file runs in the slowest-first order: its place in HEAVY_FILES, or after all of them. */
+const rankOf = (spec: TestSpecification) =>
+  HEAVY_RANK.get(relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/")) ?? HEAVY_FILES.length;
+
 class SlowestFirstSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const base = await super.sort(files);
     // Longest-processing-time-first across both projects so the critical-path files start at t=0
     // instead of waiting behind an isolated-project drain barrier.
-    const rankOf = (spec: TestSpecification) => {
-      const rel = relative(import.meta.dirname, spec.moduleId).replaceAll("\\", "/");
-      return HEAVY_RANK.get(rel) ?? HEAVY_FILES.length;
-    };
     return base.sort((a, b) => rankOf(a) - rankOf(b));
   }
 }
@@ -74,6 +80,8 @@ function collectIsolatedTests(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** The tests another CI run answers for (leftToOthers says which and why). */
+const leftOut = leftToOthers().map((path: string) => path.slice("packages/framework/".length));
 const isolatedTests = collectIsolatedTests(resolve(import.meta.dirname, "src"));
 
 /** Files that change no shared state share one module cache per worker (`isolate: false`);
@@ -94,10 +102,21 @@ export default defineConfig({
   test: {
     exclude: ["dist/**", "node_modules/**"],
     fsModuleCache: true,
-    // Use every vCPU on 4-core CI runners (Vitest defaults to cores - 1 = 3) while honoring
-    // explicit VITEST_MAX_WORKERS limits on constrained hosts.
-    maxWorkers: process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : "100%",
-    maxConcurrency: 8,
+    // On CI, outside node_modules: npm ci deletes that whole tree, and the workflows restore and save
+    // exactly this directory (scripts/ci-key.test.mjs holds them to it).
+    ...(process.env.GITHUB_ACTIONS ? { fsModuleCachePath: join(homedir(), ".cache/curb-vitest") } : {}),
+    // An explicit VITEST_MAX_WORKERS limit on a constrained host wins. On CI, more workers than vCPUs:
+    // the voice and CLI tests mostly wait (timers, sockets, child processes), so a 4-vCPU runner has
+    // CPU to spare with 6. Elsewhere every core (Vitest defaults to cores - 1).
+    maxWorkers: process.env.VITEST_MAX_WORKERS
+      ? Number(process.env.VITEST_MAX_WORKERS)
+      : process.env.GITHUB_ACTIONS
+        ? Math.ceil(availableParallelism() * 1.5)
+        : "100%",
+    // How many concurrent cases one worker runs together. The noisy-microphone calls play audio in
+    // real time and fall behind when their worker is short of CPU. With both files on a single CPU,
+    // 2 s of audio takes 2.3 s at 12 and 4 s at 20, where release runs on busy runners failed.
+    maxConcurrency: 12,
     sequence: {
       sequencer: SlowestFirstSequencer,
     },
@@ -118,13 +137,13 @@ export default defineConfig({
         test: {
           name: "shared",
           include: [TESTS],
-          exclude: ["dist/**", "node_modules/**", ...isolatedTests],
+          exclude: ["dist/**", "node_modules/**", ...leftOut, ...isolatedTests],
           isolate: false,
         },
       },
       {
         extends: true,
-        test: { name: "isolated", include: isolatedTests, isolate: true },
+        test: { name: "isolated", include: isolatedTests, exclude: ["dist/**", "node_modules/**", ...leftOut], isolate: true },
       },
     ],
   },

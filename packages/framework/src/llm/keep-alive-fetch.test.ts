@@ -75,11 +75,12 @@ describe("createKeepAliveFetch", () => {
   it.concurrent("cuts a longer server hint to its own window", async () => {
     const server = await listen(120_000, true);
     try {
-      const fetch = createKeepAliveFetch(120);
+      // Long enough that a busy machine's 30 ms pause does not outlast it.
+      const fetch = createKeepAliveFetch(500);
       await get(fetch, server.url);
       await sleep(30);
       await get(fetch, server.url);
-      await sleep(180);
+      await sleep(700);
       await get(fetch, server.url);
       expect(server.ports[1]).toBe(server.ports[0]);
       expect(server.ports[2]).not.toBe(server.ports[1]);

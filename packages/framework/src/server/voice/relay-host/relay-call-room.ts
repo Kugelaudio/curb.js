@@ -234,6 +234,8 @@ export async function openRelayCall(
 
   let name = "";
   let features: ReadonlySet<string> = new Set();
+  /** The track the relay publishes the agent's voice on, if it said. */
+  let voiceTrackSid: string | undefined;
   let joining: { resolve: () => void; reject: (error: Error) => void } | null = null;
   const joined = new Promise<void>((resolve, reject) => {
     joining = { resolve, reject };
@@ -255,6 +257,7 @@ export async function openRelayCall(
     if (message.type !== "joined") return failJoin(new Error(`the media relay sent ${message.type} before it joined the room`));
     name = message.room;
     features = new Set(message.features ?? []);
+    voiceTrackSid = message.agentAudioTrackSid || undefined;
     for (const participant of message.participants) participants.set(participant.identity, asParticipant(participant));
     const pending = joining;
     joining = null;
@@ -325,6 +328,7 @@ export async function openRelayCall(
         else sendMessage(message);
       });
       const synchronizer = await createSynchronizer(output, agentTranscriptSink(session, sendMessage));
+      output.pacing = synchronizer.audioOutput;
       session.input.audio = input;
       session.output.audio = synchronizer.audioOutput;
       session.output.transcription = synchronizer.textOutput;
@@ -348,8 +352,19 @@ export async function openRelayCall(
     // Sent right before the segment's first frame: every frame before it went out already, and
     // the frames of this segment follow it on the same socket.
     replyAudioStarting: (replyId) => {
-      if (features.has(RELAY_FEATURES.replyAudio)) sendMessage({ type: "reply_audio", replyId });
+      if (!features.has(RELAY_FEATURES.replyAudio)) return;
+      const mark = () => sendMessage({ type: "reply_audio", replyId });
+      if (output) output.mark(mark);
+      else mark();
     },
+    filterMicrophone: (filter) => {
+      if (input) input.filter = filter;
+    },
+    holdReply: () => output?.hold() ?? false,
+    releaseReply: () => output?.release(),
+    // The relay publishes the track before it says it joined, so its name never comes later.
+    agentAudioTrackSid: () => voiceTrackSid,
+    agentAudioTrackPublished: async () => voiceTrackSid,
     publishTransferTrack: () => openTransferSink(),
     disconnect: () => disconnect(),
   };

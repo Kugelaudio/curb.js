@@ -4,18 +4,22 @@
 //   node scripts/reference-examples-smoke.mjs
 //
 // examples/self-host-sip
-//   1. type-checks and passes `curb check`;
-//   2. `sip:check` with nothing set exits 78 and names every missing setting, and with malformed
+//   1. `sip:check` with nothing set exits 78 and names every missing setting, and with malformed
 //      values names each of them;
-//   3. `sip:setup` against a fake LiveKit SIP API creates the inbound trunk and a dispatch rule
+//   2. `sip:setup` against a fake LiveKit SIP API creates the inbound trunk and a dispatch rule
 //      that sends calls to the worker, and a second run finds both and creates nothing;
-//   4. `curb start` without LiveKit stops with a non-zero exit and names the missing variables;
-//   5. a scripted phone call (`curb test` on a mock model) books a callback on the caller's
+//   3. with an outbound address, `sip:setup` also creates, matches and updates the outbound trunk;
+//   4. `handover` with nothing set exits 78 and names what is missing, and its unit tests pass;
+//   5. `curb start` without LiveKit stops with a non-zero exit and names the missing variables;
+//   6. a scripted phone call (`curb test` on a mock model) books a callback on the caller's
 //      number and hangs up.
 // examples/mastra-brain
-//   6. type-checks and passes `curb check`;
 //   7. starts the Mastra bridge on a mock model and plays a scripted call through it: Mastra
 //      runs its own tool, Curb runs end_call, and the model saw Curb's prompt and tools.
+//
+// The two projects share no file, port or mock model, so they run side by side. Neither runs `curb check`
+// here: `npm run check:examples` type-checks and checks every project under examples/, and every
+// workflow that runs this script runs that too. That command also builds both, which nothing here does.
 //
 // Every child gets PATH, HOME (a fresh temporary one), TMPDIR and LANG, plus what the step sets.
 
@@ -41,10 +45,11 @@ function fail(message) {
   throw new Error(message);
 }
 
-async function phase(name, run) {
+/** Runs one step of a project and prints it under the project's name. */
+async function phase(project, name, run) {
   const began = performance.now();
   await run();
-  console.log(`  ok  ${name} (${((performance.now() - began) / 1000).toFixed(1)}s)`);
+  console.log(`  ok  ${project}: ${name} (${((performance.now() - began) / 1000).toFixed(1)}s)`);
 }
 
 function cleanEnv(extra = {}) {
@@ -90,13 +95,6 @@ function expectExit(result, code, what) {
   if (result.code !== code) fail(`${what}: exit ${result.code}, expected ${code}. Output:\n${result.output}`);
 }
 
-/** `curb check`: the project type-checks and has no authoring diagnostic, with no key set. */
-const typecheck = (cwd) => async () => {
-  const result = await run([curbBin, "check"], { cwd });
-  expectExit(result, 0, `curb check in ${cwd}`);
-  expectOutput(result, [/Type-checked \d+ file/, /No authoring diagnostics/], `curb check in ${cwd}`);
-};
-
 /** Plays a project's scenarios with `curb test`; every scenario must pass. */
 async function curbTest(cwd, env) {
   const result = await run([curbBin, "test"], { cwd, env });
@@ -116,9 +114,10 @@ function expectScripted(llm, what) {
 /** The Twirp methods `sip:setup` calls, kept in memory, refusing a request with no token. */
 async function startFakeSipApi() {
   const trunks = [];
+  const outboundTrunks = [];
   const rules = [];
   const calls = [];
-  const created = { trunks: 0, rules: 0 };
+  const created = { trunks: 0, outboundTrunks: 0, rules: 0 };
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -140,6 +139,13 @@ async function startFakeSipApi() {
         trunks.push(trunk);
         return reply(200, trunk);
       }
+      case "ListSIPOutboundTrunk":
+        return reply(200, { items: outboundTrunks });
+      case "CreateSIPOutboundTrunk": {
+        const trunk = { ...request.trunk, sipTrunkId: `ST_O${++created.outboundTrunks}` };
+        outboundTrunks.push(trunk);
+        return reply(200, trunk);
+      }
       case "ListSIPDispatchRule":
         return reply(200, { items: rules });
       case "CreateSIPDispatchRule": {
@@ -148,8 +154,10 @@ async function startFakeSipApi() {
         return reply(200, rule);
       }
       case "UpdateSIPInboundTrunk":
+      case "UpdateSIPOutboundTrunk":
       case "UpdateSIPDispatchRule": {
-        const [list, key] = method === "UpdateSIPInboundTrunk" ? [trunks, "sipTrunkId"] : [rules, "sipDispatchRuleId"];
+        const key = method === "UpdateSIPDispatchRule" ? "sipDispatchRuleId" : "sipTrunkId";
+        const list = { UpdateSIPInboundTrunk: trunks, UpdateSIPOutboundTrunk: outboundTrunks, UpdateSIPDispatchRule: rules }[method];
         const index = list.findIndex((item) => item[key] === request[key]);
         if (index < 0 || !request.replace) return reply(404, { code: "not_found", msg: `no ${request[key]}` });
         list[index] = { ...request.replace, [key]: request[key] };
@@ -163,6 +171,7 @@ async function startFakeSipApi() {
   return {
     url: `ws://127.0.0.1:${server.address().port}`,
     trunks,
+    outboundTrunks,
     rules,
     calls,
     close: () => new Promise((resolve) => server.close(resolve)),
@@ -184,13 +193,12 @@ async function expectUnchangedRun(api, env, trunkId, what) {
 
 const SIP_CHECK = ["--import", "tsx", "src/sip/check.ts"];
 const SIP_SETUP = ["--import", "tsx", "src/sip/setup.ts"];
+const HANDOVER = ["--import", "tsx", "src/handover/main.ts"];
+const HANDOVER_TESTS = ["--import", "tsx", "--test", "src/handover/transfers.test.ts"];
 const SECRET = "0123456789abcdef0123456789abcdef";
 
 async function selfHostSip() {
-  console.log("examples/self-host-sip");
-  await phase("type-checks and passes curb check", typecheck(sipProject));
-
-  await phase("sip:check names every missing setting", async () => {
+  await phase("self-host-sip", "sip:check names every missing setting", async () => {
     const result = await run(SIP_CHECK, { cwd: sipProject });
     expectExit(result, 78, "sip:check with nothing set");
     expectOutput(
@@ -200,7 +208,7 @@ async function selfHostSip() {
     );
   });
 
-  await phase("sip:check names every malformed setting", async () => {
+  await phase("self-host-sip", "sip:check names every malformed setting", async () => {
     const result = await run(SIP_CHECK, {
       cwd: sipProject,
       env: {
@@ -238,7 +246,7 @@ async function selfHostSip() {
     if (leaked.length > 0) fail(`sip:check printed configured values: ${leaked.join(", ")}. Output:\n${result.output}`);
   });
 
-  await phase("sip:setup creates the trunk and the dispatch rule once", async () => {
+  await phase("self-host-sip", "sip:setup creates the trunk and the dispatch rule once", async () => {
     const api = await startFakeSipApi();
     try {
       const env = {
@@ -264,7 +272,7 @@ async function selfHostSip() {
     }
   });
 
-  await phase("sip:setup repairs the rule of a trunk that was deleted and created again", async () => {
+  await phase("self-host-sip", "sip:setup repairs the rule of a trunk that was deleted and created again", async () => {
     const api = await startFakeSipApi();
     try {
       const env = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
@@ -284,7 +292,7 @@ async function selfHostSip() {
     }
   });
 
-  await phase("sip:setup applies changed settings to the trunk and the rule", async () => {
+  await phase("self-host-sip", "sip:setup applies changed settings to the trunk and the rule", async () => {
     const api = await startFakeSipApi();
     try {
       const before = { LIVEKIT_URL: api.url, LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: SECRET, SIP_PHONE_NUMBERS: "+15550100", SIP_ALLOWED_ADDRESSES: "203.0.113.0/24" };
@@ -321,13 +329,101 @@ async function selfHostSip() {
     }
   });
 
-  await phase("curb start without LiveKit names what is missing", async () => {
+  await phase("self-host-sip", "sip:check names every malformed outbound setting", async () => {
+    const result = await run(SIP_CHECK, {
+      cwd: sipProject,
+      env: {
+        LIVEKIT_URL: "ws://127.0.0.1:7880",
+        LIVEKIT_API_KEY: "devkey",
+        LIVEKIT_API_SECRET: SECRET,
+        SIP_PHONE_NUMBERS: "+15550100",
+        SIP_ALLOWED_ADDRESSES: "203.0.113.0/24",
+        SIP_OUTBOUND_ADDRESS: "sip:q8-sbc.example.net",
+        SIP_OUTBOUND_NUMBER: "q8-number",
+        SIP_OUTBOUND_TRANSPORT: "q8-transport",
+        SIP_MEDIA_ENCRYPTION: "q8-encryption",
+        SIP_OUTBOUND_AUTH_PASSWORD: "q8-password",
+      },
+    });
+    expectExit(result, 78, "sip:check with malformed outbound values");
+    expectOutput(
+      result,
+      [
+        /5 problems/,
+        /SIP_OUTBOUND_ADDRESS is not a host name or IP address/,
+        /SIP_OUTBOUND_NUMBER is not a phone number/,
+        /SIP_OUTBOUND_AUTH_USERNAME is not set, but SIP_OUTBOUND_AUTH_PASSWORD is/,
+        /SIP_OUTBOUND_TRANSPORT is not one of auto, udp, tcp, tls/,
+        /SIP_MEDIA_ENCRYPTION is not one of disable, allow, require/,
+      ],
+      "sip:check with malformed outbound values",
+    );
+    if (result.output.includes("q8-")) fail(`sip:check printed configured values. Output:\n${result.output}`);
+  });
+
+  await phase("self-host-sip", "sip:setup creates, matches and updates the outbound trunk", async () => {
+    const api = await startFakeSipApi();
+    try {
+      const env = {
+        LIVEKIT_URL: api.url,
+        LIVEKIT_API_KEY: "devkey",
+        LIVEKIT_API_SECRET: SECRET,
+        SIP_PHONE_NUMBERS: "+15550100",
+        SIP_ALLOWED_ADDRESSES: "203.0.113.0/24",
+        SIP_OUTBOUND_ADDRESS: "sbc.example.net:5061",
+        SIP_OUTBOUND_NUMBER: "+15550100",
+        SIP_OUTBOUND_TRANSPORT: "tls",
+        SIP_MEDIA_ENCRYPTION: "require",
+      };
+      const first = await run(SIP_SETUP, { cwd: sipProject, env });
+      expectExit(first, 0, "sip:setup with an outbound address");
+      expectOutput(first, [/Created outbound trunk "curb-outbound": ST_O1/], "sip:setup with an outbound address");
+      const created = JSON.stringify(api.outboundTrunks[0]);
+      for (const part of ['"address":"sbc.example.net:5061"', '"numbers":["+15550100"]', '"SIP_TRANSPORT_TLS"', '"SIP_MEDIA_ENCRYPT_REQUIRE"']) {
+        if (!created.includes(part)) fail(`the outbound trunk lacks ${part}: ${created}`);
+      }
+      await expectUnchangedRun(api, env, "ST_1", "sip:setup run again with an outbound address");
+
+      const changed = { ...env, SIP_OUTBOUND_ADDRESS: "10.0.0.5", SIP_OUTBOUND_AUTH_USERNAME: "pbx", SIP_OUTBOUND_AUTH_PASSWORD: "pbx-secret" };
+      const second = await run(SIP_SETUP, { cwd: sipProject, env: changed });
+      expectExit(second, 0, "sip:setup with a changed outbound address");
+      expectOutput(
+        second,
+        [/Outbound trunk "curb-outbound" \(ST_O1\) differs from the settings: its address is sbc\.example\.net:5061, SIP_OUTBOUND_ADDRESS says 10\.0\.0\.5; its auth username is not set/, /Updated outbound trunk "curb-outbound": ST_O1/],
+        "sip:setup with a changed outbound address",
+      );
+      if (second.output.includes("pbx-secret")) fail(`sip:setup printed the outbound password. Output:\n${second.output}`);
+      const [trunk] = api.outboundTrunks;
+      if (api.outboundTrunks.length !== 1 || trunk.address !== "10.0.0.5" || trunk.authUsername !== "pbx" || trunk.authPassword !== "pbx-secret") {
+        fail(`the outbound trunk does not carry the new settings: ${JSON.stringify(api.outboundTrunks)}`);
+      }
+      await expectUnchangedRun(api, changed, "ST_1", "sip:setup run again with the changed outbound address");
+    } finally {
+      await api.close();
+    }
+  });
+
+  await phase("self-host-sip", "handover names every missing setting", async () => {
+    const result = await run(HANDOVER, { cwd: sipProject });
+    expectExit(result, 78, "handover with nothing set");
+    expectOutput(
+      result,
+      [/7 problems/, /LIVEKIT_URL is not set/, /SIP_PHONE_NUMBERS is not set/, /CURB_MANAGEMENT_ADDR is not set/, /CURB_MANAGEMENT_TOKEN is not set/, /HANDOVER_ALLOWED_TARGETS is not set/],
+      "handover with nothing set",
+    );
+  });
+
+  await phase("self-host-sip", "the handover's tests pass", async () => {
+    expectExit(await run(HANDOVER_TESTS, { cwd: sipProject }), 0, "the handover's tests");
+  });
+
+  await phase("self-host-sip", "curb start without LiveKit names what is missing", async () => {
     const result = await run([curbBin, "start"], { cwd: sipProject });
     if (result.code === 0) fail(`curb start without LiveKit exited 0. Output:\n${result.output}`);
     expectOutput(result, [/missing LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET/], "curb start without LiveKit");
   });
 
-  await phase("a scripted phone call books a callback on the caller's number", async () => {
+  await phase("self-host-sip", "a scripted phone call books a callback on the caller's number", async () => {
     const llm = await startMockLlm([
       {
         when: (request) => lastMessage(request)?.role === "tool" && /Callback booked/.test(JSON.stringify(lastMessage(request).content)),
@@ -370,7 +466,7 @@ function startBrain(modelUrl, env = {}) {
     });
     children.add(child);
     let output = "";
-    const timer = setTimeout(() => reject(new Error(`the Mastra brain did not start in 60s. Output:\n${output}`)), 60_000);
+    const timer = setTimeout(() => reject(new Error(`the Mastra brain did not start in 150s. Output:\n${output}`)), 150_000);
     const onData = (data) => {
       output += data;
       const match = /listening on (http:\/\/\S+\/v1)/.exec(output);
@@ -390,10 +486,7 @@ function startBrain(modelUrl, env = {}) {
 }
 
 async function mastraBrain() {
-  console.log("examples/mastra-brain");
-  await phase("type-checks and passes curb check", typecheck(mastraProject));
-
-  await phase("a scripted call runs Mastra's tool and Curb's end_call", async () => {
+  await phase("mastra-brain", "a scripted call runs Mastra's tool and Curb's end_call", async () => {
     const llm = await startMockLlm([
       {
         when: (request) => lastMessage(request)?.role === "tool" && /shipped/.test(JSON.stringify(lastMessage(request).content)),
@@ -455,7 +548,7 @@ async function mastraBrainFailures() {
   ]);
   const brain = await startBrain(llm.url);
   try {
-    await phase("a request that is not a chat completion gets 400 without calling the model", async () => {
+    await phase("mastra-brain", "a request that is not a chat completion gets 400 without calling the model", async () => {
       const model = "support-brain";
       const user = { role: "user", content: "hello" };
       const bad = [
@@ -512,7 +605,7 @@ async function mastraBrainFailures() {
       if (unknown.status !== 404) fail(`an unknown model answered ${unknown.status}, expected 404`);
     });
 
-    await phase("a failed model call reaches a streaming client as an error", async () => {
+    await phase("mastra-brain", "a failed model call reaches a streaming client as an error", async () => {
       const response = await askBrain(brain, "fail please", { stream: true });
       const body = await response.text();
       if (response.ok) fail(`a failed turn answered ${response.status}: ${body.slice(0, 300)}`);
@@ -521,7 +614,7 @@ async function mastraBrainFailures() {
     });
 
     for (const stream of [true, false]) {
-      await phase(`a dropped ${stream ? "streaming" : "non-streaming"} request aborts the Mastra run`, async () => {
+      await phase("mastra-brain", `a dropped ${stream ? "streaming" : "non-streaming"} request aborts the Mastra run`, async () => {
         const sent = llm.requests.length;
         const abandoned = llm.abandoned.length;
         const logged = brain.output().length;
@@ -543,15 +636,23 @@ async function mastraBrainFailures() {
   }
 }
 
+/** Stops every child and removes the temporary home, whose files a child may still be writing. */
+function cleanUp() {
+  for (const child of children) child.kill("SIGKILL");
+  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
 try {
-  await selfHostSip();
-  await mastraBrain();
-  await mastraBrainFailures();
+  await Promise.all([selfHostSip(), mastraBrain().then(mastraBrainFailures)]);
   console.log(`Reference examples smoke passed in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
+  cleanUp();
 } catch (error) {
   console.error(`Reference examples smoke FAILED: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-} finally {
-  for (const child of children) child.kill("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
+  // The other project may be anywhere in its run, with a server listening or a child about to start.
+  // Nothing of it runs between the cleanup and the exit, and the exit closes its servers.
+  try {
+    cleanUp();
+  } finally {
+    process.exit(1);
+  }
 }

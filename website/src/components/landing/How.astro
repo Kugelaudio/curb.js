@@ -1,0 +1,198 @@
+---
+import Button from './Button.astro'
+import DocIcon from '../../icons/landing/doc.svg'
+import WaveIcon from '../../icons/landing/wave.svg'
+---
+
+<section class="w" id="how">
+  <div class="hh">
+    <h2 class="xl">Curb is like a website for your agent</h2>
+    <div>
+      <p class="lead">
+        Nova knows which pages there are and opens the one that fits the question. Each page is a skill, and Nova only reads it when the
+        call needs it.
+      </p>
+      <Button href="#build">Start building</Button>
+    </div>
+  </div>
+  <div class="wall pale site on-sky">
+    <div class="qs" role="radiogroup" aria-label="Pick what the caller asks">
+      <label class="say">
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+        <input type="radio" name="w" id="w0" checked />
+        <span class="bb">
+          <span>What does it cost for twelve?</span>
+        </span>
+      </label>
+      <label class="say">
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+        <input type="radio" name="w" id="w1" />
+        <span class="bb">
+          <span>Can we come on Saturday?</span>
+        </span>
+      </label>
+      <label class="say">
+        <span class="wd" aria-hidden="true">
+          <i>
+            <WaveIcon />
+          </i>
+        </span>
+        <input type="radio" name="w" id="w2" />
+        <span class="bb">
+          <span>Are you open on Sunday?</span>
+        </span>
+      </label>
+    </div>
+    <div class="fl">
+      <div class="stk sw">
+        <div class="v0">
+          <div class="win st">
+            <div class="sb">
+              <div class="mn">
+                <p>Nova’s pages</p>
+                <div class="cur">
+                  <DocIcon />
+                  Prices
+                </div>
+                <label for="w1" class="tile">
+                  <DocIcon />
+                  Booking
+                </label>
+                <label for="w2" class="tile">
+                  <DocIcon />
+                  Opening hours
+                </label>
+              </div>
+              <div class="wb">
+                <h3>
+                  Prices<small>Opened for this question</small>
+                </h3>
+                <p>1 to 9 people: €16 each</p>
+                <p>
+                  <mark>10 people or more: €14 each</mark>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="v1">
+          <div class="win st">
+            <div class="sb">
+              <div class="mn">
+                <p>Nova’s pages</p>
+                <label for="w0" class="tile">
+                  <DocIcon />
+                  Prices
+                </label>
+                <div class="cur">
+                  <DocIcon />
+                  Booking
+                </div>
+                <label for="w2" class="tile">
+                  <DocIcon />
+                  Opening hours
+                </label>
+              </div>
+              <div class="wb">
+                <h3>
+                  Booking<small>Opened for this question</small>
+                </h3>
+                <ol>
+                  <li>Check the calendar first.</li>
+                  <li>Say the time and the price.</li>
+                  <li>Wait for a yes, then book.</li>
+                </ol>
+                <p class="hn">If they’re flexible, try for a Tuesday. It’s quieter then.</p>
+                <p class="can">
+                  <small>Nova can</small>
+                  <span>Check the calendar</span>
+                  <span>Book a visit</span>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="v2">
+          <div class="win st">
+            <div class="sb">
+              <div class="mn">
+                <p>Nova’s pages</p>
+                <label for="w0" class="tile">
+                  <DocIcon />
+                  Prices
+                </label>
+                <label for="w1" class="tile">
+                  <DocIcon />
+                  Booking
+                </label>
+                <div class="cur">
+                  <DocIcon />
+                  Opening hours
+                </div>
+              </div>
+              <div class="wb">
+                <h3>
+                  Opening hours<small>Opened for this question</small>
+                </h3>
+                <p>Monday to Friday: 14:00 to 22:00</p>
+                <p>
+                  <mark>Saturday and Sunday: 10:00 to 22:00</mark>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="stk">
+        <div class="v0">
+          <p class="say nova">
+            <b class="sr">Nova: </b>
+            <span class="bb">
+              <span>€14 each, so €168.</span>
+            </span>
+            <span class="wd" aria-hidden="true">
+              <i>
+                <WaveIcon />
+              </i>
+            </span>
+          </p>
+        </div>
+        <div class="v1">
+          <p class="say nova">
+            <b class="sr">Nova: </b>
+            <span class="bb">
+              <span>At seven it’s free. Shall I book it?</span>
+            </span>
+            <span class="wd" aria-hidden="true">
+              <i>
+                <WaveIcon />
+              </i>
+            </span>
+          </p>
+        </div>
+        <div class="v2">
+          <p class="say nova">
+            <b class="sr">Nova: </b>
+            <span class="bb">
+              <span>Yes, from ten in the morning.</span>
+            </span>
+            <span class="wd" aria-hidden="true">
+              <i>
+                <WaveIcon />
+              </i>
+            </span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">Press a question to see which page Nova opens. Your callers never see these pages.</p>
+</section>

@@ -1,0 +1,89 @@
+---
+import Button from './Button.astro'
+import TickIcon from '../../icons/landing/tick.svg'
+---
+
+<section class="blk" id="pricing">
+  <div class="w">
+    <div class="hd">
+      <h2>Start for free</h2>
+      <p class="lead">
+        Hosting, voice and speech recognition are billed by the second while a call is connected. Language models and phone lines are
+        charged by use. Prices exclude VAT.
+      </p>
+    </div>
+    <div class="pls">
+      <div class="pl">
+        <h3>Hobby</h3>
+        <p class="cl">€0</p>
+        <p class="t2">For a first voice agent</p>
+        <ul>
+          <li>
+            <TickIcon />
+            100 minutes a month
+          </li>
+          <li>
+            <TickIcon />3 calls at once
+          </li>
+          <li>
+            <TickIcon />
+            Calls in the browser and on your website
+          </li>
+          <li>
+            <TickIcon />
+            Call transcripts
+          </li>
+        </ul>
+        <Button href="#build">Start building</Button>
+      </div>
+      <div class="pl">
+        <h3>Pro</h3>
+        <p class="cl">€20</p>
+        <p class="t2">per month, for agents with real customers</p>
+        <ul>
+          <li>
+            <TickIcon />
+            €20 of usage included every month
+          </li>
+          <li>
+            <TickIcon />
+            €0.05 per call minute
+          </li>
+          <li>
+            <TickIcon />
+            32 calls at once
+          </li>
+          <li>
+            <TickIcon />
+            Phone numbers and outbound calls
+          </li>
+          <li>
+            <TickIcon />
+            Goals and A/B tests
+          </li>
+        </ul>
+        <Button href="#build">Choose Pro</Button>
+      </div>
+      <div class="pl">
+        <h3>Enterprise</h3>
+        <p class="cl">Custom</p>
+        <p class="t2">For large and regulated teams</p>
+        <ul>
+          <li>
+            <TickIcon />
+            Your own rates and limits
+          </li>
+          <li>
+            <TickIcon />
+            SLA and 24/7 support
+          </li>
+          <li>
+            <TickIcon />
+            Custom data processing agreement
+          </li>
+        </ul>
+        <Button href="https://kugelaudio.com/contact">Talk to us</Button>
+      </div>
+    </div>
+  </div>
+</section>

@@ -5,6 +5,7 @@ import { isLayerEscapeError, LAYER_ESCAPE_EXIT_CODE, layerEscapeLine } from "../
 import { resolveAgentDir, resolveProjectRoot } from "../project.node.js";
 import { curbVersion } from "../version.js";
 import { applyPortFlag, parseBuildArgs, wantsHelp } from "./args.js";
+import { reportCliException } from "./exception-report.js";
 import { type PreparedProject, prepareProject } from "./prepare-project.js";
 import { runUpgrade } from "./upgrade.js";
 
@@ -431,7 +432,7 @@ const INSTEAD: Record<string, string> = {
   whoami: 'To see or change the KugelAudio account, run `npx curb login`: it signs in and prints "Signed in as <email>".',
 };
 
-if (!run) {
+if (!run || !command) {
   const instead = command && Object.hasOwn(INSTEAD, command) ? ` ${INSTEAD[command]}` : "";
   console.error(command ? `${USAGE}\nUnknown command "${command}".${instead}` : USAGE);
   process.exit(1);
@@ -452,5 +453,6 @@ try {
   // these); set DEBUG=1 for the full stack.
   if (process.env.DEBUG) console.error(error);
   else console.error(error instanceof Error ? error.message : String(error));
+  if (command !== DECLARATIONS_COMMAND) await reportCliException(error, command);
   process.exit(1);
 }

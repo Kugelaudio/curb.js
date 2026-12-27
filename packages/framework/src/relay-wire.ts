@@ -84,8 +84,16 @@ export type RelayRoomMessage =
   /**
    * The relay is in the room: its name, and everyone already there besides the agent. `features`
    * lists the {@link RELAY_FEATURES} it understands; an unknown one is ignored.
+   * `agentAudioTrackSid` is the sid of the LiveKit track it publishes the agent's voice on, when
+   * it says: the call's record then binds each reply to it (`curb.voice_reply_track`).
    */
-  | { type: "joined"; room: string; participants: RelayParticipant[]; features?: string[] }
+  | {
+      type: "joined";
+      room: string;
+      participants: RelayParticipant[];
+      features?: string[];
+      agentAudioTrackSid?: string;
+    }
   | { type: "participant_connected"; participant: RelayParticipant }
   | { type: "participant_updated"; participant: RelayParticipant }
   | { type: "participant_disconnected"; identity: string }
@@ -127,7 +135,8 @@ export function parseRelayRoomMessage(raw: string): RelayRoomMessage {
           isString(message.room) &&
           Array.isArray(message.participants) &&
           message.participants.every(isParticipant) &&
-          (message.features === undefined || (Array.isArray(message.features) && message.features.every(isString)))
+          (message.features === undefined || (Array.isArray(message.features) && message.features.every(isString))) &&
+          (message.agentAudioTrackSid === undefined || isString(message.agentAudioTrackSid))
         );
       case "participant_connected":
       case "participant_updated":

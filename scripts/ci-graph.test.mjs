@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { closure, isIntegration, reached, resolve, SMOKE_TEST, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
@@ -24,6 +25,14 @@ test("imports resolve the way TypeScript and tsx do; packages are left to the lo
   assert.equal(resolve(`${P}src/x.ts`, "./c.json", exists), `${P}src/c.json`);
   assert.equal(resolve(`${P}src/x.ts`, "react", exists), null);
   assert.equal(resolve(`${P}src/x.ts`, "./missing.js", exists), undefined);
+});
+
+test("repository paths have forward slashes on Windows too, or no lookup there matches", () => {
+  const source = readFileSync(new URL("./ci-graph.mjs", import.meta.url), "utf8");
+  const [, names] = /import \{([^}]*)\} from "node:path";/.exec(source);
+  assert.deepEqual(names.split(",").map((name) => name.trim()), ["join", "posix"]);
+  // The platform's join is for the disk alone.
+  for (const [call] of source.matchAll(/(?<!posix)(?<![.\w])join\([^,)]*/g)) assert.equal(call, "join(ROOT");
 });
 
 test("a test that starts the CLI reads what the CLI loads, and the package's own files", () => {

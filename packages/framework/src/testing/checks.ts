@@ -3,6 +3,7 @@ import { ask, judgeView, type JudgeModel } from "./judge.js";
 import { normalizeLlmPunctuation } from "../llm/punctuation.js";
 import type { CallerEnding, ConversationRecord, EndState, RecordedSkills } from "./record.js";
 import { skillPathOf, toolName, type ExpectedCall, type ScenarioSkill, type ScenarioCheck, type ScenarioExpectContext, type ScenarioTool, type ScenarioToolCall, type ScenarioTurn } from "./scenario.js";
+import { SPOKEN_CHECKS, spokenFindings } from "./spoken-checks.js";
 import { agentWords, sentenceKey, sentences } from "./style.js";
 
 /**
@@ -42,6 +43,7 @@ export const BUILT_IN_CHECKS = {
   empty: "no empty agent reply",
   fallback: "no fallback line instead of a reply",
   repeated: "no sentence repeated within a turn",
+  ...SPOKEN_CHECKS,
   ends: "the conversation ends cleanly",
   hangUp: "the agent does not hang up on a caller who still wants something",
   goal: "the caller reaches its goal",
@@ -62,7 +64,9 @@ export function fallbackLineIn(reply: string): string | null {
 
 /**
  * The fixed checks of one conversation, in report order: no turn errors, no empty agent reply,
- * no fallback line instead of a reply, no sentence repeated within a turn, a clean end, and, for
+ * no fallback line instead of a reply, no sentence repeated within a turn, no reply that ends on
+ * an action nothing took, no claim that an action went through when it did not, no tags or
+ * stage directions, no drift into another language, a clean end, and, for
  * a caller that says whether it was done (a simulated one), that the agent did not hang up on it
  * while it still wanted something. Pure: no model is asked.
  */
@@ -122,6 +126,7 @@ export function checksOf(
 /** The built-in checks of a conversation, in report order. */
 export function conversationChecks(conversation: Conversation): ScenarioCheck[] {
   const { turns } = conversation;
+  const spoken = spokenFindings(turns);
   return [
     outcome(BUILT_IN_CHECKS.errors, turns.flatMap(turnErrors)),
     outcome(BUILT_IN_CHECKS.empty, turns.flatMap(emptyReply)),
@@ -135,6 +140,10 @@ export function conversationChecks(conversation: Conversation): ScenarioCheck[] 
         repeatedSentences(agentWords(turn)).map((sentence) => `${label(turn)} says "${sentence}" more than once`),
       ),
     ),
+    outcome(BUILT_IN_CHECKS.promise, spoken.promise),
+    outcome(BUILT_IN_CHECKS.falseSuccess, spoken.falseSuccess),
+    outcome(BUILT_IN_CHECKS.markup, spoken.markup),
+    outcome(BUILT_IN_CHECKS.language, spoken.language),
     endsCheck(conversation),
   ];
 }

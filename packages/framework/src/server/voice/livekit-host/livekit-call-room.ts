@@ -22,15 +22,47 @@ const LIVEKIT_PLAYOUT_SAMPLE_RATE = 48000;
  */
 const LIVEKIT_INPUT_SAMPLE_RATE = 16000;
 
+/** What this room reads of agents-js's private `ParticipantAudioOutput`. */
+interface AgentAudioOutput {
+  publication?: { sid?: string };
+  startedFuture?: { await: Promise<unknown> };
+}
+
 /** `room`, already connected as the agent participant, as a voice call. */
 export function livekitCallRoom(room: Room, name: string): VoiceCallRoom {
+  let started: { _roomIO?: unknown } | undefined;
+  let closed = false;
+  room.on(RoomEvent.Disconnected, () => void (closed = true));
+  // LiveKit's room output for the agent's voice (agents-js keeps it private): the transfer
+  // track this room also publishes is a microphone too, so the room's own list of tracks
+  // cannot tell them apart.
+  const output = () =>
+    (started?._roomIO as { participantAudioOutput?: AgentAudioOutput } | undefined)?.participantAudioOutput;
+  const agentAudioTrackSid = () => output()?.publication?.sid || undefined;
   return {
+    agentAudioTrackSid,
+    // The session starts publishing without waiting for it, and the output holds every frame
+    // back until the track is published and subscribed (`startedFuture`): an early reply's
+    // audio goes out from then on, so its track is named then.
+    agentAudioTrackPublished: () => {
+      const sid = agentAudioTrackSid();
+      const audioStarted = output()?.startedFuture?.await;
+      if (sid || closed || !audioStarted) return Promise.resolve(sid);
+      return new Promise<string | undefined>((resolve) => {
+        const onClosed = () => resolve(undefined);
+        room.once(RoomEvent.Disconnected, onClosed);
+        audioStarted
+          .then(() => resolve(agentAudioTrackSid()), () => resolve(undefined))
+          .finally(() => room.off(RoomEvent.Disconnected, onClosed));
+      });
+    },
     name,
     participants: () => room.remoteParticipants.values(),
     onParticipantConnected: (listener) => void room.on(RoomEvent.ParticipantConnected, listener),
     onParticipantDisconnected: (listener) => void room.on(RoomEvent.ParticipantDisconnected, listener),
     onDisconnected: (listener) => void room.on(RoomEvent.Disconnected, (reason) => listener(String(reason))),
     startSession: async ({ session, agent, onTypedText }) => {
+      started = session;
       await session.start({
         agent,
         room,

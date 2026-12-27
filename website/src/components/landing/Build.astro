@@ -1,0 +1,89 @@
+---
+import CopyPrompt from './CopyPrompt.astro'
+import claude from '../../assets/landing/claude.svg'
+import codex from '../../assets/landing/codex.svg'
+import antigravity from '../../assets/landing/antigravity.svg'
+---
+
+<section class="w row" id="build">
+  <div class="words">
+    <h2>Your coding agent builds it. You can read every line.</h2>
+    <p class="lead">Claude Code, Codex or Antigravity writes the pages, tests them and fixes what fails. Or you do it by hand.</p>
+    <div class="seg" role="radiogroup" aria-label="How to build">
+      <label>
+        <input type="radio" name="b" id="b0" checked />
+        <span>With a coding agent</span>
+      </label>
+      <label>
+        <input type="radio" name="b" id="b1" />
+        <span>By hand</span>
+      </label>
+    </div>
+    <div class="cta">
+      <CopyPrompt prompt="arena" label="Copy the prompt" />
+      <p class="mr">
+        <a class="tl" href="/docs/examples/" target="_blank" rel="noopener">
+          See example agents
+        </a>
+      </p>
+    </div>
+  </div>
+  <div class="vis">
+    <div class="wall pale bare">
+      <div class="stk">
+        <div class="v0">
+          <div class="bld">
+            <ul class="lgs">
+              <li>
+                <img src={claude.src} alt="" width="72" height="72" />
+                Claude Code
+              </li>
+              <li>
+                <img src={codex.src} alt="" width="72" height="72" />
+                Codex
+              </li>
+              <li>
+                <img src={antigravity.src} alt="" width="72" height="72" />
+                Antigravity
+              </li>
+            </ul>
+            <div class="win pmt">
+              <div class="wh">
+                <span>Your prompt</span>
+                <span>
+                  <CopyPrompt prompt="arena" label="Copy" class="sm" />
+                </span>
+              </div>
+              <div class="wb">
+                <p>Build an agent that answers the phone for our laser tag arena. It books visits and quotes prices from our list.</p>
+                <p class="ps">Copying adds the setup steps for your coding agent.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="v1">
+          <div class="win code">
+            <div class="wh">
+              <span>Terminal</span>
+              <span></span>
+            </div>
+            <div class="wb">
+              <pre class="src"><span class="ln n0"><i class="k-c"># Create the agent</i></span>
+<span class="ln n0"><i class="k-t">npm</i> create curb.js my-agent</span>
+<span class="ln n0"><i class="k-t"></i> </span>
+<span class="ln n0"><i class="k-c"># Talk to it in your browser</i></span>
+<span class="ln n0"><i class="k-t">npm</i> run dev</span>
+<span class="ln n0"><i class="k-t"></i> </span>
+<span class="ln n0"><i class="k-c"># Play your tests</i></span>
+<span class="ln n0"><i class="k-t">npx</i> curb test</span>
+<span class="ln n0"><i class="k-t"></i> </span>
+<span class="ln n0"><i class="k-c"># Put it online</i></span>
+<span class="ln n0"><i class="k-t">npx</i> curb deploy</span>
+</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

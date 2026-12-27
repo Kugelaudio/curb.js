@@ -83,18 +83,24 @@ echo "$GET_REF"
  * for npm and a `sleep` that returns at once and is counted. npm serves every name in `served`
  * from the start. A publish makes npm serve the name at once, except a name in `held`, which npm
  * takes and never serves, and a name in `staged`, which npm refuses as a version it already holds;
- * `refused` is refused for another reason. Returns the npm commands in the order they ran, how
+ * `refused` is refused for another reason. `late` maps a name to how many reads npm answers with
+ * nothing after its publish before it serves it. `polls` cuts the step's 300 reads to that many: each
+ * is a handful of processes here, and the ten-minute budget has a test of its own. Returns the npm commands in the order they ran, how
  * often it slept, and the step's result. */
-function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], staged = [], refused = [] }) {
+function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], staged = [], refused = [], late = {}, polls = null }) {
   const step = "Publish what npm lacks";
   const start = job("publish").indexOf(`- name: ${step}\n`);
   assert.notEqual(start, -1, `the publish job has no step named ${step}`);
-  const script = /run: \|\n((?: {10}.*\n)+)/.exec(job("publish").slice(start))?.[1].replace(/^ {10}/gm, "");
+  let script = /run: \|\n((?: {10}.*\n)+)/.exec(job("publish").slice(start))?.[1].replace(/^ {10}/gm, "");
+  if (polls) {
+    assert.match(script, /\$\(seq 1 \d+\)/, "the step reads npm a fixed number of times");
+    script = script.replace(/\$\(seq 1 \d+\)/, `$(seq 1 ${polls})`);
+  }
   const bin = mkdtempSync(join(tmpdir(), "curb-publish-step-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const cwd = join(bin, "work");
   mkdirSync(join(cwd, "out"), { recursive: true });
-  for (const state of ["integrity", "known", "held", "staged", "refused"]) mkdirSync(join(bin, state));
+  for (const state of ["integrity", "known", "held", "staged", "refused", "late"]) mkdirSync(join(bin, state));
   for (const name of ["curb.js", "create-curb.js", "create-curb", "create-kugelaudio"]) {
     const tarball = Buffer.from(`${name} 9.9.9 tarball`);
     writeFileSync(join(cwd, "out", `${name}-9.9.9.tgz`), tarball);
@@ -104,6 +110,7 @@ function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], sta
       if (names.includes(name)) writeFileSync(join(bin, state, name), "");
     }
   }
+  for (const [name, reads] of Object.entries(late)) writeFileSync(join(bin, "late", name), "x\n".repeat(reads));
   const calls = join(bin, "calls");
   const sleeps = join(bin, "sleeps");
   writeFileSync(
@@ -112,8 +119,9 @@ function runPublishStep(t, { distTag, kugelaudioTag, served = [], held = [], sta
 echo "$*" >> "${calls}"
 if [[ "$1" == view ]]; then
   name="\${2%@*}"
+  if [[ -f "${bin}/sent-$name" && -s "${bin}/late/$name" ]]; then sed -i.old 1d "${bin}/late/$name"; exit 1; fi
   [[ -f "${bin}/integrity/$name" ]] || exit 1
-  if [[ "$3" == dist.integrity ]]; then cat "${bin}/integrity/$name"; else echo 9.9.9; fi
+  if [[ "$3" == dist.integrity ]]; then echo "served $name" >> "${calls}"; cat "${bin}/integrity/$name"; else echo 9.9.9; fi
   exit 0
 fi
 [[ "$1" == publish ]] || exit 0
@@ -130,6 +138,7 @@ if [[ -f "${bin}/refused/$name" ]]; then
   exit 1
 fi
 echo "+ $name@9.9.9"
+touch "${bin}/sent-$name"
 [[ -f "${bin}/held/$name" ]] || cp "${bin}/known/$name" "${bin}/integrity/$name"
 `,
     { mode: 0o755 },
@@ -255,10 +264,11 @@ test("the package suite runs publish.yml's tarball commands", () => {
 test("a release without the variable publishes three names and is not held up", (t) => {
   const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "" });
   assert.equal(status, 0, stderr);
-  assert.deepEqual(published, [
-    'publish --access public --tag latest ./out/curb.js-9.9.9.tgz',
-    'publish --access public --tag latest ./out/create-curb.js-9.9.9.tgz',
+  // curb.js first; the two scaffolders go out side by side, in either order.
+  assert.equal(published[0], 'publish --access public --tag latest ./out/curb.js-9.9.9.tgz');
+  assert.deepEqual(published.slice(1).sort(), [
     'publish --access public --tag latest ./out/create-curb-9.9.9.tgz',
+    'publish --access public --tag latest ./out/create-curb.js-9.9.9.tgz',
   ]);
   for (const name of ["curb.js", "create-curb.js", "create-curb"]) assert.match(stdout, new RegExp(`^${name}@9\\.9\\.9 is on npm$`, "m"));
   assert.doesNotMatch(stdout, /create-kugelaudio@/);
@@ -277,7 +287,7 @@ test("create-kugelaudio goes to latest only when plan says so, and always last",
   const { published, viewed } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "latest" });
   assert.equal(published.at(-1), "publish --access public --tag latest ./out/create-kugelaudio-9.9.9.tgz");
   // And it is read back like the others.
-  assert.equal(viewed.at(-1), "create-kugelaudio@9.9.9");
+  assert.ok(viewed.includes("create-kugelaudio@9.9.9"));
 });
 
 // npm printed "+ curb.js@1.34.0" and served the version 55 minutes later, while the scaffolders that
@@ -285,13 +295,37 @@ test("create-kugelaudio goes to latest only when plan says so, and always last",
 test("no scaffolder is sent before npm serves the curb.js it pins", (t) => {
   const { status, stderr, ran } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "" });
   assert.equal(status, 0, stderr);
-  const served = ran.indexOf("view curb.js@9.9.9 dist.integrity");
+  const served = ran.indexOf("served curb.js");
   const scaffolder = ran.findIndex((line) => line.startsWith("publish ") && line.includes("create-curb"));
   assert.ok(served !== -1 && served < scaffolder, ran.join("\n"));
 });
 
+test("when npm answers late, no scaffolder is sent until it serves curb.js, and every name is waited for", (t) => {
+  const { status, stderr, stdout, ran, slept } = runPublishStep(t, {
+    distTag: "latest",
+    kugelaudioTag: "latest",
+    late: { "curb.js": 40, "create-curb.js": 5, "create-curb": 20, "create-kugelaudio": 10 },
+  });
+  assert.equal(status, 0, stderr);
+  assert.equal(slept, 75, "it slept once for each late answer");
+  const served = ran.indexOf("served curb.js");
+  const scaffolders = ran.flatMap((line, at) => (/^publish .*\/create-/.test(line) ? [at] : []));
+  assert.equal(scaffolders.length, 3);
+  assert.ok(served !== -1 && scaffolders.every((at) => at > served), ran.join("\n"));
+  for (const name of ["curb.js", "create-curb.js", "create-curb", "create-kugelaudio"]) {
+    assert.match(stdout, new RegExp(`^${name}@9\\.9\\.9 is on npm$`, "m"));
+  }
+});
+
+test("a scaffolder npm refuses fails the release and holds back only create-kugelaudio", (t) => {
+  const { status, published } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "latest", refused: ["create-curb.js"] });
+  assert.notEqual(status, 0);
+  assert.ok(published.some((line) => line.includes("create-curb-9.9.9")));
+  assert.ok(!published.some((line) => line.includes("create-kugelaudio")));
+});
+
 test("a curb.js npm took and does not serve stops the release before any scaffolder, and says what to do", (t) => {
-  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["curb.js"] });
+  const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   assert.deepEqual(published, ['publish --access public --tag latest ./out/curb.js-9.9.9.tgz']);
   assert.match(stderr, /npm took curb\.js@9\.9\.9 and serves nothing for it, expected sha512-/);
@@ -299,11 +333,11 @@ test("a curb.js npm took and does not serve stops the release before any scaffol
   assert.match(stderr, /Staged Packages/);
   assert.match(stderr, /Re-run failed jobs/);
   assert.match(stderr, /Nothing that pins curb\.js@9\.9\.9 was published\./);
-  assert.ok(slept * 10 >= 600, `the wait gave up after ${slept} waits`);
+  assert.equal(slept, 3, "it waited after every read");
 });
 
 test("a rerun while npm still holds the version waits for it instead of failing on the refusal", (t) => {
-  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", staged: ["curb.js"] });
+  const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", staged: ["curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   // npm's own refusal is shown, and it is read as "already sent", not as a failed publish.
   assert.match(stderr, /Cannot publish over previously staged version/);
@@ -334,10 +368,10 @@ test("a publish npm refuses for another reason stops at once", (t) => {
 });
 
 test("a scaffolder npm does not serve fails the release, after the wait", (t) => {
-  const { status, stderr, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["create-curb.js"] });
+  const { status, stderr, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "", held: ["create-curb.js"], polls: 3 });
   assert.notEqual(status, 0);
   assert.match(stderr, /npm took create-curb\.js@9\.9\.9 and serves nothing for it/);
-  assert.ok(slept * 10 >= 600, `the wait gave up after ${slept} waits`);
+  assert.equal(slept, 3, "it waited after every read");
 });
 
 test("the tag create-kugelaudio gets comes from plan, for every job that needs it", () => {
@@ -372,15 +406,19 @@ test("npm gets ten minutes per package to serve a publication, inside the job's 
 // rerun does not clear that. A publish before the tag once left a version on npm that no rerun could
 // finish, so the tag has to exist before npm can hear of the version.
 test("npm hears of a version only after its tag exists", () => {
-  assert.deepEqual(needs("tag"), ["plan", "verify", "linux", "macos"]);
+  assert.deepEqual(needs("tag"), ["plan", "verify", "suites", "linux", "macos", "windows"]);
   assert.ok(needs("publish").includes("tag"));
+  // The checks run on any ref; plan refuses all but main, and verify, tag and publish wait for it.
+  assert.match(job("plan"), /if: github\.ref != 'refs\/heads\/main'\n[\s\S]*?exit 1\n/);
+  assert.match(job("verify"), /\n {4}needs: plan\n/);
+  for (const name of ["tag", "publish"]) assert.ok(needs(name).includes("plan"), name);
   assert.ok(needs("release").includes("publish"));
   assert.doesNotMatch(job("tag"), /npm publish/);
   assert.doesNotMatch(job("verify"), /git\/refs/);
 });
 
 test("a release and a pull request both run the static browser build", () => {
-  assert.match(job("verify"), /run: npm run check:browser\n/);
+  assert.match(job("linux"), /run: nice -n 19 npm run check:browser\n/);
   assert.match(testYml, /run: npm run check:browser\n/);
 });
 
@@ -389,7 +427,7 @@ test("a dry run neither tags nor publishes", () => {
 });
 
 test("only tag and release can write to the repository, and neither can reach npm", () => {
-  const writers = ["plan", "linux", "macos", "proofs", "verify", "tag", "publish", "installed", "release"].filter((name) =>
+  const writers = ["plan", "linux", "macos", "windows", "suites", "verify", "tag", "publish", "installed", "release"].filter((name) =>
     /contents: write/.test(job(name)),
   );
   assert.deepEqual(writers, ["tag", "release"]);
@@ -484,12 +522,25 @@ test("no shipped framework file imports a test file or a test fixture, so skippi
 
 test("a release runs the nightly compatibility commands itself", () => {
   const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8");
-  const runs = (text) => [...text.matchAll(/^ {6}- run: (.*)$/gm)].map((match) => match[1]);
-  assert.deepEqual([...runs(job("linux")), ...runs(job("macos"))], runs(nightly));
+  const commands = (text) =>
+    [...text.matchAll(/^ *(?:- )?(?:run: )?(?:exec )?(?:nice -n 19 )?((?:npm test|npm run|node --test).*?)(?: &| \|\| .*)?$/gm)].map((match) => match[1]).sort();
+  const [nightlyLinux, rest] = nightly.split("\n  macos-node22:\n");
+  const [nightlyMacos] = rest.split("\n  windows-node22:\n");
+  assert.deepEqual(commands(nightlyLinux), [
+    "npm run check:browser",
+    "npm run check:examples",
+    "npm run smoke:examples",
+    "npm run smoke:self-host",
+    "npm test --workspace packages/create-curb.js",
+    "npm test --workspace packages/framework",
+  ]);
+  assert.deepEqual(commands(nightlyMacos), ["npm test --workspace packages/create-curb.js", "npm test --workspace packages/framework"]);
+  assert.deepEqual(commands(job("linux")), commands(nightlyLinux));
+  assert.deepEqual(commands(job("macos")), commands(nightlyMacos));
 });
 
-test("a release waits for the test run of its commit", () => {
-  assert.deepEqual(needs("verify"), ["plan", "proofs"]);
-  assert.doesNotMatch(job("proofs"), /^ *if:/m, "a skipped job would skip tag and publish");
-  assert.match(job("proofs"), /workflows\/test\.yml\/runs\?event=push&head_sha=\$GITHUB_SHA/);
+// A suite split over machines only looks fast. The one matrix installs a release on two Node versions.
+test("no check of a release is spread over machines", () => {
+  for (const name of ["linux", "macos", "windows", "suites", "verify"]) assert.doesNotMatch(job(name), /matrix|--shard/, name);
+  for (const file of ["test.yml", "compat-nightly.yml"]) assert.doesNotMatch(readFileSync(join(workflows, file), "utf8"), /^\s*matrix:|--shard/m, file);
 });

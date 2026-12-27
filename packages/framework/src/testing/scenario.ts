@@ -202,6 +202,9 @@ export type ScenarioConfirmation = {
   verdict: ConfirmationVerdict;
   /** The tool ran on this answer: a yes, while the tool was still there to run. */
   ran: boolean;
+  /** An unclear answer that was the last one the question takes: it was dropped, and no later
+   * yes runs it. Unset while the question stays open. */
+  dropped?: true;
 };
 
 /** An error the session reported for a turn: `kind` as in `AgentTurnError`. */

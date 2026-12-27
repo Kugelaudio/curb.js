@@ -7,15 +7,17 @@
  * truncation) treats them like any model output.
  */
 
+import { randomUUID } from "node:crypto";
 import { llm, stt, voice, type tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { SKIP_TURN_TOOL_NAME } from "../../../types.js";
-import { logError, logInfo } from "../../log.js";
+import { callText, logError, logInfo } from "../../log.js";
 import { reportTurnEvent } from "../turn-report.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
 import type { ConversationClips } from "./clip-store.js";
 import type { EchoGuard } from "./echo-guard.js";
+import { turnLabels } from "./speaker-labels.js";
 
 /**
  * `stream` with each event replaced by those `replace` returns, and `done` run once when it ends,
@@ -98,7 +100,7 @@ export type CurbAgentCallbacks = {
   /** The model chose to say nothing this turn — the host arms the check-in.
    * (Everything else the UI needs — messages, tool activity — flows from the
    * shared AgentSession's subscription over the connection's WebSocket.) */
-  onSkipTurn?: () => void;
+  onSkipTurn?: (askedToWait: boolean) => void;
 };
 
 export class CurbVoiceAgent extends voice.Agent {
@@ -157,9 +159,15 @@ export class CurbVoiceAgent extends voice.Agent {
   private heard(event: stt.SpeechEvent | string): (stt.SpeechEvent | string)[] {
     if (typeof event === "string") return [event];
     const events = this.echo?.transcript(event) ?? [event];
-    for (const { type, alternatives } of events) {
+    for (const said of events) {
+      const { type, alternatives } = said;
       const text = type === stt.SpeechEventType.FINAL_TRANSCRIPT ? alternatives?.[0]?.text?.trim() : undefined;
-      if (text) this.reporter?.turn({ speaker: "caller", text, final: true });
+      if (!text) continue;
+      const labels = turnLabels.get(said);
+      const id = labels && randomUUID();
+      this.reporter?.turn({ speaker: "caller", text, final: true, ...(id ? { id } : {}) });
+      // Who spoke is known a few seconds after the words, so it follows as an event of its own.
+      labels?.listen((speakers) => this.reporter?.event("speakers", { turnId: id, ...speakers }));
     }
     return events;
   }
@@ -232,7 +240,7 @@ export class CurbVoiceAgent extends voice.Agent {
     _modelSettings: voice.ModelSettings,
   ): Promise<Awaited<ReturnType<voice.Agent["llmNode"]>>> {
     const input = this.turnInputFrom(chatCtx);
-    logInfo("voice", `llmNode input: ${input === null ? "(none)" : JSON.stringify(input.slice(0, 80))}`);
+    logInfo("voice", `llmNode input: ${input === null ? "(none)" : callText(input)}`);
     if (input === null) return null;
 
     const runTurn = this.runTurn;
@@ -251,7 +259,7 @@ export class CurbVoiceAgent extends voice.Agent {
       async start(controller) {
         try {
           generator = runTurn(input, turnCancel.signal);
-          let sawSkipTurn = false;
+          let skipped: { askedToWait: boolean } | null = null;
           let firstDeltaAt: number | null = null;
           let deltas = 0;
           // Accumulated so the reply can be reported as ONE turn. Deltas are a streaming
@@ -267,7 +275,9 @@ export class CurbVoiceAgent extends voice.Agent {
               controller.enqueue(event.delta);
             }
             reportTurnEvent(reporter, event);
-            if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) sawSkipTurn = true;
+            if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) {
+              skipped = { askedToWait: event.toolCall.input.asked_to_wait === true };
+            }
           }
           // Reported after the stream closes, so an interrupted reply carries the words
           // that actually made it out rather than the ones that were planned.
@@ -278,7 +288,7 @@ export class CurbVoiceAgent extends voice.Agent {
             "voice",
             `llm deltas: ${deltas} in ${Math.round(performance.now() - (firstDeltaAt ?? turnStartedAt))}ms, first @${Math.round(firstDeltaAt ?? 0)}, last @${Math.round(performance.now())}`,
           );
-          if (sawSkipTurn) callbacks.onSkipTurn?.();
+          if (skipped) callbacks.onSkipTurn?.(skipped.askedToWait);
           if (!cancelled) controller.close();
         } catch (error) {
           if (!cancelled) controller.error(error);

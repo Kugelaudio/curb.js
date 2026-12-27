@@ -131,19 +131,21 @@ describe("the echo guard", () => {
   it("does not take the agent's returning voice for the caller when the audio route changes", async () => {
     const microphone = mixed(leak(3.2, 5), quiet);
     const transcripts = [{ at: 5200, text: "step by step" }];
-    // Unguarded, as on a phone line: the reply stops itself, and is answered.
+    // A phone call is left alone, whatever comes back on its line: the reply stops itself, and is answered.
     const before = await hear({ agent: reply, microphone, transcripts, onPhone: true });
     expect(before.interrupts.length).toBeGreaterThan(0);
-    expect(before.passed).toHaveLength(1);
+    expect(before.passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "step by step" }]);
 
+    vi.mocked(console.log).mockClear();
     expect(await hear({ agent: reply, microphone, transcripts })).toEqual({ interrupts: [], passed: [] });
+    // What was said reaches no log.
+    const logged = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(logged).toContain("not a caller turn");
+    expect(logged).not.toContain("step by step");
   });
 
-  it.each([
-    ["shortly after the echo", 5200],
-    ["more than a second after it", 6300],
-  ])("drops a transcript of the echo that arrives %s", async (_, at) => {
-    const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at, text: "step by step" }] });
+  it("drops a transcript of the echo that arrives more than a second after it", async () => {
+    const { passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 6300, text: "step by step" }] });
     expect(passed).toEqual([]);
   });
 
@@ -224,13 +226,6 @@ describe("the echo guard", () => {
     expect(heard).toEqual({ interrupts: [], passed: [] });
   });
 
-  it("writes what was said to no log", async () => {
-    await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }] });
-    const logged = vi.mocked(console.log).mock.calls.flat().join("\n");
-    expect(logged).toContain("not a caller turn");
-    expect(logged).not.toContain("step by step");
-  });
-
   it("does not count the caller's question, transcribed while they still spoke, towards the echo of the answer", async () => {
     // Their final arrives before the pause that ends their speech, and then the reply begins.
     const answer = startingAt(1500, speech(AGENT, WORDS, 5000));
@@ -303,12 +298,6 @@ describe("the echo guard", () => {
     expect((await hear({ agent: reply, microphone: quiet, transcripts: [{ at: 5000, text: "hello" }] })).passed).toHaveLength(1);
   });
 
-  it("leaves a phone call alone, whatever comes back on its line", async () => {
-    const { interrupts, passed } = await hear({ agent: reply, microphone: mixed(leak(3.2, 5), quiet), transcripts: [{ at: 5200, text: "step by step" }], onPhone: true });
-    expect(interrupts.length).toBeGreaterThan(0);
-    expect(passed).toEqual([{ type: FINAL_TRANSCRIPT, text: "step by step" }]);
-  });
-
   it("plays every frame unchanged and at once", async () => {
     const guard = createEchoGuard({ onPhone: () => false });
     const speaker = new Speaker();
@@ -329,5 +318,221 @@ describe("the echo guard", () => {
     expect(metrics).toHaveBeenCalledTimes(1);
     guard.close();
     expect(detector.listenerCount("metrics_collected")).toBe(0);
+  });
+});
+
+describe("the echo guard holding a reply for a sound that may be the caller", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  /** A guard fed one detector window at a time, and when it held and released the reply. */
+  function listening(onPhone = false, wordsHeard = false) {
+    let clock = 0;
+    const calls: string[] = [];
+    const guard = createEchoGuard({
+      onPhone: () => onPhone,
+      wordsHeard,
+      now: () => clock,
+      playout: {
+        hold: () => (calls.push(`hold ${clock}`), true),
+        release: () => void calls.push(`release ${clock}`),
+      },
+    });
+    const detector = new ScriptedVAD();
+    const stream = guard.vad(detector).stream();
+    const frame = () => new AudioFrame(new Int16Array(512).fill(1000), VOICE_RATE, 1, 512);
+    const windows = async (count: number, probability: number) => {
+      for (let i = 0; i < count; i++) {
+        clock += STEP_MS;
+        detector.events.push({
+          type: VADEventType.INFERENCE_DONE, samplesIndex: 0, timestamp: 0, speechDuration: 0, silenceDuration: 0, frames: [frame()], probability,
+          inferenceDuration: 0, speaking: false, rawAccumulatedSilence: 0, rawAccumulatedSpeech: 0,
+        });
+        await stream.next();
+      }
+    };
+    /** How long the reply was held the first time. */
+    const heldMs = () => Number(calls[1]!.split(" ")[1]) - Number(calls[0]!.split(" ")[1]);
+    return { calls, windows, guard, heldMs };
+  }
+
+  it("holds at the first window that may be speech, and releases once it has passed", async () => {
+    const { calls, windows } = listening();
+    await windows(3, 0.1);
+    expect(calls).toEqual([]);
+    await windows(2, 0.6);
+    expect(calls).toEqual(["hold 128"]);
+    await windows(10, 0.1);
+    expect(calls).toEqual(["hold 128", expect.stringMatching(/^release /)]);
+  });
+
+  // A soft "Stopp" falls under the detector's threshold for six windows between its "St" and "opp".
+  it("stays held over the gap inside a soft word", async () => {
+    const { calls, windows } = listening();
+    await windows(2, 0.6);
+    await windows(6, 0.4);
+    await windows(2, 0.9);
+    expect(calls).toEqual(["hold 32"]);
+  });
+
+  it("stops holding after two sounds that stopped nothing", async () => {
+    const { calls, windows } = listening();
+    for (let i = 0; i < 3; i++) {
+      await windows(2, 0.9);
+      await windows(12, 0.1);
+    }
+    expect(calls.filter((call) => call.startsWith("hold"))).toHaveLength(2);
+  });
+
+  // A short or faint word stops nothing by its sound: only its transcript can, a second later.
+  it("keeps a reply held for a voice past its end, for its transcript to cut it", async () => {
+    const { calls, windows, heldMs } = listening();
+    await windows(6, 0.9);
+    await windows(30, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(20, 0.1);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1500);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  it("lets a voice that goes on forever go after a second and a half", async () => {
+    const { calls, windows, heldMs } = listening();
+    await windows(60, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  // With the noise guard on, speech-to-text's words decide what becomes of a held reply.
+  it("holds a voice for a second at most where the words are read as they come", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(60, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1000);
+    expect(heldMs()).toBeLessThanOrEqual(1032);
+  });
+
+  it("keeps a reply held for stop words until their final cuts it, three seconds at most", async () => {
+    const { calls, windows, guard, heldMs } = listening();
+    await windows(6, 0.9);
+    await windows(15, 0.1);
+    guard.heardWords("stop");
+    await windows(60, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(20, 0.1);
+    expect(heldMs()).toBeGreaterThanOrEqual(3000);
+    expect(heldMs()).toBeLessThanOrEqual(3032);
+  });
+
+  it("lets a held reply play on at once for other words, and not hold it again for the same sound", async () => {
+    const { calls, windows, guard } = listening();
+    await windows(20, 0.9);
+    guard.heardWords("other");
+    expect(calls).toEqual(["hold 32", "release 640"]);
+    await windows(20, 0.9);
+    expect(calls).toHaveLength(2);
+    await windows(10, 0.1);
+    await windows(1, 0.9);
+    expect(calls[2]).toMatch(/^hold /);
+  });
+
+  it("holds a reply for stop words that no sound held, also after two empty holds", async () => {
+    const { calls, windows, guard } = listening();
+    for (let i = 0; i < 2; i++) {
+      await windows(2, 0.9);
+      await windows(12, 0.1);
+    }
+    calls.length = 0;
+    await windows(2, 0.9);
+    expect(calls).toEqual([]);
+    guard.heardWords("stop");
+    expect(calls).toEqual([expect.stringMatching(/^hold /)]);
+    guard.close();
+  });
+
+  it("does nothing for words on a phone call, or for other words while the reply plays", () => {
+    const phone = listening(true);
+    phone.guard.heardWords("stop");
+    const playing = listening();
+    playing.guard.heardWords("other");
+    expect([...phone.calls, ...playing.calls]).toEqual([]);
+  });
+
+  it.each([
+    ["no more audio arrives", async () => undefined],
+    ["the call closes", async (guard: { close(): void }) => guard.close()],
+  ])("ends a hold when %s", async (_, then) => {
+    vi.useFakeTimers();
+    try {
+      const { calls, windows, guard } = listening();
+      await windows(2, 0.9);
+      await then(guard);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(calls.filter((call) => call.startsWith("release"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a phone call alone", async () => {
+    const { calls, windows } = listening(true);
+    await windows(5, 0.9);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("the echo guard over a held reply", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  const PAUSE_MS = 2000;
+  const DELAY_MS = 200;
+
+  /**
+   * The whole reply is queued at once, as a voice that generates faster than it speaks does, and
+   * is paused at `PAUSE_MS`. Returns when the microphone, carrying `microphone`, first counts as
+   * somebody speaking.
+   */
+  async function firstHeard(microphone: Float32Array) {
+    let clock = 0;
+    const guard = createEchoGuard({ onPhone: () => false, now: () => clock });
+    const detector = new ScriptedVAD();
+    const stream = guard.vad(detector).stream();
+    const output = guard.output(new Speaker());
+    const queued = pcm16(reply);
+    await output.captureFrame(new AudioFrame(queued, VOICE_RATE, 1, queued.length));
+    let paused = false;
+    for (let ms = 0; ms < 3200; ms += STEP_MS) {
+      clock = ms + STEP_MS;
+      if (!paused && clock >= PAUSE_MS) {
+        paused = true;
+        output.pause();
+      }
+      const data = pcm16(microphone, ms, STEP_MS);
+      const event: VADEvent = {
+        type: VADEventType.INFERENCE_DONE, samplesIndex: 0, timestamp: 0, speechDuration: ms, silenceDuration: 0,
+        frames: [new AudioFrame(data, VOICE_RATE, 1, data.length)], probability: data.reduce((sum, sample) => sum + sample ** 2, 0) / data.length > 60 ** 2 ? 1 : 0, inferenceDuration: 0,
+        speaking: true, rawAccumulatedSilence: 0, rawAccumulatedSpeech: ms,
+      };
+      if (ms === 7 * STEP_MS) detector.events.push({ ...event, type: VADEventType.START_OF_SPEECH });
+      detector.events.push(event);
+      while (detector.events.length > 0) {
+        const { value } = await stream.next();
+        if (value!.type === VADEventType.INFERENCE_DONE && ms >= 1000 && value!.speechDuration >= VAD_INTERRUPTION_MS) return clock;
+      }
+    }
+    return null;
+  }
+
+  it("takes a voice like the queued audio, which never played, for the caller", async () => {
+    const at = await firstHeard(returned(reply, 0.25, () => DELAY_MS));
+    expect(at).toBeGreaterThan(PAUSE_MS + DELAY_MS);
+    expect(at!).toBeLessThan(PAUSE_MS + DELAY_MS + 500);
+  });
+
+  it("keeps taking the echo still on its way at the pause for the agent", async () => {
+    const played = returned(reply, 0.25, () => DELAY_MS);
+    played.fill(0, ((PAUSE_MS + 100 + DELAY_MS) * VOICE_RATE) / 1000);
+    expect(await firstHeard(played)).toBeNull();
   });
 });

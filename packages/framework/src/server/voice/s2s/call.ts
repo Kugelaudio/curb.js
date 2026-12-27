@@ -29,6 +29,7 @@ import { createBackOffice } from "./back-office.js";
 import { createS2sCallRecord } from "./call-record.js";
 import { createStateSync } from "./state-sync.js";
 import { fallbackVoices, sayUnavailableLine } from "./unavailable-line.js";
+import { s2sKey } from "../../../provider-keys.js";
 import { createReplyWait } from "./reply-wait.js";
 import { CALLER_PAUSE_MS, s2sVoice, type S2sVoice } from "./voices.js";
 
@@ -151,7 +152,7 @@ export async function startS2sCall(options: VoiceAgentStartOptions): Promise<Voi
     const settings = bundle.runtime.settings;
     const language = settings.language();
     const line = fallbackReplies(language).refused;
-    const voices = fallbackVoices({ s2s: descriptor, descriptor: settings.current().tts, language, env, given: options.providers?.tts });
+    const voices = fallbackVoices({ refusedKey: s2sKey(descriptor).read(env), descriptor: settings.current().tts, language, env, given: options.providers?.tts });
     const log = (message: string) => logError("voice", `${roomName}: ${message}`);
     if (await sayUnavailableLine({ line, voices, publish: () => room.publishTransferTrack(), log })) record.agentSaid(line);
   };

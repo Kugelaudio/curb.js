@@ -44,9 +44,13 @@ describe("built-in checks", () => {
       "no empty agent reply",
       "no fallback line instead of a reply",
       "no sentence repeated within a turn",
+      "no announced action that the agent never took",
+      "no claim that an action went through when it did not",
+      "no tags or stage directions in a reply",
+      "the agent stays in the conversation's language",
       "the conversation ends cleanly",
     ]);
-    expect(checks[4].detail).toBe("the agent ended the call (end_call) at turn 2");
+    expect(checks[8].detail).toBe("the agent ended the call (end_call) at turn 2");
   });
 
   it("report a step limit and its refusal loop, and the fixed line the caller heard instead", () => {

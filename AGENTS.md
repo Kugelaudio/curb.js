@@ -120,8 +120,8 @@ Key seams:
 npm install        # once at the repo root (links workspaces + the framework bin)
 npm run dev        # curb dev on examples/insurance-agent (everything on http://127.0.0.1:4000)
 npm test           # framework package suite (vitest, hermetic via the fixture project)
-npm run check:examples  # curb check + curb build on every example
-npm run check:compat    # the same on projects frozen from older releases (compat/README.md)
+npm run check:examples  # curb check on every example and frozen project, curb build where no other build covers it
+npm run check:compat    # the frozen projects alone: check each, build the oldest (compat/README.md)
 npm run check:browser   # the static browser build on the starter project
 npm run smoke:examples  # self-host-sip and mastra-brain: settings, SIP setup and a scripted call, no keys
 node scripts/npm-package.mjs <version> <out-dir>  # the tarballs npm receives
@@ -232,8 +232,22 @@ edit a frozen project to make it pass.
   `>=22.12.0` (Vite's floor on the 22 line), and `bin/node-version.js` in each
   package reads that field and exits with `UnsupportedNodeVersion` before
   anything else loads. Change the floor there only, keep it a single `>=X.Y.Z`,
-  and keep the CI rows covering it: pull requests run the floor (Node 22.12), and `main` runs the
-  floor and Node 24, every major the README promises.
+  and keep the CI rows covering it: pull requests and `main` run the floor (Node 22.12), and
+  `publish.yml` and `compat-nightly.yml` add Node 24, every major the README promises. Windows runs
+  the framework's unit tests at the merge gate and its integration tests in those two workflows.
+  What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
+  `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
+  (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
+  (`packages/create-curb.js/test/linux-only.mjs`). Builds on a dependency layer run on Linux:
+  with Node 24 they succeed, and with the floor, which has no stand-in for a native package, they escape
+  (`layer-escape-exit.test.ts`).
+  macOS leaves the whole layered build to Windows and Linux on Node 24.
+  The Linux job with the floor leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
+  (`leftToOthers`), so a full `test.yml` run has them on Windows only.
+  `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
+  when it changes what they alone run on, so a lockfile or workflow change can break them after the
+  merge: `publish.yml` runs all three before it tags, and `compat-nightly.yml` the first two.
+  The static browser build runs in both too, on Node 24, and on a pull request that can affect it.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3
@@ -267,10 +281,14 @@ edit a frozen project to make it pass.
   (GHSA-gcqx-w48m-w2h4, no patched release) arrives only through `shadcn` and
   `@shadcn/registry`; Curb imports nothing from `shadcn` but
   `shadcn/tailwind.css`, so no merge ever runs.
-  `website/package.json` has an override of its own: `css-what` at `^8.1.0` (GHSA-4x64-245j-54h4,
-  GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff), which `svgo` (through `astro`) and its `css-select` 6
-  do not allow yet. Version 8 is ESM only and otherwise keeps the API they use. Drop it once
-  `svgo` allows `css-what` `^8.1.0`.
+  `website/package.json` has overrides of its own, all for `svgo` (through `astro`): `css-what` at
+  `^8.1.0` (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff), `css-select` at `^7.0.0`
+  and `domutils` at `^4.1.2` (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr, GHSA-5pwf-qwq7-cwxj,
+  GHSA-f3vc-4w2g-4762, GHSA-pvqx-4ghw-x6gp, GHSA-qx47-vpjg-465w). `svgo` allows only `css-what` 7
+  and `css-select` 6, which wants `domutils` 3; `css-select` 7 is the first that takes the fixed
+  `domutils`. `css-what` 8 is ESM only and otherwise keeps the API `svgo` uses. Drop all three
+  once `svgo` allows `css-select` `^7.0.0` and `css-what` `^8.1.0`, if the lockfile then still
+  resolves `domutils` to 4.1.2 or later.
 - **Workflows** follow [`.github/AGENTS.md`](.github/AGENTS.md).
 - Validate CLI/host changes by actually booting: `curb check` +
   `curb dev` from `examples/insurance-agent`, not just the unit suite.

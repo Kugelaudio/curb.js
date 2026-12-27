@@ -1,0 +1,19 @@
+---
+import ArrowIcon from '../../icons/landing/arrow.svg'
+
+/** The page's main action. `glass` is the version for photographs. */
+interface Props {
+  href: string
+  glass?: boolean
+}
+const { href, glass } = Astro.props
+---
+
+<a class="btn" data-v={glass ? 'glass' : 'primary'} data-s="m" href={href}>
+  <span>
+    <slot />
+  </span>
+  <i class="disc">
+    <ArrowIcon />
+  </i>
+</a>

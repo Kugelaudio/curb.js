@@ -1,7 +1,7 @@
 import { initializeLogger } from "@livekit/agents";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
-import { KugelTtsSession, type KugelTtsConfig } from "./kugel-tts.js";
+import { KugelTtsSession, timedWords, type KugelTtsConfig } from "./kugel-tts.js";
 import { KugelTTS } from "./livekit-host/kugel-tts-plugin.js";
 
 initializeLogger({ pretty: false, level: "silent" });
@@ -287,6 +287,52 @@ describe("KugelTtsSession wire protocol", () => {
   });
 });
 
+describe("timed words", () => {
+  const word = (spoken: string, start_ms: number, original_char_start: number, original_char_end: number) => ({
+    word: spoken,
+    start_ms,
+    end_ms: start_ms + 100,
+    original_char_start,
+    original_char_end,
+  });
+
+  it("read as the text that was sent, not as the words the engine pronounced", () => {
+    const original_text = "Booked as N-1, at 2 p.m. on 2026-12-27.";
+    const words = timedWords({
+      original_text,
+      word_timestamps: [
+        word("Booked", 0, 0, 6),
+        word("as", 100, 7, 9),
+        word("N-one,", 200, 10, 14),
+        word("at", 300, 15, 17),
+        word("two", 400, 18, 19),
+        word("p.m.", 500, 20, 24),
+        word("on", 600, 25, 27),
+        word("the", 700, 28, 39),
+        word("twenty-seventh", 800, 28, 39),
+        word("of", 900, 28, 39),
+        word("December.", 1000, 28, 39),
+      ],
+    });
+    expect(words.map((entry) => entry.word).join(" ")).toBe(original_text);
+    expect(words.at(-1)).toEqual({ word: "2026-12-27.", startSec: 0.7, endSec: 1.1 });
+  });
+
+  it("counts characters as the service does, and keeps what no word covers", () => {
+    const words = timedWords({
+      original_text: "\u{1F600} 2 PM \u2014 ok",
+      word_timestamps: [word("two", 0, 2, 3), word("PM", 100, 4, 6), word("okay", 200, 9, 11)],
+    });
+    expect(words.map((entry) => entry.word)).toEqual(["\u{1F600} 2", "PM", "\u2014 ok"]);
+  });
+
+  it("keeps the engine's words when a frame does not say where they came from", () => {
+    expect(timedWords({ word_timestamps: [{ word: "two", start_ms: 0, end_ms: 100 }] })).toEqual([
+      { word: "two", startSec: 0, endSec: 0.1 },
+    ]);
+  });
+});
+
 describe("KugelTtsSession dictionary selection", () => {
   let server: MockTtsServer;
 
@@ -490,13 +536,13 @@ describe("KugelTtsSession concurrency limit", () => {
     server.onFrame = (socket, frame, connection) => {
       if (connection === 1 && frame.voice_settings) refuse(socket);
     };
-    const session = open({ firstDelayMs: 50, budgetMs: 5000 });
+    const session = open({ firstDelayMs: 400, budgetMs: 5000 });
 
     await session.streamInput(1, "Hello.");
-    await waitFor(() => server.connections === 1 && server.frames.length >= 1);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The refusal has arrived and its retry is pending, however slow the machine is.
+    await waitFor(() => session["retryTimers"].size === 1);
     await session.flush();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, 600));
 
     expect(server.connections).toBe(1);
     expect(errors).toEqual([]);
