@@ -61,8 +61,11 @@ vi.mock("./echo-guard.js", async (original) => {
   return { ...actual, createEchoGuard };
 });
 
-const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 3000 });
-const reply = speech(AGENT, 11, 5000);
+// How long one step may take. A busy runner reads the audio far behind the real time it plays in,
+// so this only stops a step that never happens.
+const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 20_000 });
+/** Long, so that a busy runner is still playing it when it gets to what the caller said over it. */
+const reply = speech(AGENT, 11, 30_000);
 /** From 0.8 s to 2.2 s of the reply, 580 ms after it played. */
 const echo = returned(reply, 0.4, () => 580).map((sample, i) => (i >= 0.8 * VOICE_RATE && i < 2.2 * VOICE_RATE ? sample : 0));
 
