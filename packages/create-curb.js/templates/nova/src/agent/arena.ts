@@ -111,6 +111,12 @@ function spokenTimes(times: string[]): string {
   return spoken.length === 1 ? spoken[0]! : `${spoken.slice(0, -1).join(", ")} and ${spoken[spoken.length - 1]}`;
 }
 
+/** The question before a further game on the same call is booked: everything the booking holds. */
+export function anotherGameQuestion(request: { date: string; time: string; players: number; name: string }, now: Date): string {
+  const { date, time, players, name } = request;
+  return `Another game: ${spokenDay(date, now)} at ${spokenTime(time)}, ${players} ${players === 1 ? "player" : "players"}, under ${name}. Shall I book it?`;
+}
+
 export type Offer = { date: string; players: number; times: string[]; asked?: string; name?: string };
 
 /**

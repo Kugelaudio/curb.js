@@ -35,6 +35,8 @@ const RULES = [
   // smoke, browser, or tarball packaging (`tsconfig.dist.json` excludes them).
   [/^packages\/framework\/(?:src\/(?:.*\.test\.tsx?|test-fixtures\/)|vitest\.config\.ts)$/, ["framework"]],
   [/^packages\/framework\//, ["framework", "scaffolders", "scripts", "examples", "smoke", "browser", "package"]],
+  // src/testing/nova-template.test.ts plays calls of the Nova template itself.
+  [/^packages\/create-curb\.js\/templates\/nova\/src\//, ["framework", "scaffolders", "browser", "package"]],
   [/^packages\/create-curb\.js\/templates\//, ["scaffolders", "browser", "package"]],
   // Neither shipped in the tarball nor read by another suite.
   [/^packages\/create-curb\.js\/test\//, ["scaffolders"]],

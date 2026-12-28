@@ -20,6 +20,7 @@ npx curb test             # the conversations in src/agent/*.scenario.ts, pass o
 ## Try it
 
 - **"Eight of us, around seven. It's Ben's birthday."** Nova has the free times of the coming days in its context and offers one with `offer_times`, which speaks the offer from checked values, then calls `book_arena` once you say yes. `check_free_times` is for later days.
+- **"And a second game at the same time."** A further game on the same call is read back (day, time, players, name) and booked only on your yes (`confirm` on `book_arena`).
 - **"Yes, make it chocolate."** Nova calls `order_cake` for the game it just booked.
 
 ## Where things live

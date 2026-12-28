@@ -1,6 +1,6 @@
-import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
+import { Agent, GlobalTools, SystemPrompt, Text, Tool, ToolInputError, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
+import { type Booking, START_TIMES, TIME_ZONE, anotherGameQuestion, bookArena, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -13,6 +13,8 @@ export const useArena = createAgentStore<{
   /** The times the caller has heard offered, as YYYY-MM-DDTHH:00. Only these can be booked. */
   offered: string[];
   offer: (offer: Parameters<typeof offerTimes>[1]) => ReturnType<typeof offerTimes>;
+  /** What `book` would answer now, booking nothing. */
+  check: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   book: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   orderCake: (id: string, cake: string) => void;
 }>("nova", (set, get) => ({
@@ -23,12 +25,15 @@ export const useArena = createAgentStore<{
     if (result.ok) set((state) => ({ offered: [...state.offered, ...result.times.map((time) => `${offer.date}T${time}`)] }));
     return result;
   },
-  // Checks again against the bookings and the clock of this very moment: a time listed earlier may be gone.
-  book: (request) => {
+  // Checks against the bookings and the clock of this very moment: a time listed earlier may be gone.
+  check: (request) => {
     if (!get().offered.includes(`${request.date}T${request.time}`)) {
       return { ok: false, message: "Not booked: the caller has not been offered this time yet. Offer it with offer_times and wait for their yes." };
     }
-    const result = bookArena(get().bookings, request, new Date());
+    return bookArena(get().bookings, request, new Date());
+  },
+  book: (request) => {
+    const result = get().check(request);
     if (result.ok) set((state) => ({ bookings: [...state.bookings, result.booking] }));
     return result;
   },
@@ -62,6 +67,7 @@ const cakeSchema = z.object({
 function Bookings() {
   const bookings = useArena((s) => s.bookings);
   const offer = useArena((s) => s.offer);
+  const check = useArena((s) => s.check);
   const book = useArena((s) => s.book);
   const orderCake = useArena((s) => s.orderCake);
 
@@ -100,6 +106,17 @@ function Bookings() {
           schema={bookSchema}
           name="book_arena"
           description="Book a game at a time offered with offer_times, after the caller said yes to it."
+          // A second game on one call is where the time or the group gets mixed up: the caller hears
+          // it read back and it is booked only on their yes. The first one needs no second question.
+          confirm={
+            bookings.length === 0
+              ? undefined
+              : (input) => {
+                  const result = check(input);
+                  if (!result.ok) throw new ToolInputError(result.message);
+                  return anotherGameQuestion(input, new Date());
+                }
+          }
           onSubmit={(input) => {
             const result = book(input);
             if (!result.ok) return result;
@@ -125,7 +142,7 @@ function Bookings() {
 
 export function App() {
   // The providers Nova talks through. Another language sets `language` on both stt and tts,
-  // and translates the lines `offerTimes` in arena.ts says: they are spoken word for word.
+  // and translates the lines `offerTimes` and `anotherGameQuestion` in arena.ts say: they are spoken word for word.
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
@@ -136,7 +153,8 @@ export function App() {
         - book a game,
         - order a birthday cake for a booked game.
 
-        The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Book only after the caller said yes to an offered time, also when their first words already say day, time and name. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Book only after the caller said yes to an offered time, also when their first words already say day, time and name. An answer that names another time than the one you offered is not a yes: never book the offered time on it. Say the time they named is not free and ask whether they want another. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        When the words leave open how many will play in all, ask before you offer: "a friend wants to come with eight more people" can mean eight or nine. Use the number they then say.
         Offer a birthday cake when someone has a birthday, and ask which flavour before you order it. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       <Bookings />
