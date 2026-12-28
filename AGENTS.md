@@ -244,6 +244,8 @@ edit a frozen project to make it pass.
   macOS leaves the whole layered build to Windows and Linux on Node 24.
   The Linux job with the floor leaves the framework's other integration tests to Linux on Node 24, macOS and Windows
   (`leftToOthers`), so a full `test.yml` run has them on Windows only.
+  Calls played in real time (the echo and noisy-microphone tests) are release tests too: a pull request
+  runs them only when it changes what they are about (`RUNS_ON_CHANGE` in `scripts/ci-graph.mjs`).
   `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
   when it changes what they alone run on, so a lockfile or workflow change can break them after the
   merge: `publish.yml` runs all three before it tags, and `compat-nightly.yml` the first two.

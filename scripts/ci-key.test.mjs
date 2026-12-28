@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_BY_NAME, LINUX_TESTS, leftToOthers, usesSystem } from "./ci-graph.mjs";
+import { ISOLATED_BY_NAME, LINUX_TESTS, RELEASE_ONLY_TESTS, RUNS_ON_CHANGE, leftToOthers, usesSystem } from "./ci-graph.mjs";
 import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
 import { SUITES } from "./affected.mjs";
 
@@ -558,6 +558,27 @@ test("a pull request runs the unit tests its change reaches, and the CLI smoke t
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/bundler/layers.ts"]).smoke);
   // A unit test whose imports reach a module that runs git is still a unit test.
   assert.ok(pullRequestFrameworkFiles(["packages/framework/src/testing/results.ts"]).files.includes("src/testing/results.test.ts"));
+});
+
+test("calls played in real time run on a pull request only when it changes what they are about", () => {
+  const src = "packages/framework/src";
+  const voice = `${src}/server/voice/livekit-host`;
+  const played = (changed) => pullRequestFrameworkFiles([changed]).files.filter((file) => /echo-session|noisy-microphone/.test(file));
+  const echo = "src/server/voice/livekit-host/echo-session.test.tsx";
+  const noisy = ["browser", "phone"].map((kind) => `src/server/voice/livekit-host/noisy-microphone-${kind}.test.tsx`);
+  assert.deepEqual(played(`${src}/components.tsx`), []);
+  assert.deepEqual(played(`${voice}/echo-guard.ts`), [echo]);
+  assert.deepEqual(played(`${voice}/reply-cut.ts`), [echo]);
+  assert.deepEqual(played(`${voice}/noise-guard.ts`), noisy);
+  assert.deepEqual(played(`${src}/test-fixtures/noisy-calls.tsx`), noisy);
+  assert.deepEqual(played(`${src}/test-fixtures/synthetic-voice.ts`), [echo, ...noisy]);
+  assert.deepEqual(played(`${voice}/noisy-microphone-phone.test.tsx`), noisy);
+  // Left out of other pull requests, so they must still run before a release.
+  for (const test of Object.keys(RUNS_ON_CHANGE)) {
+    assert.ok(RELEASE_ONLY_TESTS[test], test);
+    assert.ok(LINUX_TESTS.includes(test), test);
+    assert.ok(frameworkFileGroups().integration.includes(test.slice("packages/framework/".length)), test);
+  }
 });
 
 test("test.yml runs a single Node 22.12 Linux job without matrix sharding", () => {
