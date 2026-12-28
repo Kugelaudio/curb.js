@@ -104,6 +104,8 @@ export function createEchoGuard(options: {
   /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
    * frame the session hears must come through here once this is used. */
   microphone(frame: AudioFrame): AudioFrame;
+  /** The listener resumed the reply from its acknowledged position. */
+  replayed(frame: AudioFrame): void;
 } {
   const now = options.now ?? (() => performance.now());
   const matcher = new EchoMatcher(now);
@@ -322,6 +324,11 @@ export function createEchoGuard(options: {
   }
 
   return {
+    replayed(frame) {
+      if (options.onPhone()) return;
+      matcher.replayed(frame.data, frame.sampleRate, frame.channels);
+      canceller?.replayed(frame.data, frame.sampleRate, frame.channels);
+    },
     microphone(frame) {
       // A phone line cancels its own echo.
       if (options.onPhone()) return frame;
