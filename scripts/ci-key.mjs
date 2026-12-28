@@ -31,7 +31,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -179,12 +179,16 @@ export function runsHere(files, { job }) {
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
- * change reaches, and the CLI smoke test when it changes the CLI, the bundler or the shim. */
+ * change reaches, the release-only tests about what it changes (RUNS_ON_CHANGE), and the CLI smoke
+ * test when it changes the CLI, the bundler or the shim. */
 export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
   const reachedFiles = reached(changed, { tracked, roots });
   const unit = reachedFiles.filter((test) => !isIntegration(test, { tracked, roots }));
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
-  const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
+  const about = Object.entries(RUNS_ON_CHANGE)
+    .filter(([, pattern]) => changed.some((file) => pattern.test(file)))
+    .map(([test]) => test);
+  const files = [...new Set([...unit, ...about, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
 }
 
