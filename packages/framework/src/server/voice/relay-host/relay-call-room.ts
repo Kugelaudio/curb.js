@@ -29,6 +29,7 @@ import type { MessagingRoom } from "../livekit-host/messages.js";
 import { callerHearing, type TransferAudioSink } from "../livekit-host/transfer-audio.js";
 import { callerSide, isTransferTarget } from "../livekit-host/transfer-handoff.js";
 import { PageAudioInput, PageAudioOutput } from "../local-host/local-call-room.js";
+import type { GuardTrace } from "../guard-trace.js";
 import { createSynchronizer, type TranscriptSink } from "../local-host/synchronizer.js";
 
 const JOIN_TIMEOUT_MS = 15_000;
@@ -107,6 +108,7 @@ export async function openRelayCall(
   let transferOpening: { resolve: () => void; reject: (error: Error) => void } | null = null;
   let input: PageAudioInput | null = null;
   let output: PageAudioOutput | null = null;
+  let guardTrace: GuardTrace | undefined;
   let linked: string | null = null;
   let typedText: ((text: string) => void) | null = null;
   let nextId = 1;
@@ -314,6 +316,7 @@ export async function openRelayCall(
   heartbeat.unref();
 
   const room: VoiceCallRoom = {
+    setGuardTrace: (trace) => { guardTrace = trace; if (output) output.trace = trace; },
     get name() {
       return name;
     },
@@ -327,6 +330,7 @@ export async function openRelayCall(
         if (Buffer.isBuffer(message)) sendAudio(RELAY_STREAM.main, message);
         else sendMessage(message);
       });
+      output.trace = guardTrace;
       const synchronizer = await createSynchronizer(output, agentTranscriptSink(session, sendMessage));
       output.pacing = synchronizer.audioOutput;
       session.input.audio = input;

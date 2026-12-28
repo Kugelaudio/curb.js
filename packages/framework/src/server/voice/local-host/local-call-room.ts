@@ -27,6 +27,7 @@ import {
 import { logError, logInfo } from "../../log.js";
 import { parseUrlOrNull } from "../../request-url.js";
 import type { VoiceCallRoom } from "../call-room.js";
+import type { GuardTrace } from "../guard-trace.js";
 import type { CallParticipant } from "../livekit-host/call-opening.js";
 import type { TransferAudioSink } from "../livekit-host/transfer-audio.js";
 import { createSynchronizer, type Synchronizer, type TranscriptSink } from "./synchronizer.js";
@@ -98,6 +99,7 @@ type PlayoutReport = LocalVoiceClientMessage;
  * transcript to the words actually spoken.
  */
 export class PageAudioOutput extends voice.AudioOutput {
+  trace: GuardTrace | undefined;
   private pushedMs = 0;
   private startedAt = 0;
   private waiting: ((report: PlayoutReport | null) => void) | null = null;
@@ -184,6 +186,7 @@ export class PageAudioOutput extends voice.AudioOutput {
     }
     if (this.pushedMs === 0 || this.cleared || !this.listening()) return false;
     this.held = { playedMs: null, released: false, estimateMs: Math.min(Date.now() - this.startedAt, this.pushedMs) };
+    this.trace?.("playout_hold", { estimateMs: this.held.estimateMs, pushedMs: this.pushedMs, offsetMs: this.offsetMs });
     this.pacingPaused = true;
     this.pacing?.pause();
     this.send({ type: "audio_clear" });
@@ -194,11 +197,13 @@ export class PageAudioOutput extends voice.AudioOutput {
     if (!this.held) return;
     const held = this.held;
     held.released = true;
+    this.trace?.("playout_release", { acknowledgedMs: held.playedMs, estimateMs: held.estimateMs });
     if (held.playedMs !== null) return this.playOn(held.playedMs);
     clearTimeout(this.unanswered);
     this.unanswered = setTimeout(() => {
       if (this.held !== held || !held.released || held.playedMs !== null) return;
       this.overtaken = true;
+      this.trace?.("playout_ack_timeout", { estimateMs: held.estimateMs });
       this.playOn(held.estimateMs);
     }, HOLD_ANSWER_MS);
     this.unanswered.unref?.();
@@ -211,6 +216,7 @@ export class PageAudioOutput extends voice.AudioOutput {
   }
 
   private playOn(playedMs: number): void {
+    this.trace?.("playout_resume", { playedMs, pushedMs: this.pushedMs });
     clearTimeout(this.unanswered);
     this.held = null;
     this.offsetMs = playedMs;
@@ -257,6 +263,7 @@ export class PageAudioOutput extends voice.AudioOutput {
 
   /** The page's answer to the flush or clear of the current segment. */
   report(message: PlayoutReport): void {
+    this.trace?.("playout_ack", { kind: message.type, playedMs: message.playedMs, offsetMs: this.offsetMs, held: this.held !== null });
     // A clear nobody is waiting for: a relay's answer to a hold that the segment's end overtook.
     // The page sends none, so nothing here may count on it.
     if (message.type === "playout_cleared" && this.overtaken && !this.held && !this.cleared) {
@@ -397,6 +404,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
   const lost = new Set<(reason: string) => void>();
   let input: PageAudioInput | null = null;
   let output: PageAudioOutput | null = null;
+  let guardTrace: GuardTrace | undefined;
   let synchronizer: Promise<Synchronizer> | null = null;
   let disconnected = false;
 
@@ -426,6 +434,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
 
   const room: VoiceCallRoom = {
     name: id,
+    setGuardTrace: (trace) => { guardTrace = trace; if (output) output.trace = trace; },
     filterMicrophone: (filter) => {
       if (input) input.filter = filter;
     },
@@ -440,6 +449,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
       if (disconnected) throw new Error("the local call has ended");
       input = new PageAudioInput();
       output = new PageAudioOutput(send, listening);
+      output.trace = guardTrace;
       synchronizer = createSynchronizer(output, pageTranscriptSink(send));
       const sync = await synchronizer;
       if (disconnected) throw new Error("the local call has ended");
@@ -463,6 +473,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
     publishTransferTrack: async () => {
       if (disconnected) throw new Error("the local call has ended");
       output ??= new PageAudioOutput(send, listening);
+      output.trace = guardTrace;
       return pageTrack(output);
     },
     disconnect: async () => {
