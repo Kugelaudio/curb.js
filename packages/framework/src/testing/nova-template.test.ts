@@ -2,7 +2,7 @@ import { createElement, type ComponentType } from "react";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { AgentSession, AgentSiteRuntime, type AgentRunRequest, type AgentRunResponse } from "../index.js";
-import { startCall, type TestHost } from "./index.js";
+import { startCall, type ScenarioFakes, type TestHost } from "./index.js";
 
 /**
  * The Nova template of `create-curb.js` in scripted calls: whatever the model calls, the template
@@ -20,7 +20,7 @@ const offer = (time: string, asked: string | undefined, id: string) =>
 const books = (time: string, id: string) => calls("book_arena", { date: tomorrow, time, players: 8, name: "Carter" }, id);
 
 /** A call of Nova whose model is scripted and whose confirmation check reads anything as a no. */
-async function nova(script: AgentRunResponse[]) {
+async function nova(script: AgentRunResponse[], fakes?: ScenarioFakes) {
   const { App } = (await import(template)) as { App: ComponentType };
   let step = 0;
   const model: AgentModel = async (request: AgentRunRequest) =>
@@ -34,7 +34,7 @@ async function nova(script: AgentRunResponse[]) {
       throw new Error("This call is scripted: no simulated caller.");
     },
   };
-  const call = await startCall({ host });
+  const call = await startCall({ host, fakes });
   const booked = () => (JSON.stringify(call.record()).match(/"Booked[^"]*"/g) ?? []).length;
   const heard = () => JSON.stringify(call.record());
   return { call, booked, heard };
@@ -75,6 +75,18 @@ describe("the Nova template", () => {
     expect(heard()).toContain("Tomorrow at 5 pm, 8 players, under Carter. Shall I book it?");
     expect(booked()).toBe(1);
     await call.say("No.");
+    expect(booked()).toBe(1);
+    call.close();
+  });
+
+  // The template's scenarios fake offer_times, so the read-back must not depend on the real one having run.
+  it("reads back and books with the fakes of its scenarios", async () => {
+    const { arenaFakes } = (await import(template.replace("agent.tsx", "fakes.ts"))) as { arenaFakes: ScenarioFakes };
+    const { call, booked, heard } = await nova([offer("16:00", undefined, "a"), says("4 pm is free."), books("16:00", "b")], arenaFakes);
+    await call.say("Eight of us, tomorrow at four.");
+    await call.say("Carter.");
+    expect(heard()).toContain("Tomorrow at 4 pm, 8 players, under Carter. Shall I book it?");
+    await call.say("Yes.");
     expect(booked()).toBe(1);
     call.close();
   });

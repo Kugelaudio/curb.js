@@ -10,30 +10,13 @@ import { type Booking, START_TIMES, TIME_ZONE, bookArena, bookingQuestion, freeL
 
 export const useArena = createAgentStore<{
   bookings: Booking[];
-  /** The times the caller has heard offered, as YYYY-MM-DDTHH:00. Only these can be booked. */
-  offered: string[];
-  offer: (offer: Parameters<typeof offerTimes>[1]) => ReturnType<typeof offerTimes>;
-  /** What `book` would answer now, booking nothing. */
-  check: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   book: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   orderCake: (id: string, cake: string) => void;
 }>("nova", (set, get) => ({
   bookings: [],
-  offered: [],
-  offer: (offer) => {
-    const result = offerTimes(get().bookings, offer, new Date());
-    if (result.ok) set((state) => ({ offered: [...state.offered, ...result.times.map((time) => `${offer.date}T${time}`)] }));
-    return result;
-  },
-  // Checks against the bookings and the clock of this very moment: a time listed earlier may be gone.
-  check: (request) => {
-    if (!get().offered.includes(`${request.date}T${request.time}`)) {
-      return { ok: false, message: "Not booked: the caller has not been offered this time yet. Offer it with offer_times and wait for their yes." };
-    }
-    return bookArena(get().bookings, request, new Date());
-  },
+  // Checks again against the bookings and the clock of this very moment: a time listed earlier may be gone.
   book: (request) => {
-    const result = get().check(request);
+    const result = bookArena(get().bookings, request, new Date());
     if (result.ok) set((state) => ({ bookings: [...state.bookings, result.booking] }));
     return result;
   },
@@ -66,8 +49,6 @@ const cakeSchema = z.object({
 /** The bookings of this call, in Nova's context. */
 function Bookings() {
   const bookings = useArena((s) => s.bookings);
-  const offer = useArena((s) => s.offer);
-  const check = useArena((s) => s.check);
   const book = useArena((s) => s.book);
   const orderCake = useArena((s) => s.orderCake);
 
@@ -87,7 +68,7 @@ function Bookings() {
           schema={offerSchema}
           name="offer_times"
           description="Offer the caller free start times, or say that a day is full. It speaks the offer to the caller itself: call it at once and write no text with it."
-          onSubmit={(input) => offer(input)}
+          onSubmit={(input) => offerTimes(bookings, input, new Date())}
         />
         <Tool
           schema={freeSchema}
@@ -109,7 +90,7 @@ function Bookings() {
           // The caller hears the whole booking read back, and it is booked only on their yes. An offer
           // is not enough: the next words may be only a name, or name another time.
           confirm={(input) => {
-            const result = check(input);
+            const result = bookArena(bookings, input, new Date());
             if (!result.ok) throw new ToolInputError(result.message);
             return bookingQuestion(input, new Date());
           }}
