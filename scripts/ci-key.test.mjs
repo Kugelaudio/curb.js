@@ -567,12 +567,15 @@ test("calls played in real time run on a pull request only when it changes what 
   const echo = "src/server/voice/livekit-host/echo-session.test.tsx";
   const noisy = ["browser", "phone"].map((kind) => `src/server/voice/livekit-host/noisy-microphone-${kind}.test.tsx`);
   assert.deepEqual(played(`${src}/components.tsx`), []);
-  assert.deepEqual(played(`${voice}/echo-guard.ts`), [echo]);
-  assert.deepEqual(played(`${voice}/reply-cut.ts`), [echo]);
-  assert.deepEqual(played(`${voice}/noise-guard.ts`), noisy);
-  assert.deepEqual(played(`${src}/test-fixtures/noisy-calls.tsx`), noisy);
+  for (const file of ["echo-guard", "echo-matcher", "echo-canceller", "turn-boundary", "noise-guard", "reply-audio", "reply-cut", "host"]) {
+    assert.ok(existsSync(fileURLToPath(new URL(`../${voice}/${file}.ts`, import.meta.url))), file);
+    assert.deepEqual(played(`${voice}/${file}.ts`), [echo, ...noisy], file);
+  }
+  assert.deepEqual(played(`${src}/server/voice/relay-host/relay-call-room.ts`), [echo, ...noisy]);
   assert.deepEqual(played(`${src}/test-fixtures/synthetic-voice.ts`), [echo, ...noisy]);
+  assert.deepEqual(played(`${src}/test-fixtures/noisy-calls.tsx`), noisy);
   assert.deepEqual(played(`${voice}/noisy-microphone-phone.test.tsx`), noisy);
+  assert.deepEqual(played(`${voice}/echo-session.test.tsx`), [echo]);
   // Left out of other pull requests, so they must still run before a release.
   for (const test of Object.keys(RUNS_ON_CHANGE)) {
     assert.ok(RELEASE_ONLY_TESTS[test], test);

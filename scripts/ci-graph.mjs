@@ -272,13 +272,18 @@ export const RELEASE_ONLY_TESTS = {
 };
 
 const VOICE = `${PACKAGE}src/server/voice/livekit-host/`;
+// Every call hears both guards: the guards, what they import, and where they are wired into the call.
+const GUARDS = `${VOICE}(echo-(guard|matcher|canceller)|turn-boundary|noise-guard|reply-audio|reply-cut|host)\\.ts$`;
+const RELAY_ROOM = `${PACKAGE}src/server/voice/relay-host/relay-call-room\\.ts$`;
 const AUDIO_FIXTURES = `${PACKAGE}src/test-fixtures/(relay-voice|synthetic-voice)`;
+const ECHO_CALLS = [GUARDS, RELAY_ROOM, AUDIO_FIXTURES, `${VOICE}echo-session\\.test`];
+const NOISY_CALLS = [GUARDS, RELAY_ROOM, AUDIO_FIXTURES, `${PACKAGE}src/test-fixtures/noisy-`, `${VOICE}noisy-microphone`];
 /** Release-only tests a pull request runs all the same when it changes what they are about: the code
  * under test, the sounds they are made of, or the test itself. Any other change waits for the release. */
 export const RUNS_ON_CHANGE = {
-  [`${VOICE}echo-session.test.tsx`]: new RegExp(`^(${VOICE}(echo-[\\w-]+|reply-cut)(\\.test)?\\.tsx?|${AUDIO_FIXTURES})`),
-  [`${VOICE}noisy-microphone-browser.test.tsx`]: new RegExp(`^(${VOICE}(noise-guard|noisy-microphone)|${AUDIO_FIXTURES}|${PACKAGE}src/test-fixtures/noisy-)`),
-  [`${VOICE}noisy-microphone-phone.test.tsx`]: new RegExp(`^(${VOICE}(noise-guard|noisy-microphone)|${AUDIO_FIXTURES}|${PACKAGE}src/test-fixtures/noisy-)`),
+  [`${VOICE}echo-session.test.tsx`]: new RegExp(`^(${ECHO_CALLS.join("|")})`),
+  [`${VOICE}noisy-microphone-browser.test.tsx`]: new RegExp(`^(${NOISY_CALLS.join("|")})`),
+  [`${VOICE}noisy-microphone-phone.test.tsx`]: new RegExp(`^(${NOISY_CALLS.join("|")})`),
 };
 
 /** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
