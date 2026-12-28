@@ -62,6 +62,7 @@ import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
+import { createGuardTrace } from "../guard-trace.js";
 import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
 import { createSilenceFollowup, skipFollowupDelayMs } from "./silence-followup.js";
 import type {
@@ -421,7 +422,11 @@ async function startCascadedCall(
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
   const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
+  const guardTrace = createGuardTrace();
+  room.setGuardTrace?.(guardTrace);
+  guardTrace?.("call_start", { room: room.name });
   const echoGuard = createEchoGuard({
+    trace: guardTrace,
     playout: {
       // Not what may not be interrupted, the greeting above all.
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
@@ -435,7 +440,7 @@ async function startCascadedCall(
   // (noise-guard.ts).
   // What it hears over a reply goes on that reply's audio, for the call's record.
   const noise = noiseGuard
-    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words))
+    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words), guardTrace)
     : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
