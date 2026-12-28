@@ -141,6 +141,12 @@ export class EchoCanceller {
     this.referenceEnd = Math.min(this.referenceEnd, at);
   }
 
+  /** Replace the estimated continuation with the audio the listener actually resumes. */
+  replayed(data: Int16Array, sampleRate: number, channels = 1): void {
+    this.cut();
+    this.played(data, sampleRate, channels);
+  }
+
   pause(): void {
     this.pausedAt ??= this.now();
   }

@@ -115,6 +115,35 @@ describe("PageAudioOutput, held for a sound that may be the caller", () => {
     return { sent, output };
   }
 
+  it("reports the exact audio replayed from the listener's acknowledged position", async () => {
+    const output = new PageAudioOutput(() => undefined);
+    const samples = LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50;
+    for (let i = 0; i < 10; i++) {
+      await output.captureFrame(new AudioFrame(new Int16Array(samples).fill(i + 1), LOCAL_VOICE_OUTPUT_SAMPLE_RATE, 1, samples));
+    }
+    const replayed: AudioFrame[] = [];
+    output.onReplay = (frame) => replayed.push(frame);
+    expect(output.hold()).toBe(true);
+    output.report({ type: "playout_cleared", playedMs: 60 });
+    output.release();
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]!.samplesPerChannel).toBe(samples * 7);
+    expect(replayed[0]!.data[0]).toBe(4);
+    expect(replayed[0]!.data.at(-1)).toBe(10);
+  });
+
+  it("reports replayed audio when the acknowledgement arrives after release", async () => {
+    const { output } = await speaking();
+    const replayed: AudioFrame[] = [];
+    output.onReplay = (frame) => replayed.push(frame);
+    expect(output.hold()).toBe(true);
+    output.release();
+    expect(replayed).toHaveLength(0);
+    output.report({ type: "playout_cleared", playedMs: 100 });
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]!.samplesPerChannel).toBe(LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 10);
+  });
+
   it("silences the page, then plays on from where it stopped", async () => {
     const { sent, output } = await speaking();
     expect(output.hold()).toBe(true);

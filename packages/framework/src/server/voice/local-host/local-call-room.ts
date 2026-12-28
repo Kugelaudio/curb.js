@@ -121,6 +121,8 @@ export class PageAudioOutput extends voice.AudioOutput {
   private unanswered: ReturnType<typeof setTimeout> | undefined;
   /** What paces the reply's words to its audio, stopped while the audio is held. */
   pacing: { pause(): void; resume(): void } | null = null;
+  /** Tell the echo guard exactly what the listener will hear after a hold. */
+  onReplay: ((frame: AudioFrame) => void) | null = null;
   private pacingPaused = false;
   /** The segment is complete, or is being cut. */
   private flushed = false;
@@ -222,6 +224,10 @@ export class PageAudioOutput extends voice.AudioOutput {
     const audio = Buffer.concat(this.sent);
     // 16-bit mono.
     const rest = audio.subarray(Math.min(audio.length, Math.round((playedMs * LOCAL_VOICE_OUTPUT_SAMPLE_RATE) / 1000) * 2));
+    const samples = rest.length === 0
+      ? new Int16Array(LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50)
+      : Int16Array.from({ length: rest.length / 2 }, (_, i) => rest.readInt16LE(i * 2));
+    this.onReplay?.(new AudioFrame(samples, LOCAL_VOICE_OUTPUT_SAMPLE_RATE, 1, samples.length));
     this.marker?.();
     const chunk = (LOCAL_VOICE_OUTPUT_SAMPLE_RATE / 50) * 2;
     // With nothing left the page would have no segment open, and would answer neither the
@@ -434,6 +440,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
     },
     holdReply: () => output?.hold() ?? false,
     releaseReply: () => output?.release(),
+    onReplyReplayed: (listener) => { if (output) output.onReplay = listener; },
     participants: () => (socket ? [PAGE_PARTICIPANT] : []),
     onParticipantConnected: (listener) => void joined.add(listener),
     onParticipantDisconnected: (listener) => void left.add(listener),
