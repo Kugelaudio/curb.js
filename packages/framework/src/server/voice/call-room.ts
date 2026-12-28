@@ -58,6 +58,8 @@ export interface VoiceCallRoom {
    * sample. False when nothing is playing. */
   holdReply?(): boolean;
   releaseReply?(): void;
+  /** Reports the exact audio resent when a held reply resumes. */
+  onReplyReplayed?(listener: (frame: AudioFrame) => void): void;
   /**
    * The sid of the track the agent's voice is published on, the one the others on the call
    * receive it as; undefined before it is published, and on a relay that did not name it. Only a
