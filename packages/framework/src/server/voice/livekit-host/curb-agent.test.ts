@@ -9,6 +9,7 @@ import { stt } from "@livekit/agents";
 import { TurnLabels, turnLabels } from "./speaker-labels.js";
 import { CurbVoiceAgent } from "./curb-agent.js";
 import { ConversationClips } from "./clip-store.js";
+import { markVoiceModelRequest, markVoiceModelText } from "../../../llm/voice-timing.js";
 
 function userSaid(text: string): llm.ChatContext {
   const chat = new llm.ChatContext();
@@ -156,6 +157,48 @@ describe("turn cancellation and failures", () => {
       message: "The LLM did not answer within 60000 ms",
     });
   });
+});
+
+it("logs model boundaries for the utterance that LiveKit commits", async () => {
+  vi.stubEnv("CURB_VOICE_TIMING", "1");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const base = Object.getPrototypeOf(CurbVoiceAgent.prototype) as { sttNode: (...args: unknown[]) => unknown };
+  const utteranceId = "0123456789abcdef0123456789abcdef";
+  const sttNode = vi.spyOn(base, "sttNode").mockImplementation(async () =>
+    new ReadableStream({ start(out) {
+      out.enqueue({
+        type: stt.SpeechEventType.FINAL_TRANSCRIPT,
+        alternatives: [{ text: "A caller phrase." }],
+        requestId: utteranceId,
+      });
+      out.close();
+    } }));
+  try {
+    const agent = new CurbVoiceAgent({
+      instructions: "Test agent",
+      async *runTurn() {
+        markVoiceModelRequest();
+        markVoiceModelText("Private generated sentence.");
+        markVoiceModelText("", true);
+      },
+    });
+    const node = (await agent.sttNode(new ReadableStream<AudioFrame>() as never, {})) as ReadableStream;
+    for (const reader = node.getReader(); !(await reader.read()).done; ) { /* Read the final. */ }
+    const chat = userSaid("A caller phrase.");
+    await agent.onUserTurnCompleted(new llm.ChatContext(), chat.items[0] as llm.ChatMessage);
+    const stream = (await agent.llmNode(chat, new llm.ToolContext(), {}))!;
+    for (const reader = stream.getReader(); !(await reader.read()).done; ) { /* Read the reply. */ }
+    const timings = log.mock.calls.flat().filter((line) => String(line).includes("voice-timing")).map(String);
+    expect(timings).toHaveLength(3);
+    expect(timings.every((line) => line.includes(utteranceId))).toBe(true);
+    expect(timings.join(" ")).not.toContain("Private generated sentence");
+    expect(timings.map((line) => /"([A-Za-z]*Ms)"/.exec(line)?.[1]))
+      .toEqual(["requestSentMs", "firstVisibleTextMs", "firstCompleteSentenceMs"]);
+  } finally {
+    sttNode.mockRestore();
+    log.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 describe("STT recreation with the clip tap", () => {
