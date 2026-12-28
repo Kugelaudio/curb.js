@@ -5,8 +5,8 @@ import { AgentSession, AgentSiteRuntime, type AgentRunRequest, type AgentRunResp
 import { startCall, type TestHost } from "./index.js";
 
 /**
- * The Nova template of `create-curb.js` in a scripted call: the model asks for a slot the caller
- * did not ask for, and the template itself must not book it. Loaded by path, outside `rootDir`.
+ * The Nova template of `create-curb.js` in scripted calls: whatever the model calls, the template
+ * itself books nothing the caller has not said yes to. Loaded by path, outside `rootDir`.
  */
 const template = fileURLToPath(new URL("../../../create-curb.js/templates/nova/src/agent/agent.tsx", import.meta.url));
 
@@ -19,18 +19,10 @@ const offer = (time: string, asked: string | undefined, id: string) =>
   calls("offer_times", { date: tomorrow, players: 8, times: [time], name: "Carter", ...(asked ? { asked } : {}) }, id);
 const books = (time: string, id: string) => calls("book_arena", { date: tomorrow, time, players: 8, name: "Carter" }, id);
 
-/** Plays the call up to the model booking 17:00 for a second game the caller wanted at 16:00. */
-async function secondGame() {
+/** A call of Nova whose model is scripted and whose confirmation check reads anything as a no. */
+async function nova(script: AgentRunResponse[]) {
   const { App } = (await import(template)) as { App: ComponentType };
-  const script = [
-    offer("16:00", undefined, "a"),
-    books("16:00", "b"),
-    says("You are booked for 4 pm."),
-    offer("17:00", "16:00", "c"),
-    books("17:00", "d"),
-  ];
   let step = 0;
-  // Its confirmation check reads any words it is asked about as a no.
   const model: AgentModel = async (request: AgentRunRequest) =>
     request.tools.length === 0 && request.messages.length === 0 ? says("no") : (script[step++] ?? says("Anything else?"));
   const host: TestHost = {
@@ -45,25 +37,49 @@ async function secondGame() {
   const call = await startCall({ host });
   const booked = () => (JSON.stringify(call.record()).match(/"Booked[^"]*"/g) ?? []).length;
   const heard = () => JSON.stringify(call.record());
-  await call.say("Eight of us, tomorrow at four, under Carter.");
-  await call.say("Yes.");
-  expect(booked(), "the first game needs one yes").toBe(1);
-  await call.say("A second game for eight at four, the very same time?");
-  await call.say("Please book it anyway, tomorrow at four.");
   return { call, booked, heard };
 }
 
+/** Books 16:00, then has the model book 17:00 while the caller still asks for 16:00. */
+async function secondGame() {
+  const run = await nova([
+    offer("16:00", undefined, "a"),
+    books("16:00", "b"),
+    says("You are booked for 4 pm."),
+    offer("17:00", "16:00", "c"),
+    books("17:00", "d"),
+  ]);
+  await run.call.say("Eight of us, tomorrow at four.");
+  await run.call.say("Carter.");
+  await run.call.say("Yes.");
+  expect(run.booked()).toBe(1);
+  await run.call.say("A second game for eight at four, the very same time?");
+  await run.call.say("Please book it anyway, tomorrow at four.");
+  return run;
+}
+
 describe("the Nova template", () => {
-  it("reads a second game back and books nothing on a no", async () => {
+  it("books nothing before the caller says yes to the read-back", async () => {
+    const { call, booked, heard } = await nova([offer("16:00", undefined, "a"), books("16:00", "b")]);
+    await call.say("Eight of us, tomorrow at four.");
+    await call.say("Carter.");
+    expect(heard()).toContain("Tomorrow at 4 pm, 8 players, under Carter. Shall I book it?");
+    expect(booked()).toBe(0);
+    await call.say("Yes.");
+    expect(booked()).toBe(1);
+    call.close();
+  });
+
+  it("books no other time when the caller repeats the taken one", async () => {
     const { call, booked, heard } = await secondGame();
-    expect(heard()).toContain("Another game: Tomorrow at 5 pm, 8 players, under Carter. Shall I book it?");
+    expect(heard()).toContain("Tomorrow at 5 pm, 8 players, under Carter. Shall I book it?");
     expect(booked()).toBe(1);
     await call.say("No.");
     expect(booked()).toBe(1);
     call.close();
   });
 
-  it("books the second game once the caller says yes to the read-back", async () => {
+  it("books an accepted alternative once", async () => {
     const { call, booked } = await secondGame();
     await call.say("Yes.");
     expect(booked()).toBe(2);
