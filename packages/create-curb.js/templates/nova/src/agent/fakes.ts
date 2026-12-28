@@ -12,7 +12,11 @@ export const arenaFakes = {
     ok: true,
     message: `Free on ${String(input.date)}: ${freeTimes([], String(input.date), Number(input.players), LONG_AGO).join(", ")}.`,
   }),
-  offer_times: (input: Record<string, unknown>) => offerTimes([], input as Offer, LONG_AGO),
+  offer_times: (input: Record<string, unknown>) => {
+    // A fake answers with a tool result alone, so the real tool's list of times stays behind.
+    const { ok, message, say } = offerTimes([], input as Offer, LONG_AGO);
+    return { ok, message, say };
+  },
   book_arena: (input: Record<string, unknown>) => {
     const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) }, LONG_AGO);
     return result.ok ? { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` } : result;

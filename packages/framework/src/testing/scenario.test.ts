@@ -68,14 +68,16 @@ describe("scenario()", () => {
           book_meeting: { ok: "yes" },
           send_email: { ok: true, mesage: "Sent." },
           notify: "done",
+          offer_times: { ok: true, say: 4 },
           end_call: { ok: true },
         },
       } as unknown as ScenarioDefinition),
     ).toThrow(
       [
         'scenario(): fakes.book_meeting: ok must be true or false; got "yes".',
-        'fakes.send_email: unknown field "mesage"; a tool result takes ok, message, data.',
+        'fakes.send_email: unknown field "mesage"; a tool result takes ok, message, data, say.',
         'fakes.notify: give the result its calls get, such as { ok: true, message: "Done." }, or a function of the input that returns one; got "done".',
+        "fakes.offer_times: say must be a string; got 4.",
         "fakes.end_call: end_call is the framework's own tool, not one of the agent's, and cannot be faked.",
       ].join(" "),
     );
