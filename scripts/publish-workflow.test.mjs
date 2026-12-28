@@ -418,7 +418,7 @@ test("npm hears of a version only after its tag exists", () => {
 });
 
 test("a release and a pull request both run the static browser build", () => {
-  assert.match(job("linux"), /run: nice -n 19 npm run check:browser\n/);
+  assert.match(job("linux"), /run: npm run check:browser\n/);
   assert.match(testYml, /run: npm run check:browser\n/);
 });
 
@@ -537,6 +537,20 @@ test("a release runs the nightly compatibility commands itself", () => {
   assert.deepEqual(commands(nightlyMacos), ["npm test --workspace packages/create-curb.js", "npm test --workspace packages/framework"]);
   assert.deepEqual(commands(job("linux")), commands(nightlyLinux));
   assert.deepEqual(commands(job("macos")), commands(nightlyMacos));
+});
+
+// Beside the framework suite they get almost no CPU, and their wall-clock limits run out.
+test("on Linux, the checks that only compute wait for the framework suite", () => {
+  const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8").split("\n  macos-node22:\n")[0];
+  for (const text of [job("linux"), nightly]) {
+    const groups = text.split(/^ {6}- parallel:\n/m);
+    const suite = groups.findIndex((group) => group.includes("npm test --workspace packages/framework"));
+    assert.ok(suite > 0);
+    assert.doesNotMatch(groups[suite], /npm run (smoke|check):/);
+    for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
+      assert.ok(groups.slice(suite + 1).join("").includes(`npm run ${command}`), command);
+    }
+  }
 });
 
 // A suite split over machines only looks fast. The one matrix installs a release on two Node versions.

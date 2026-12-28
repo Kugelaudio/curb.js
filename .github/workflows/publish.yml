@@ -185,28 +185,31 @@ jobs:
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      # Everything at once. The framework suite plays voice calls in real time, so what only computes
-      # runs at the lowest priority. GOGC=off spares esbuild, which lives for one build, its garbage
-      # collection. The scripts' tests, the type check and check:independence read the same files on any
-      # Node, so test.yml's Node 22.12 answers for them.
+      # The framework suite plays voice calls in real time and takes every core, so it runs first.
+      # Checks that only compute got a few percent of the machine beside it, at the lowest priority,
+      # while their own time limits kept running: `curb build` gave up on a one-second import after 30 s.
       - parallel:
           - id: framework
             run: npm test --workspace packages/framework
           - run: npm test --workspace packages/create-curb.js
+      # What only computes, all at once, on a machine that is free by now. GOGC=off spares esbuild,
+      # which lives for one build, its garbage collection. The scripts' tests, the type check and
+      # check:independence read the same files on any Node, so test.yml's Node 22.12 answers for them.
+      - parallel:
           - env:
               CURB_EXAMPLES_CONCURRENCY: '2'
               GOGC: 'off'
-            run: nice -n 19 npm run check:examples
+            run: npm run check:examples
           - env:
               GOGC: 'off'
             run: |
               failed=0
-              nice -n 19 npm run smoke:self-host &
+              npm run smoke:self-host &
               self_host=$!
-              nice -n 19 npm run smoke:examples || failed=1
+              npm run smoke:examples || failed=1
               wait "$self_host" || failed=1
               exit "$failed"
-          - run: nice -n 19 npm run check:browser
+          - run: npm run check:browser
       - continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
