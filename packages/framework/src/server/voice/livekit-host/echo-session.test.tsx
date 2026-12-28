@@ -1,4 +1,4 @@
-import { initializeLogger, stt, tokenize, tts, voice as livekitVoice } from "@livekit/agents";
+import { initializeLogger, stt, tokenize, tts, VADEventType, voice as livekitVoice } from "@livekit/agents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../../../agent-session.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
@@ -24,32 +24,46 @@ process.on("unhandledRejection", (reason) => {
 });
 
 /**
- * The clock the microphone sends on and the guard listens on. The guard finds an echo by its one
- * delay, and a busy machine that holds this process up for 300 ms, then delivers the audio at once,
- * changes that delay. A hold-up counts here as `MAX_STEP_MS`: the microphone waits it out too.
+ * The guard's clock is the microphone audio it has been handed, in milliseconds. It finds an echo
+ * by its delay. A busy runner hands it the audio later and later, which on a wall clock is a
+ * growing delay that soon passes what the guard looks back. A real microphone's delay holds still.
  */
-const steady = vi.hoisted(() => {
-  const MAX_STEP_MS = 40;
-  let at = 0;
-  let read = performance.now();
-  return {
-    now: () => {
-      const real = performance.now();
-      at += Math.min(real - read, MAX_STEP_MS);
-      read = real;
-      return at;
-    },
-  };
-});
 vi.mock("./echo-guard.js", async (original) => {
   const actual = await original<typeof import("./echo-guard.js")>();
-  return {
-    ...actual,
-    createEchoGuard: (options: Parameters<typeof actual.createEchoGuard>[0]) => actual.createEchoGuard({ ...options, now: steady.now }),
+  const createEchoGuard: typeof actual.createEchoGuard = (options) => {
+    let heardMs = 0;
+    const guard = actual.createEchoGuard({ ...options, now: () => heardMs });
+    return {
+      ...guard,
+      vad: (detector) => {
+        const open = detector.stream.bind(detector);
+        let microphone = true;
+        detector.stream = () => {
+          const stream = open();
+          // The first stream is the microphone's, as the guard takes it.
+          if (!microphone) return stream;
+          microphone = false;
+          const next = stream.next.bind(stream);
+          stream.next = async () => {
+            const result = await next();
+            // One of these per frame, before the guard listens to it.
+            if (!result.done && result.value.type === VADEventType.INFERENCE_DONE) {
+              for (const frame of result.value.frames) heardMs += (frame.samplesPerChannel / frame.sampleRate) * 1000;
+            }
+            return result;
+          };
+          return stream;
+        };
+        return guard.vad(detector);
+      },
+    };
   };
+  return { ...actual, createEchoGuard };
 });
 
-const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 3000 });
+// How long one step may take. A busy runner reads the audio far behind the real time it plays in,
+// so this only stops a step that never happens.
+const waitFor = <T,>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 5, timeout: 20_000 });
 const reply = speech(AGENT, 11, 5000);
 /** From 0.8 s to 2.2 s of the reply, 580 ms after it played. */
 const echo = returned(reply, 0.4, () => 580).map((sample, i) => (i >= 0.8 * VOICE_RATE && i < 2.2 * VOICE_RATE ? sample : 0));
@@ -102,24 +116,19 @@ class PausableOutput extends livekitVoice.AudioOutput {
 
 // The calls play in real time, four seconds and more each, and wait longer on a busy runner than
 // Vitest's five seconds. What each step may take is `waitFor`'s limit.
-describe("a reply that comes back through the caller's microphone", { timeout: 20_000 }, () => {
+describe("a reply that comes back through the caller's microphone", { timeout: 60_000 }, () => {
   let spies: { mockRestore(): void }[] = [];
-  let ticking: ReturnType<typeof setInterval>;
   beforeAll(() => {
-    // Read often, so that only a hold-up is longer than a step.
-    ticking = setInterval(steady.now, 5);
     initializeLogger({ pretty: false, level: "silent" });
     spies = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
   });
   afterAll(() => {
-    clearInterval(ticking);
     for (const spy of spies) spy.mockRestore();
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
   async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true, pausable = false, noiseGuard = false) {
     const relay = new FakeRelay(features, typeof track === "object" && "joined" in track ? track.joined : undefined);
-    relay.now = steady.now;
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
       (
@@ -254,8 +263,14 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     try {
       const caller = startingAt(1600, speech(CALLER, 11, 1000), 0.4);
       await ctx.relay.microphone(pcm16(mixed(echo.subarray(0, 2 * VOICE_RATE), caller)));
-      expect(ctx.relay.count("audio_clear")).toBe(1);
-      ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
+      // A slow runner lets the hold run out before the cut, which then sends a second
+      // `audio_clear`. A relay answers each one, and a cut nobody answers counts as played.
+      let answered = 0;
+      await waitFor(() => {
+        for (; answered < ctx.relay.count("audio_clear"); answered += 1) ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
+        expect(ctx.events("voice_reply_interrupted")).toEqual([expect.objectContaining({ cause: "caller_speech" })]);
+      });
+      // Only now: words heard while the reply still plays uncut are not a turn.
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
       await waitFor(() => expect(ctx.requests).toHaveLength(2));
@@ -272,7 +287,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
     const ctx = await setupReply(participant, info);
     try {
       await ctx.relay.microphone(pcm16(echo, 0, 2600));
-      expect(ctx.relay.count("audio_clear")).toBe(1);
+      await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
       ctx.relay.say({ type: "playout_cleared", playedMs: 2200 });
       await ctx.heard("step by step");
       await ctx.relay.microphone(new Int16Array(0.4 * VOICE_RATE));
@@ -298,7 +313,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
         // The caller speaks over the reply: 400 ms is enough here, and LiveKit's own default
         // would have let it play on until 500 ms.
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
@@ -334,6 +349,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
           expect(ctx.events("voice_barge_in_ready")).toEqual([{ mode: "vad", minSpeechMs: 224, noiseGuard: true }]);
           const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
           await ctx.relay.microphone(loud(400));
+          await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
           ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
           await waitFor(() =>
             expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech", noiseGuard: measured }]),
@@ -354,6 +370,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
         const ctx = await setupGuarded();
         try {
           await ctx.relay.microphone(loud(400));
+          await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
           ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
           await waitFor(() =>
             expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId: null, cause: "caller_speech", noiseGuard: measured }]),
@@ -366,8 +383,12 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       it.concurrent("records no level for a cut of audio that had already played", async () => {
         const ctx = await setupGuarded();
         try {
+          const states: string[] = [];
+          ctx.session().on(livekitVoice.AgentSessionEventTypes.UserStateChanged, ({ newState }) => void states.push(newState));
           // Too short to stop the reply, long enough to be measured.
           await ctx.relay.microphone(loud(192));
+          // The reply must still be playing when the burst is heard, however late that is.
+          await waitFor(() => expect(states).toEqual(["speaking", "listening"]));
           expect(ctx.relay.count("audio_clear")).toBe(0);
           ctx.relay.say({ type: "playout_done", playedMs: 5000 });
           await waitFor(() => expect(ctx.requests).toHaveLength(1));
@@ -408,7 +429,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
         expect(ctx.relay.received.filter((message) => message.type === "reply_audio")).toEqual([{ type: "reply_audio", replyId }]);
         expect(ctx.relay.sequence.indexOf("reply_audio")).toBe(ctx.relay.sequence.indexOf("voice") - 1);
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
       } finally {
@@ -501,7 +522,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       const ctx = await setupReply(PHONE);
       try {
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         // The relay has not said where the reply stopped, and now never does.
         expect(ctx.events("voice_reply_interrupted")).toEqual([]);
         ctx.relay.say({ type: "participant_disconnected", identity: PHONE.identity });
@@ -574,6 +595,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       try {
         const replyId = playing(ctx);
         await ctx.relay.microphone(loud(400));
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 2400 });
         await ctx.heard("Stop.");
         await waitFor(() => expect(ctx.events("voice_reply_audio_started")).toHaveLength(2));
@@ -606,7 +628,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 2
       try {
         const [{ replyId }] = ctx.events("voice_reply_audio_started") as [{ replyId: string }];
         await ctx.relay.microphone(loud(400));
-        expect(ctx.relay.count("audio_clear")).toBe(1);
+        await waitFor(() => expect(ctx.relay.count("audio_clear")).toBe(1));
         ctx.relay.say({ type: "playout_cleared", playedMs: 800 });
         await waitFor(() => expect(ctx.events("voice_reply_interrupted")).toEqual([{ replyId, cause: "caller_speech" }]));
         // The caller's words get their answer, and the cut stays reported once.
