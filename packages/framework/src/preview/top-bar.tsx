@@ -14,6 +14,7 @@ export function TopBar({
   onSelectAgent,
   problems,
   onOpenDiagnostics,
+  embeddedWorkspace = false,
   contextOpen,
   onToggleContext,
 }: {
@@ -23,6 +24,7 @@ export function TopBar({
   /** How many problems the agent has: what stops it, and what `curb check` finds. */
   problems: number;
   onOpenDiagnostics: () => void;
+  embeddedWorkspace?: boolean;
   /** The Context column shows; it hides to give a narrow window to the conversation. */
   contextOpen: boolean;
   onToggleContext: () => void;
@@ -63,7 +65,7 @@ export function TopBar({
           </SelectContent>
         </Select>
       ) : null}
-      <span className="text-[0.8125rem] text-muted-foreground">Local preview</span>
+      {!embeddedWorkspace && <span className="text-[0.8125rem] text-muted-foreground">Local preview</span>}
       <span className="flex-1" />
       <ChecksStatus count={problems} onOpen={onOpenDiagnostics} />
       <Button

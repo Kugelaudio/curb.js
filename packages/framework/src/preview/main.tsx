@@ -73,7 +73,7 @@ const hostTransport = embeddedPreviewTransport();
 const markdownBase = hostTransport ? pageBase() : "";
 
 function App() {
-  const voiceAvailable = useWorkspacePresentation();
+  const { embeddedWorkspace, voiceAvailable } = useWorkspacePresentation();
   // The page's own info from its URL (`?client.event=…`), read once: what a page an agent is
   // embedded in would send. Refused entries are shown, never sent.
   const pageInfo = useMemo(() => pageInfoFromQuery(window.location.search), []);
@@ -372,6 +372,7 @@ function App() {
           }}
           problems={problems.length}
           onOpenDiagnostics={() => navigate({ overlay: { kind: "diagnostics" } })}
+          embeddedWorkspace={embeddedWorkspace}
           contextOpen={contextColumn.open}
           onToggleContext={contextColumn.toggle}
         />

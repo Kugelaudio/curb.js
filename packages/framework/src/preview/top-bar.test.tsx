@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CURB_REPOSITORY } from "./curb-logo.js";
 import { TopBar } from "./top-bar.js";
 
-function topBar(agents: readonly string[], problems = 0) {
+function topBar(agents: readonly string[], problems = 0, embeddedWorkspace = false) {
   return renderToStaticMarkup(
     <TopBar
       agents={agents}
@@ -12,6 +12,7 @@ function topBar(agents: readonly string[], problems = 0) {
       problems={problems}
       onOpenDiagnostics={() => undefined}
       contextOpen
+      embeddedWorkspace={embeddedWorkspace}
       onToggleContext={() => undefined}
     />,
   );
@@ -31,6 +32,12 @@ describe("the top bar", () => {
     expect(html).toMatch(
       new RegExp(`<a[^>]*href="${CURB_REPOSITORY}"[^>]*target="_blank"[^>]*rel="noreferrer"[^>]*aria-label="Curb.js on GitHub"`),
     );
+  });
+
+  it("omits the local preview label in the chat workspace", () => {
+    const html = topBar(["nova"], 0, true);
+    expect(html).not.toContain("Local preview");
+    expect(html).toContain("Curb.js");
   });
 
   it("names no agent when the project has one, and offers a picker when it has several", () => {

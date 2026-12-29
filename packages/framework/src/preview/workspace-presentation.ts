@@ -66,5 +66,5 @@ export function useWorkspacePresentation() {
       window.removeEventListener("message", updateTheme);
     };
   }, [presentation.embedded, presentation.voice]);
-  return voice;
+  return { embeddedWorkspace: presentation.embedded, voiceAvailable: voice };
 }
