@@ -316,6 +316,10 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/cli/build-your-own.test.ts`,
   // The exported names, read from the sources by TypeScript.
   `${PACKAGE}src/public-api.test.ts`,
+  // Repository layout and React SSR preview checks that import preview UI packages (lucide-react);
+  // OS-independent, so CI runs them once on Linux while Windows/macOS trim preview-only packages.
+  `${PACKAGE}src/blocks/blocks.test.ts`,
+  `${PACKAGE}src/preview/problems.test.tsx`,
 ];
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the

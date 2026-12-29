@@ -458,7 +458,6 @@ test("steps that write the same files never run side by side", () => {
   const together = ["framework", "types", "scaffolders", "scripts", "browser"];
   assert.ok(moments.some((ids) => together.every((id) => ids.includes(id))), "what most pull requests run, side by side");
   for (const ids of moments) {
-    assert.ok(!(ids.includes("scripts") && ids.includes("package")), "both build packages/framework/dist");
     assert.ok(ids.length <= 10, `GitHub runs at most ten steps at once: ${ids.join(", ")}`);
   }
 });

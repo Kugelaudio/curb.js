@@ -201,10 +201,10 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      # Every check runs in the background and starts as soon as nothing it shares files with is running,
-      # so the job takes about as long as its cores need for the work. What must not overlap:
-      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it.
-      # examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
+      # Every check runs in the background so the job takes about as long as its cores need for the
+      # work. examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
+      # package writes packages/framework/dist, which nothing in scripts/*.test.mjs reads (bin/curb.js
+      # and layout.ts run from src/ whenever src/cli/main.ts exists).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
       # smoke, examples, package and website do nothing but compute, so they run at the lowest priority:
@@ -279,7 +279,6 @@ jobs:
           test_pid=$!
           npm run build
           wait "$test_pid"
-      - wait: scripts
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
       # a preview so that the channel's own paths run.
