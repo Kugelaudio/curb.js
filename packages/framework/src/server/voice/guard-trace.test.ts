@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGuardTrace } from "./guard-trace.js";
 import { PageAudioOutput } from "./local-host/local-call-room.js";
 import { createEchoGuard } from "./livekit-host/echo-guard.js";
+import { EchoMatcher } from "./livekit-host/echo-matcher.js";
 
 initializeLogger({ pretty: false, level: "silent" });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
@@ -21,6 +22,56 @@ describe("guard tracing", () => {
   it("is disabled unless explicitly enabled", () => {
     vi.stubEnv("CURB_VOICE_GUARD_TRACE", "0");
     expect(createGuardTrace()).toBeUndefined();
+  });
+
+  it("reports only the available matcher frames inside the requested range", () => {
+    const matcher = new EchoMatcher(() => 1000);
+    expect(matcher.evidence(0)).toMatchObject({ windowFromMs: null, windowToMs: null });
+    matcher.heard(new Int16Array(512).fill(5000), 16_000, 1, 0.9);
+    expect(matcher.evidence(0)).toMatchObject({ windowFromMs: 970, windowToMs: 980 });
+    expect(matcher.evidence(980)).toMatchObject({ windowFromMs: null, windowToMs: null });
+  });
+
+  it("records the evidence window and durations for detector and transcript echo decisions", async () => {
+    const evidence = { verdict: "echo" as const, lagsMs: [410], echoMs: 310, unexplainedMs: 40, windowFromMs: 200, windowToMs: 900 };
+    vi.spyOn(EchoMatcher.prototype, "evidence").mockReturnValue(evidence);
+    const records: { event: string; fields: Record<string, unknown> }[] = [];
+    const guard = createEchoGuard({ onPhone: () => false, now: () => 1000, trace: (event, fields = {}) => records.push({ event, fields }) });
+    const detector = new Detector();
+    const frame = new AudioFrame(new Int16Array(512).fill(5000), 16_000, 1, 512);
+    const base = { probability: 0.9, frames: [frame], speechDuration: 192, silenceDuration: 0, timestamp: 0, samplesIndex: 0, inferenceDuration: 0, speaking: true, rawAccumulatedSilence: 0, rawAccumulatedSpeech: 192 };
+    const stream = guard.vad(detector).stream();
+    detector.event = { ...base, type: VADEventType.START_OF_SPEECH };
+    await stream.next();
+    detector.event = { ...base, type: VADEventType.INFERENCE_DONE };
+    await stream.next();
+    for (const type of [stt.SpeechEventType.INTERIM_TRANSCRIPT, stt.SpeechEventType.FINAL_TRANSCRIPT]) {
+      guard.transcript({ type, alternatives: [{ language: "en" as never, text: "private words", startTime: 0, endTime: 0, confidence: 1 }] });
+    }
+    expect(records.filter((r) => r.event === "detector_decision")).toHaveLength(1);
+    expect(records.filter((r) => r.event === "transcript_decision")).toHaveLength(2);
+    for (const { fields } of records.filter((r) => ["detector_decision", "transcript_decision"].includes(r.event))) {
+      expect(fields).toMatchObject(evidence);
+    }
+    expect(JSON.stringify(records)).not.toContain("private words");
+    stream.close();
+    guard.close();
+  });
+
+  it("distinguishes a reused final verdict from the current silent window", () => {
+    const evidence = { echoMs: 0, unexplainedMs: 0, lagsMs: [], windowFromMs: null, windowToMs: null };
+    vi.spyOn(EchoMatcher.prototype, "evidence")
+      .mockReturnValueOnce({ ...evidence, verdict: "echo" })
+      .mockReturnValueOnce({ ...evidence, verdict: "silence" });
+    const records: { event: string; fields: Record<string, unknown> }[] = [];
+    const guard = createEchoGuard({ onPhone: () => false, now: () => 1000, trace: (event, fields = {}) => records.push({ event, fields }) });
+    const final = { type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [{ language: "en" as never, text: "private", startTime: 0, endTime: 0, confidence: 1 }] };
+    guard.transcript(final);
+    guard.transcript(final);
+    expect(records.filter((r) => r.event === "transcript_decision").at(-1)?.fields).toMatchObject({
+      verdict: "echo", matchedVerdict: "silence", reusedPriorVerdict: true, windowFromMs: null, windowToMs: null,
+    });
+    guard.close();
   });
 
   it("correlates guard decisions and playout acknowledgements without transcript text or audio", async () => {

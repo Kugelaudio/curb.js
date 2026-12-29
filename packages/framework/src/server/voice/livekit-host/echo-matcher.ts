@@ -85,7 +85,7 @@ function hopPower(read: (i: number) => number): number {
 export type EchoVerdict = "echo" | "caller" | "silence";
 
 /** What the matcher saw in a stretch of microphone audio. */
-export type EchoEvidence = { verdict: EchoVerdict; echoMs: number; unexplainedMs: number; lagsMs: number[] };
+export type EchoEvidence = { verdict: EchoVerdict; echoMs: number; unexplainedMs: number; lagsMs: number[]; windowFromMs: number | null; windowToMs: number | null };
 
 const hann = Float64Array.from({ length: FFT_SIZE }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT_SIZE));
 const cosines = Float64Array.from({ length: FFT_SIZE / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / FFT_SIZE));
@@ -346,11 +346,19 @@ export class EchoMatcher {
     const last = Math.min(this.nextFrame, Math.ceil(until / HOP_MS)) - 1;
     const first = Math.max(Math.ceil(since / HOP_MS), last - HISTORY + 1 + DELAY_WINDOW);
     const voiced: number[] = [];
+    let firstAvailable: number | null = null;
+    let lastAvailable: number | null = null;
     for (let frame = first; frame <= last; frame++) {
       const slot = modulo(frame, HISTORY);
-      if (this.frameAt[slot] === frame && this.voiced[slot]) voiced.push(frame);
+      if (this.frameAt[slot] !== frame) continue;
+      firstAvailable ??= frame;
+      lastAvailable = frame;
+      if (this.voiced[slot]) voiced.push(frame);
     }
-    if (voiced.length === 0) return { verdict: "silence", echoMs: 0, unexplainedMs: 0, lagsMs: [] };
+    // Bounds of available frames considered, on the call clock; end is exclusive.
+    const window = { windowFromMs: firstAvailable === null ? null : firstAvailable * HOP_MS,
+      windowToMs: lastAvailable === null ? null : (lastAvailable + 1) * HOP_MS };
+    if (voiced.length === 0) return { verdict: "silence", echoMs: 0, unexplainedMs: 0, lagsMs: [], ...window };
 
     // Delays the echo had around here: more than one when the audio route changed.
     const delays: { from: number; to: number; lag: number }[] = [];
@@ -377,9 +385,9 @@ export class EchoMatcher {
     const lagsMs = [...new Set(delays.map(({ lag }) => lag * HOP_MS))].sort((a, b) => a - b);
     if (verdict === "echo" && (this.callerOnset(voiced[0]!, last, lagsMs) ||
         (distorted && this.callerInGap(voiced[0]!, voiced.at(-1)!, lagsMs)))) {
-      return { verdict: "caller", echoMs, unexplainedMs, lagsMs };
+      return { verdict: "caller", echoMs, unexplainedMs, lagsMs, ...window };
     }
-    return { verdict, echoMs, unexplainedMs, lagsMs };
+    return { verdict, echoMs, unexplainedMs, lagsMs, ...window };
   }
 
   /** A quiet caller can surface in the gaps of a louder echo, below the
