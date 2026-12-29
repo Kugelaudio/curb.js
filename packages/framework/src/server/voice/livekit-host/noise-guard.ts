@@ -54,6 +54,7 @@ import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStr
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { EchoGuard } from "./echo-guard.js";
 import type { GuardTrace } from "../guard-trace.js";
+import { stopPhraseDistance } from "./stop-distance.js";
 
 /** How long speech over the agent's voice has to last at `minLevelDb` to interrupt it: four
  * 32 ms detector windows. A keystroke, a knock or one syllable from across the room is shorter. */
@@ -339,13 +340,14 @@ export function createNoiseGuard(
         } else if (event.type === stt.SpeechEventType.START_OF_SPEECH) stopWords = 0;
         return [event];
       }
-      const words = wordsOf(text).length;
+      const finalWords = wordsOf(text);
+      const words = finalWords.length;
       const stop = asksToStop(text) || (words > 0 && words <= stopWords);
       const takenBack = words === 0 && stopWords > 0;
       stopWords = 0;
       // Judge every final, also one that goes through as a stop: the next is judged from here on.
       const passes = judgeFinal() || stop;
-      trace?.("noise_decision", { reason: "final", passes, stop, probability: lastProbability, levelDbfs: lastLevelDbfs, thresholdDbfs: round(threshold()) });
+      if (trace) trace("noise_decision", { reason: "final", passes, stop, wordCount: (text.match(/[\p{L}\p{N}]+/gu) ?? []).length, stopPhraseDistance: stopPhraseDistance(finalWords, STOP_WORDS, AROUND_STOP), probability: lastProbability, levelDbfs: lastLevelDbfs, thresholdDbfs: round(threshold()) });
       if (!passes || takenBack) heardWords?.("other");
       return passes ? [event] : [];
     },
