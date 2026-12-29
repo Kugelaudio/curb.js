@@ -259,7 +259,7 @@ export function testFiles(tracked = trackedFiles()) {
  * tar to set up its fixture is still a unit test. */
 const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
 /** ...with a call that starts it, not only a mention. */
-const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
+const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|promisify\(execFile\)|new Worker\(/;
 
 /** Tests that run in the release only, by decision, for what they run. */
 export const RELEASE_ONLY_TESTS = {
@@ -300,6 +300,8 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-canceller.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-matcher.test.ts`,
   `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
   // Wire protocols and retry timers against fake services in the test's own process.
   `${PACKAGE}src/server/voice/livekit-host/failed-call-session.test.tsx`,

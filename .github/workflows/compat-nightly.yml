@@ -34,9 +34,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
+      # Pick up Node 24 from PATH or the runner's toolcache in <0.1 s (avoiding ~4 s setup-node)
+      # before compat-proof.mjs reads process.version.
+      - id: node24
+        env:
+          NODE: node-v24.24.0-linux-x64
+          SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+        run: |
+          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then exit; fi
+          for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
+            if [ -x "$cached/node" ]; then
+              echo "$cached" >> "$GITHUB_PATH"
+              exit
+            fi
+          done
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors -o node.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+          echo "$SHA256  node.tar.gz" | sha256sum -c -
+          tar -xzf node.tar.gz
+          echo "$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_PATH"
       # Already green for these inputs, this Node and this image (scripts/compat-proof.mjs)?
       - id: proof
         env:
@@ -62,6 +78,8 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - if: ${{ steps.proof.outputs.proven != 'true' }}
+        run: node --version | grep -F v24.
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' && steps.proof.outputs.proven != 'true' }}
         run: |
@@ -138,9 +156,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
       # Already green for these inputs, this Node and this image (scripts/compat-proof.mjs)?
       - id: proof
         env:
@@ -148,7 +163,28 @@ jobs:
           CURB_PROOFS: ${{ github.event_name != 'schedule' && 'off' || 'on' }}
           CI_NODE: '22.12'
         run: node scripts/compat-proof.mjs macos
+      # Download Node 22.12 beside cache restore (as Windows/Linux do) instead of running setup-node
+      # sequentially (~8-9 s saved on every macOS run).
       - parallel:
+          - id: node-macos
+            if: ${{ steps.proof.outputs.proven != 'true' }}
+            env:
+              ARCH: ${{ runner.arch }}
+            run: |
+              cd "$RUNNER_TEMP"
+              if [ "$ARCH" = "ARM64" ]; then
+                NODE=node-v22.12.0-darwin-arm64
+                SHA256=293dcc6c2408da21562d135b0412525e381bb6fe150d688edb58fe850d0f3e13
+              else
+                NODE=node-v22.12.0-darwin-x64
+                SHA256=52bc25dd026db7247c3c00439afdb83e95087248267f02d6c1a7250d1f950173
+              fi
+              url="https://nodejs.org/dist/v22.12.0/$NODE.tar.gz"
+              curl -fsSL --connect-timeout 5 --speed-limit 1000000 --speed-time 5 --retry 2 --retry-all-errors -o node.tar.gz "$url" ||
+                curl -fsSL --retry 3 --retry-all-errors -o node.tar.gz "$url"
+              echo "$SHA256  node.tar.gz" | shasum -a 256 -c -
+              tar -xzf node.tar.gz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: modules
             if: ${{ steps.proof.outputs.proven != 'true' }}
             continue-on-error: true
@@ -166,6 +202,12 @@ jobs:
               key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
+      - if: ${{ steps.proof.outputs.proven != 'true' }}
+        env:
+          NODE_DIR: ${{ steps.node-macos.outputs.dir }}
+        run: echo "$NODE_DIR" >> "$GITHUB_PATH"
+      - if: ${{ steps.proof.outputs.proven != 'true' }}
+        run: node --version | grep -F v22.12.
       - id: install
         if: ${{ steps.modules.outputs.cache-hit != 'true' && steps.proof.outputs.proven != 'true' }}
         run: node scripts/install-tested-packages.mjs
@@ -232,6 +274,7 @@ jobs:
       # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
       - parallel:
           - id: node
+            if: ${{ steps.proof.outputs.proven != 'true' }}
             env:
               NODE: node-v22.12.0-win-x64
               SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134

@@ -273,7 +273,9 @@ test("every job that downloads Node takes the same one, held to the same checksu
     const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
     for (const [, step] of text.matchAll(/\n {10}- id: node\n([\s\S]*?)\n {10}- id: modules\n/g)) {
       assert.match(step, /NODE: node-v22\.12\.0-[\s\S]*SHA256: [0-9a-f]{64}\n[\s\S]*sha256sum -c -/, file);
-      steps[/NODE: node-v[\d.]+-(.*)/.exec(step)[1]].push(step);
+      // Strip optional step-level `if:` (e.g. proven-skip in compat-nightly.yml) when comparing the download block.
+      const body = step.replace(/^ {12}if: .*\n/, "");
+      steps[/NODE: node-v[\d.]+-(.*)/.exec(body)[1]].push(body);
     }
   }
   assert.equal(steps["win-x64"].length, 3);
@@ -335,7 +337,7 @@ test("Node 24 Linux and macOS run in compat-nightly.yml rather than test.yml", a
   assert.equal(onPush.filter((c) => c.job === "macos").length, 0, "no macOS in test.yml on pushes");
   assert.ok(onPush.filter((c) => c.job === "linux" && c.suite === "framework").every((c) => !c.run));
   const nightly = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
-  assert.match(nightly, /node-version: '24'/);
+  assert.match(nightly, /node-v24\.|node-version: '24'/);
   assert.match(nightly, /runs-on: macos-latest/);
 });
 
