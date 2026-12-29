@@ -83,6 +83,14 @@ function call(options?: NoiseGuardOptions) {
 type Line = ReturnType<typeof call>;
 
 describe("the noise guard", () => {
+  it("traces only the word count and distance to an accepted stop phrase", () => {
+    const records: { event: string; fields: Record<string, unknown> }[] = [];
+    const guard = createNoiseGuard({}, undefined, undefined, (event, fields = {}) => records.push({ event, fields }));
+    for (const text of ["Warte!", "Bitte warte mal", "Warte stopp", "walte mal", "hold on", "Valter", "", "x".repeat(129)]) guard.transcript(transcript(text));
+    expect(records.map(({ fields }) => [fields.wordCount, fields.stopPhraseDistance])).toEqual([[1, 0], [3, 0], [2, 0], [2, 1], [2, 0], [1, 3], [0, null], [1, null]]);
+    expect(JSON.stringify(records)).not.toMatch(/warte|valter|x{10}/i);
+    guard.close();
+  });
   // Each case: what the microphone hears, and whether its last detector window lets the speech
   // interrupt the reply (it still counts how long the speech has lasted).
   const cases: [string, (line: Line) => Promise<number[]>, boolean][] = [
