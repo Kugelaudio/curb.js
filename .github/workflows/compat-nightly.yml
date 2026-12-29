@@ -94,19 +94,17 @@ jobs:
             packages/*/node_modules
             examples/*/node_modules
           key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      # The framework suite plays voice calls in real time and takes every core, so it runs first.
-      # Checks that only compute got a few percent of the machine beside it, at the lowest priority,
-      # while their own time limits kept running: `curb build` gave up on a one-second import after 30 s.
+      # All real-time voice call tests live in LINUX_TESTS (run on Linux Node 22.12), so Node 24
+      # Linux only runs CPU-bound checks and can overlap them in a single parallel group.
+      # Cap Vitest workers at 4 so esbuild/curb build beside it keep CPU headroom.
       - parallel:
           - id: framework
             if: ${{ steps.proof.outputs.proven != 'true' }}
+            env:
+              VITEST_MAX_WORKERS: '4'
             run: npm test --workspace packages/framework
           - if: ${{ steps.proof.outputs.proven != 'true' }}
             run: npm test --workspace packages/create-curb.js
-      # What only computes, all at once, on a machine that is free by now. GOGC=off spares esbuild,
-      # which lives for one build, its garbage collection. The scripts' tests, the type check and
-      # check:independence read the same files on any Node, so test.yml's Node 22.12 answers for them.
-      - parallel:
           - if: ${{ steps.proof.outputs.proven != 'true' }}
             env:
               CURB_EXAMPLES_CONCURRENCY: '2'

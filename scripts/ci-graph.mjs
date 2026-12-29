@@ -320,6 +320,16 @@ export const LINUX_TESTS = [
   // OS-independent, so CI runs them once on Linux while Windows/macOS trim preview-only packages.
   `${PACKAGE}src/blocks/blocks.test.ts`,
   `${PACKAGE}src/preview/problems.test.tsx`,
+  // In-memory voice/session state machines, MCP snapshot/fake-server tests, and esbuild plugin
+  // source transforms that exercise no OS-specific behavior.
+  `${PACKAGE}src/bundler/merge-frames-plugin.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/leave-call-session.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/transfer-audio.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/warm-consult-session.test.ts`,
+  `${PACKAGE}src/agent-session-resilience.test.tsx`,
+  `${PACKAGE}src/testing/mcp-snapshot-hermetic.test.tsx`,
+  `${PACKAGE}src/testing/project-host-mcp.test.ts`,
+  `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
 ];
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the

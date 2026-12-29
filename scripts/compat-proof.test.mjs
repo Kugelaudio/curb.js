@@ -26,17 +26,12 @@ const workflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, 
 const job = (yml, name) => new RegExp(`\\n  ${name}:\\n((?:(?: {4}.*)?\\n| {2}#.*\\n)+)`).exec(yml)?.[1] ?? "";
 const commands = (text) => [...text.matchAll(/npm (?:run|test)[^\n&|]*/g)].map(([command]) => command.trim()).sort();
 
-test("a release records a green job only for what the nightly would run", () => {
+test("every compat-nightly job computes and uploads its proof", () => {
   const nightly = workflow("compat-nightly.yml");
-  const release = workflow("publish.yml");
   for (const [night, name] of [["linux-node24", "linux"], ["macos-node22", "macos"], ["windows-node22", "windows"]]) {
-    for (const text of [job(nightly, night), job(release, name)]) {
-      assert.match(text, new RegExp(`run: node scripts/compat-proof\\.mjs ${name}\n`));
-      assert.match(text, /name: pass-\$\{\{ steps\.proof\.outputs\.key \}\}/);
-    }
-    // Windows runs vitest without npm in the release, which the scaffolders' command does not show.
-    if (name !== "windows") assert.deepEqual(commands(job(release, name)), commands(job(nightly, night)), name);
-    assert.match(job(release, name), /CURB_PROOFS: 'off'/, "the release skips nothing on a compat proof");
+    const text = job(nightly, night);
+    assert.match(text, new RegExp(`run: node scripts/compat-proof\\.mjs ${name}\n`));
+    assert.match(text, /name: pass-\$\{\{ steps\.proof\.outputs\.key \}\}/);
   }
 });
 

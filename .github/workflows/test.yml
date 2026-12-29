@@ -131,50 +131,51 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
-      # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
-      - id: node24
-        if: ${{ steps.site.outputs.checks != ' ' }}
-        env:
-          NODE: node-v24.24.0-linux-x64
-          SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
-        run: |
-          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
-            echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-            exit
-          fi
-          for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
-            if [ -x "$cached/node" ]; then
-              echo "dir=$cached" >> "$GITHUB_OUTPUT"
-              exit
-            fi
-          done
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
-          echo "$SHA256  node24.tar.gz" | sha256sum -c -
-          tar -xzf node24.tar.gz
-          echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
-      - id: website-modules
-        if: ${{ steps.site.outputs.checks != ' ' }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: website/node_modules
-          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - parallel:
+          # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
+          # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
+          - id: node24
+            if: ${{ steps.site.outputs.checks != ' ' }}
+            env:
+              NODE: node-v24.24.0-linux-x64
+              SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+            run: |
+              if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
+                echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
+                exit
+              fi
+              for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
+                if [ -x "$cached/node" ]; then
+                  echo "dir=$cached" >> "$GITHUB_OUTPUT"
+                  exit
+                fi
+              done
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+              echo "$SHA256  node24.tar.gz" | sha256sum -c -
+              tar -xzf node24.tar.gz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
+          - id: website-modules
+            if: ${{ steps.site.outputs.checks != ' ' }}
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: website/node_modules
+              key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+          # Only package reads it. publish.yml's verify job saves it.
+          - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-release-npm
+              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              restore-keys: |
+                release-npm-${{ runner.os }}-node22.12-
       # From here on, node and npm are 22.12's.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
         run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - run: node --version | grep -F v22.12.
-      # Only package reads it. publish.yml's verify job saves it.
-      - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-          restore-keys: |
-            release-npm-${{ runner.os }}-node22.12-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       # Main installs on a miss even with nothing to check: its suites reuse the pull request's proofs,

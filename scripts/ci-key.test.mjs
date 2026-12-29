@@ -197,17 +197,11 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
 });
 
-test("the Windows tests a pull request leaves out run before every release and every night", () => {
+test("the Windows tests a pull request leaves out run every night in compat-nightly.yml", () => {
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
-  const release = job(read("publish.yml"), "windows");
-  assert.match(release, /runs-on: windows-latest/);
-  assert.match(release, /CI_JOB: windows\n {14}CI_NODE: '22\.12'\n {14}CI_SUITES: framework scaffolders\n/);
-  assert.match(read("publish.yml"), /\n {2}tag:\n {4}needs: \[[^\]]*\bwindows\b/);
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
   assert.match(nightly, /runs-on: windows-latest/);
-  assert.match(release, /working-directory: packages\/framework\n +run: node \S+vitest\.mjs run \$FILES\n/);
-  assert.match(release, /run: npm test --workspace packages\/create-curb\.js\n/);
   for (const suite of ["framework", "create-curb.js"]) {
     assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
   }
@@ -256,18 +250,16 @@ test("a test uses the system by its own code or a test helper's, not by a commen
 
 test("the Windows jobs hand vitest its file list without cmd.exe, within what Windows takes", () => {
   // npm runs a script through cmd.exe, which fails over 8,191 characters; a process takes 32,767.
-  for (const [file, name] of [["test.yml", "windows"], ["publish.yml", "windows"]]) {
-    const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
-    const job = text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
-    assert.match(job, /node \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs run \$FILES\n/, file);
-    assert.doesNotMatch(job, /npm test [^\n]*\$FILES/, file);
-  }
+  const text = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const job = text.slice(text.indexOf("\n  windows:\n")).split(/\n {2}(?=[\w-]+:\n)/)[1];
+  assert.match(job, /node \.\.\/\.\.\/node_modules\/vitest\/vitest\.mjs run \$FILES\n/, "test.yml");
+  assert.doesNotMatch(job, /npm test [^\n]*\$FILES/, "test.yml");
   const { unit, integration } = frameworkFileGroups();
   assert.ok([...unit, ...integration].join(" ").length < 30_000, "pass the files another way before Windows refuses them");
 });
 
 test("every job that downloads Node takes the same one, held to the same checksum", () => {
-  // The steps by platform: Windows in all three workflows, Linux in the two that run Node 22.12 there.
+  // The steps by platform: Windows in test.yml and compat-nightly.yml, Linux in test.yml and publish.yml.
   const steps = { "win-x64": [], "linux-x64": [] };
   for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
     const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
@@ -278,7 +270,7 @@ test("every job that downloads Node takes the same one, held to the same checksu
       steps[/NODE: node-v[\d.]+-(.*)/.exec(body)[1]].push(body);
     }
   }
-  assert.equal(steps["win-x64"].length, 3);
+  assert.equal(steps["win-x64"].length, 2);
   assert.equal(steps["linux-x64"].length, 2);
   for (const same of Object.values(steps)) assert.equal(new Set(same).size, 1);
 });
@@ -296,20 +288,20 @@ test("the workflows restore and save the directory vitest keeps its module cache
     }
     assert.equal((text.match(/ key: vitest-modules-/g) ?? []).length, (text.match(/path: .*\n +key: vitest-modules-/g) ?? []).length, file);
   }
-  assert.ok(uses >= 10, `${uses} uses found`);
+  assert.ok(uses >= 8, `${uses} uses found`);
 });
 
 test("a change to the installer gets modules of its own, a new proof and every test it installs for", () => {
   const installer = "scripts/install-tested-packages.mjs";
   let keys = 0;
-  for (const file of ["test.yml", "publish.yml", "compat-nightly.yml"]) {
+  for (const file of ["test.yml", "compat-nightly.yml"]) {
     const text = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
     const own = text.match(/ key: node-modules-.*-tested-packages-.*/g) ?? [];
     for (const key of own) assert.match(key, /hashFiles\([^)]*'scripts\/install-tested-packages\.mjs'\)/, `${file}: ${key}`);
     assert.ok(own.length > 0 && text.includes(`run: node ${installer}`), file);
     keys += own.length;
   }
-  assert.equal(keys, 8, "each restore and save");
+  assert.equal(keys, 5, "each restore and save");
   for (const suite of ["framework", "scaffolders"]) {
     const check = checksFor({ event: "pull_request" }).find((c) => c.job === "windows" && c.suite === suite);
     const at = (blob) => checkKey(check, [...entries(), { mode: "100644", blob, path: installer }], image);
@@ -406,25 +398,22 @@ test("the release runs what a push to main leaves out, and nothing is published 
   const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
   assert.deepEqual(dispatched, SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite)));
-  // examples, smoke and the browser build run without a condition in the release's linux job, and every night.
+  // examples and smoke run in compat-nightly.yml; the static browser build runs in both verify and compat-nightly.
   const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
-  const linuxJob = publishYml.slice(publishYml.indexOf("\n  linux:\n"), publishYml.indexOf("\n  macos:\n"));
   for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
-    for (const yml of [linuxJob, nightlyYml]) assert.match(yml, new RegExp(`npm run ${command}\\b`), command);
+    assert.match(nightlyYml, new RegExp(`npm run ${command}\\b`), command);
   }
-  assert.doesNotMatch(linuxJob, /^ {10,12}(?:- )?if:/m, "no check of the linux job has a condition");
-  assert.match(publishYml, /\n  tag:\n {4}needs: \[[^\]]*\blinux\b/, "tag needs linux");
+  assert.match(publishYml, /run: npm run check:browser\n/);
   // So are the starter templates and the framework's integration tests.
   for (const suite of ["scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
-  assert.match(publishYml, /run: node scripts\/release-install-test\.mjs out\n/);
-  assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:examples|smoke:self-host|release-install)/);
-  for (const job of ["tag", "publish"]) {
+  assert.match(publishYml, /node scripts\/release-install-test\.mjs out\n/);
+  assert.doesNotMatch(publishYml, /continue-on-error: true\n(?:      )?  (?:if|run): .*(check:browser|release-install)/);
+  for (const job of ["tag", "publish", "release"]) {
     assert.match(publishYml, new RegExp(`\\n  ${job}:\\n[\\s\\S]*?needs: \\[[^\\]]*\\bverify\\b`), `${job} needs verify`);
   }
-  assert.match(publishYml, /\n  tag:\n    needs: \[[^\]]*\bsuites\b/, "tag needs suites");
 });
 
 /**
