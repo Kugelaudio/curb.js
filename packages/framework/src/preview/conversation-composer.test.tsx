@@ -18,7 +18,7 @@ const call: ComposerCall = {
   onMicrophoneMenuOpen: () => undefined,
 };
 
-function composer(blocked: boolean) {
+function composer(blocked: boolean, voice = true) {
   return renderToStaticMarkup(
     <Composer
       value=""
@@ -27,7 +27,7 @@ function composer(blocked: boolean) {
       placeholder="Ask about a claim…"
       running={false}
       notices={[]}
-      call={call}
+      call={voice ? call : undefined}
       blocked={blocked}
       onShowProblems={() => undefined}
     />,
@@ -65,4 +65,12 @@ describe("the composer while the agent cannot answer", () => {
     expect(onShowProblems).not.toHaveBeenCalled();
     expect(composer(false)).toContain("Ask about a claim…");
   });
+});
+
+it("keeps text chat and removes the call and microphone controls when voice is unavailable", () => {
+  const html = composer(false, false);
+  expect(html).toContain('aria-label="Message"');
+  expect(html).toContain('aria-label="Send"');
+  expect(html).not.toContain("Start call");
+  expect(html).not.toMatch(/aria-label="[^"]*microphone/i);
 });

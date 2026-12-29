@@ -83,7 +83,7 @@ export function Composer({
   placeholder: string;
   running: boolean;
   notices: readonly ComposerNotice[];
-  call: ComposerCall;
+  call?: ComposerCall;
   /** The agent cannot answer (a key it needs is not set; the page says which): nothing can be
    * typed or sent, and Start call opens the problems instead of a call. */
   blocked: boolean;
@@ -110,7 +110,7 @@ export function Composer({
       {notices.map((notice) => (
         <Notice key={notice.key} notice={notice} />
       ))}
-      {call.live || call.connecting ? <CallLine call={call} /> : null}
+      {call && (call.live || call.connecting) ? <CallLine call={call} /> : null}
       <form
         className="pointer-events-auto flex items-end gap-2.5"
         onSubmit={(event) => {
@@ -131,7 +131,7 @@ export function Composer({
             aria-label="Message"
             disabled={blocked}
             placeholder={
-              blocked ? "Add the missing key to start talking" : call.live ? "Type to your agent during the call…" : placeholder
+              blocked ? "Add the missing key to start talking" : call?.live ? "Type to your agent during the call…" : placeholder
             }
             className="max-h-40 min-h-0 flex-1 resize-none self-center border-0 bg-transparent py-[5px] text-[15px] leading-6 outline-none placeholder:text-muted-foreground"
             onChange={(event) => onChange(event.currentTarget.value)}
@@ -145,12 +145,12 @@ export function Composer({
             type="submit"
             aria-label={running ? "Your agent is answering" : "Send"}
             disabled={!canSend}
-            className="grid size-[34px] shrink-0 place-items-center rounded-full bg-foreground text-background transition-colors hover:bg-foreground/85 disabled:bg-[hsl(60_3%_88%)] disabled:text-card"
+            className="grid size-[34px] shrink-0 place-items-center rounded-full bg-foreground text-background transition-colors hover:bg-foreground/85 disabled:bg-border disabled:text-card"
           >
             <ArrowUpIcon className="size-4" aria-hidden="true" />
           </button>
         </div>
-        {call.live ? (
+        {call && (call.live ? (
           <>
             <MicControls call={call} />
             <Button size="xl" className="shadow-[0_6px_20px_-10px_rgb(0_0_0/0.3)]" onClick={call.onStop}>
@@ -175,7 +175,7 @@ export function Composer({
               Start call
             </Button>
           </>
-        )}
+        ))}
       </form>
     </div>
   );

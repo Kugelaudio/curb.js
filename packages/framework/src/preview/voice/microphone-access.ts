@@ -12,16 +12,20 @@ export function embeddedBrowserName(userAgent: string): string | null {
   return null;
 }
 
-/** True when the browser already reports the microphone as blocked for this page. */
-export async function microphoneDenied(permissions: Permissions | undefined = globalThis.navigator?.permissions): Promise<boolean> {
-  if (!permissions?.query) return false;
+export async function microphonePermission(permissions: Permissions | undefined = globalThis.navigator?.permissions): Promise<PermissionStatus | null> {
+  if (!permissions?.query) return null;
   try {
-    return (await permissions.query({ name: "microphone" as PermissionName })).state === "denied";
+    return await permissions.query({ name: "microphone" as PermissionName });
   } catch {
     // KEEP-JUSTIFIED: a browser that cannot answer for the microphone (Firefox before 128) has
     // not blocked it; the call then asks as usual.
-    return false;
+    return null;
   }
+}
+
+/** True when the browser already reports the microphone as blocked for this page. */
+export async function microphoneDenied(permissions?: Permissions): Promise<boolean> {
+  return (await microphonePermission(permissions))?.state === "denied";
 }
 
 /** The warning the composer shows before a call, or null when a call can ask for the microphone. */
