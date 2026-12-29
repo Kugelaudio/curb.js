@@ -55,7 +55,6 @@ import type { VoiceTransport } from "./protocol.js";
 import { llmCredentialDiagnostic } from "../llm/ai-sdk.js";
 import { createPreviewAgentBundle, readyForCall } from "../voice-host.js";
 import type { CallRegistrar } from "../hosted/call-link.js";
-import { openCallManagement, serveCall } from "../hosted/serve-call.js";
 import { logError, logInfo } from "./log.js";
 import { CURB_MARK } from "../brand.js";
 
@@ -304,9 +303,10 @@ const createVoiceHostAdapter = (options: {
     const callKey = randomUUID();
     options.activity.callStarted(callKey);
     try {
-      const [ticket, { startVoiceAgent }] = await Promise.all([
+      const [ticket, { startVoiceAgent }, { serveCall }] = await Promise.all([
         options.openRoom(),
         import("./voice/livekit-host/host.js"),
+        import("../hosted/serve-call.js"),
       ]);
       const browserCall = ticket ? await joinLivekitRoom(ticket) : openLocalCall(await options.getLocalCalls());
       const { room, client } = browserCall;
@@ -489,8 +489,11 @@ export async function createAgentServer(options: { dev?: DevServerLink } = {}): 
   );
 
   // The host protocol's management port, when configured: calls are registered on it as
-  // they start. Opened before the first connection can start a call.
-  const management = await openCallManagement({ log: (message) => logError("host", message) });
+  // they start. Opened before the first connection can start a call. Imported lazily so
+  // dev boots without CURB_MANAGEMENT_ADDR skip loading the hosted management server graph.
+  const management = process.env.CURB_MANAGEMENT_ADDR?.trim()
+    ? await (await import("../hosted/serve-call.js")).openCallManagement({ log: (message) => logError("host", message) })
+    : null;
   const activity = new ServerActivity(dev?.onActivity);
   // An MCP sign-in the user opened holds a reload until the provider called back: the
   // callback must reach the process that holds the flow it belongs to.

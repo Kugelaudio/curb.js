@@ -259,7 +259,7 @@ export function testFiles(tracked = trackedFiles()) {
  * tar to set up its fixture is still a unit test. */
 const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
 /** ...with a call that starts it, not only a mention. */
-const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
+const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|promisify\(execFile\)|new Worker\(/;
 
 /** Tests that run in the release only, by decision, for what they run. */
 export const RELEASE_ONLY_TESTS = {
@@ -287,7 +287,7 @@ export const RUNS_ON_CHANGE = {
 };
 
 /** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
- * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's suites job).
+ * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's verify job).
  * macOS and Windows also leave out the unit tests that use no system API (usesSystem below). So list a
  * file here only when that rule misses it, and nothing it tests touches paths, processes, signals or
  * native code, or the test named beside it covers that part. */
@@ -300,6 +300,8 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-canceller.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-matcher.test.ts`,
   `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
   // Wire protocols and retry timers against fake services in the test's own process.
   `${PACKAGE}src/server/voice/livekit-host/failed-call-session.test.tsx`,
@@ -314,6 +316,20 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/cli/build-your-own.test.ts`,
   // The exported names, read from the sources by TypeScript.
   `${PACKAGE}src/public-api.test.ts`,
+  // Repository layout and React SSR preview checks that import preview UI packages (lucide-react);
+  // OS-independent, so CI runs them once on Linux while Windows/macOS trim preview-only packages.
+  `${PACKAGE}src/blocks/blocks.test.ts`,
+  `${PACKAGE}src/preview/problems.test.tsx`,
+  // In-memory voice/session state machines, MCP snapshot/fake-server tests, and esbuild plugin
+  // source transforms that exercise no OS-specific behavior.
+  `${PACKAGE}src/bundler/merge-frames-plugin.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/leave-call-session.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/transfer-audio.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/warm-consult-session.test.ts`,
+  `${PACKAGE}src/agent-session-resilience.test.tsx`,
+  `${PACKAGE}src/testing/mcp-snapshot-hermetic.test.tsx`,
+  `${PACKAGE}src/testing/project-host-mcp.test.ts`,
+  `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
 ];
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the
@@ -349,7 +365,7 @@ const NOT_ON_MACOS = `${PACKAGE}src/bundler/layered-build.test.ts`;
 
 /** The tests a CI run leaves to another one, so each runs where it can fail and not on every machine.
  * Linux with the Node floor runs every unit test, and leaves the integration tests to Linux on Node 24
- * and to macOS and Windows on the floor: a release and the nightly run all four. The others leave it
+ * and to macOS and Windows on the floor (compat-nightly.yml runs all three). The others leave it
  * LINUX_TESTS, macOS and Windows also every unit test that uses no system API, and macOS NOT_ON_MACOS. Outside CI a run
  * is somebody's own and leaves out nothing. */
 export function leftToOthers({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {

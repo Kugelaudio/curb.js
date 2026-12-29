@@ -13,23 +13,14 @@ import {
 
 const wait = async () => {};
 const publishYml = readFileSync(fileURLToPath(new URL("../.github/workflows/publish.yml", import.meta.url)), "utf8");
+const publishedYml = readFileSync(fileURLToPath(new URL("../.github/workflows/published.yml", import.meta.url)), "utf8");
 
-/** The text of one job, up to the next job or the end of the file. */
-function job(name) {
-  const start = publishYml.indexOf(`\n  ${name}:\n`);
-  assert.notEqual(start, -1, `publish.yml has no ${name} job`);
-  const next = publishYml.slice(start + 1).search(/\n {2}(?:# .*\n {2})*[a-z]+:\n/);
-  return next === -1 ? publishYml.slice(start) : publishYml.slice(start, start + 1 + next);
-}
-
-test("every package publish.yml sends is waited for", () => {
+test("every package publish.yml sends is in PACKAGES", () => {
   const step = publishYml.slice(publishYml.indexOf("- name: Publish what npm lacks"));
-  const named = (command) =>
-    [...step.matchAll(new RegExp(`^ {10}(?:together )?${command} ([^|\\n]+)`, "gm"))]
-      .flatMap((match) => match[1].trim().split(" "))
-      .sort();
-  assert.deepEqual(named("send"), [...PACKAGES].sort());
-  assert.deepEqual(named("served"), [...PACKAGES].sort());
+  const sent = [...step.matchAll(/^ {10}(?:together )?send ([^|\n]+)/gm)]
+    .flatMap((match) => match[1].trim().split(" "))
+    .sort();
+  assert.deepEqual(sent, [...PACKAGES].sort());
 });
 
 /** A clock that only moves when the code under test sleeps, so a ten-minute wait takes no time. */
@@ -161,25 +152,11 @@ test("any other install failure is reported at once, without another try", async
   assert.equal(tries, 1);
 });
 
-test("the install check needs the publish, and holds back neither the tag nor the release", () => {
-  const installed = job("installed");
-  assert.match(installed, /needs: \[plan, publish\]/);
-  assert.doesNotMatch(job("tag"), /installed/);
-  assert.doesNotMatch(job("release"), /installed/);
-});
-
-test("the install check runs for every channel with no publishing rights, on a GitHub-hosted runner", () => {
-  const installed = job("installed");
-  assert.match(installed, /runs-on: ubuntu-24\.04/);
-  assert.match(installed, /node scripts\/published-install-test\.mjs "\$VERSION"/);
-  assert.doesNotMatch(installed, /^\s*if:/m, "a condition could skip it on one channel");
-  assert.doesNotMatch(installed, /id-token|^\s*environment:|secrets\.|NODE_AUTH_TOKEN|contents: write/m);
-  assert.match(installed, /permissions:\n\s+contents: read/);
-});
-
-test("the install check's timeout fits the wait and the install after it", () => {
-  const minutes = Number(/timeout-minutes: (\d+)/.exec(job("installed"))?.[1]);
-  assert.ok(minutes * 60_000 >= SERVE_DEADLINE_MS + 15 * 60_000, `${minutes} minutes leaves the install too little time`);
+test("published.yml runs the public-registry install check on a GitHub-hosted runner with no publishing rights", () => {
+  assert.match(publishedYml, /runs-on: ubuntu-24\.04/);
+  assert.match(publishedYml, /node scripts\/published-install-test\.mjs/);
+  assert.doesNotMatch(publishedYml, /id-token|^\s*environment:|secrets\.|NODE_AUTH_TOKEN|contents: write/m);
+  assert.match(publishedYml, /permissions:\n\s+contents: read/);
 });
 
 test("the install test waits for create-kugelaudio only when this run published it", () => {

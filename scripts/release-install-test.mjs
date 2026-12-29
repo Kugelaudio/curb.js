@@ -22,8 +22,8 @@ import { fileHashes, PACKAGE_DIRECTORY, verifyPackedTarball } from "./npm-packag
 
 const UPSTREAM = "https://registry.npmjs.org";
 const RELEASE_TARBALL = /^(curb\.js|create-curb\.js|create-curb|create-kugelaudio)-(.+)\.tgz$/;
-// Only installing writes these, and the second project skips it.
-const INSTALLED = /^(node_modules|package-lock\.json)(\/|$)/;
+// Only installing or running curb writes these, and the twin scaffolds skip installing.
+const INSTALLED = /^(node_modules|package-lock\.json|\.curb)(\/|$)/;
 
 /** The channel a version is published on, as its npm dist-tag. */
 export function channelOf(version) {
@@ -178,9 +178,10 @@ async function main([directory]) {
 
     const curb = join(project, "node_modules/.bin/curb");
     const upToDate = `curb v${version} is up to date.`;
-    // Compare twin scaffolds before any `curb` command writes `.curb/tsx.tsconfig.json` inside `project`,
-    // overlapping the outside-project `curb --version` / `curb info` checks in `work`.
-    await Promise.all([
+    // Seed `.curb/tsx.tsconfig.json` once before running project-scoped commands concurrently,
+    // overlapped with twin scaffolds and outside-project commands (INSTALLED ignores `.curb/`).
+    const [inProject] = await Promise.all([
+      run(curb, ["--version"], { cwd: project, env }),
       ...["curb", "kugelaudio"].map((name) =>
         expectSameProject(project, channel === "preview" ? `${name}@preview` : name, work, { env }),
       ),
@@ -190,9 +191,6 @@ async function main([directory]) {
         await run(curb, ["info"], { cwd: work, env });
       })(),
     ]);
-
-    // Seed `.curb/tsx.tsconfig.json` once before running project-scoped commands concurrently.
-    const inProject = await run(curb, ["--version"], { cwd: project, env });
     expect(inProject.includes(version), `\`curb --version\` in ${project} printed ${inProject}`);
 
     await Promise.all([

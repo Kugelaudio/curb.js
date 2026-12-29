@@ -131,20 +131,22 @@ async function main([version]) {
       mkdirSync(project);
       await run("npm", ["create", "--yes", `curb.js@${version}`, ".", "--", "--skip-git"], { cwd: project, env });
     });
-    await expectSameProject(project, `curb@${version}`, work, { env, attempt: retryOnRegistryLag });
-    if (names.includes("create-kugelaudio")) await expectSameProject(project, `kugelaudio@${version}`, work, { env, attempt: retryOnRegistryLag });
-
     const manifest = JSON.parse(readFileSync(join(project, "package.json"), "utf8"));
     const expected = `npm:curb.js@${version}`;
     expect(manifest.dependencies.curb === expected, `the project depends on ${manifest.dependencies.curb}, expected ${expected}`);
-    const printed = await run("npx", ["curb", "--version"], { cwd: project, env });
+    const curb = join(project, "node_modules/.bin/curb");
+    const printed = await run(curb, ["--version"], { cwd: project, env });
     expect(printed.trim() === version, `\`curb --version\` printed ${printed.trim()}, expected ${version}`);
-    await run("npx", ["curb", "check"], { cwd: project, env });
-    await run("npx", ["curb", "build", "--out", join(work, "dist")], { cwd: project, env });
-    await run("npx", ["curb", "upgrade", "--check"], { cwd: project, env });
-    if (channelOf(version) === "preview") {
-      await run("npx", ["curb", "upgrade", "--check", "--preview"], { cwd: project, env });
-    }
+    await Promise.all([
+      expectSameProject(project, `curb@${version}`, work, { env, attempt: retryOnRegistryLag }),
+      ...(names.includes("create-kugelaudio")
+        ? [expectSameProject(project, `kugelaudio@${version}`, work, { env, attempt: retryOnRegistryLag })]
+        : []),
+      run(curb, ["check"], { cwd: project, env }),
+      run(curb, ["build", "--out", join(work, "dist")], { cwd: project, env }),
+      run(curb, ["upgrade", "--check"], { cwd: project, env }),
+      ...(channelOf(version) === "preview" ? [run(curb, ["upgrade", "--check", "--preview"], { cwd: project, env })] : []),
+    ]);
     console.log(`\nnpm create curb.js@${version} installs, checks and builds from the public registry.`);
   } finally {
     rmSync(work, { recursive: true, force: true });
