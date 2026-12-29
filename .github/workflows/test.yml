@@ -2,20 +2,21 @@ name: test
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners; the site's check, on Node 24, runs beside them.
-# Node 24 Linux and macOS run in compat-nightly.yml on a nightly schedule and on workflow_dispatch.
-# Windows gates merges with what Linux runs of the framework and scaffolder suites; publish.yml's
-# windows job runs the rest of the two before a release.
+# Node 24 Linux, macOS, and Windows integration tests run in compat-nightly.yml on a nightly
+# schedule and on workflow_dispatch. Windows gates merges here with the framework unit tests and
+# affected scaffolder tests.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that examples, smoke and package run only for a change to what
 # they alone run on: framework source and changes that ask for everything (the lockfile, this file) leave
-# them to publish.yml. A change inside the framework, not its public surface, skips browser too. A
-# push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
-# framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
-# fails; a dispatch runs everything but examples, smoke, package and browser. Of what a run asks for,
-# a check runs only when no green result exists for the hash of its inputs. A check that passes
-# uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
-# proofs, and publish.yml's suites job reuses the proofs of both.
+# package to publish.yml and examples/smoke to compat-nightly.yml. A change inside the framework, not its
+# public surface, skips browser too. A push to main runs unit tests only: every suite but those three,
+# browser and scaffolders, and of the framework the unit test files. publish.yml's verify job runs the
+# Node 22.12 framework, scaffolders, scripts, types, browser and tarball pack/install/dry-run checks
+# before tagging and publishes nothing when one fails; a dispatch runs everything but examples, smoke,
+# package and browser. Of what a run asks for, a check runs only when no green result exists for the hash
+# of its inputs. A check that passes uploads that proof; a push that leaves a suite's inputs alone reuses
+# it, main reuses pull request proofs, and publish.yml's verify job reuses the proofs of both.
 # gate is the required check: it always reports, so a pull request whose checks are all reused or not
 # needed can merge.
 #

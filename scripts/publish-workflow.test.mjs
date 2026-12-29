@@ -261,13 +261,13 @@ test("the package suite runs publish.yml's tarball commands", () => {
   }
 });
 
-test("a release without the variable publishes three names in parallel and is not held up", (t) => {
+test("a release without the variable publishes curb.js first and the two scaffolders next, without sleeping", (t) => {
   const { status, stderr, stdout, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "" });
   assert.equal(status, 0, stderr);
-  assert.deepEqual([...published].sort(), [
+  assert.equal(published[0], "publish --access public --tag latest ./out/curb.js-9.9.9.tgz");
+  assert.deepEqual(published.slice(1).sort(), [
     'publish --access public --tag latest ./out/create-curb-9.9.9.tgz',
     'publish --access public --tag latest ./out/create-curb.js-9.9.9.tgz',
-    'publish --access public --tag latest ./out/curb.js-9.9.9.tgz',
   ]);
   assert.match(stdout, /create-kugelaudio is not published/);
   assert.equal(slept, 0);
@@ -315,11 +315,11 @@ test("a rerun after npm released the version skips it and finishes the release",
   assert.equal(slept, 0);
 });
 
-test("a publish npm refuses for another reason stops at once", (t) => {
+test("a publish npm refuses for curb.js stops before any scaffolder is sent", (t) => {
   const { status, stderr, published, slept } = runPublishStep(t, { distTag: "latest", kugelaudioTag: "latest", refused: ["curb.js"] });
   assert.notEqual(status, 0);
   assert.match(stderr, /E403/);
-  assert.ok(!published.some((line) => line.includes("create-kugelaudio")));
+  assert.deepEqual(published, ["publish --access public --tag latest ./out/curb.js-9.9.9.tgz"]);
   assert.equal(slept, 0);
 });
 

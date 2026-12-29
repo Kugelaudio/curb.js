@@ -325,10 +325,11 @@ jobs:
           exit "$failed"
       - name: Publish what npm lacks
         run: |
-          # Publish curb.js and the two Curb scaffolders in parallel without blocking the runner
-          # on npm's multi-minute async registry processing queue. create-kugelaudio goes last so
-          # a publisher npm refuses cannot hold back the other three. published.yml verifies
-          # public-registry installs against npm.
+          # Publish curb.js first so a refused publish (E403, network error) never publishes
+          # scaffolders pinning a version that does not exist, then publish both Curb scaffolders
+          # in parallel without blocking the runner on npm's multi-minute async registry processing
+          # queue. create-kugelaudio goes last so a publisher npm refuses cannot hold back the other
+          # three. published.yml verifies public-registry installs against npm.
           tag_of() { if [[ "$1" == create-kugelaudio ]]; then echo "$KUGELAUDIO_TAG"; else echo "$DIST_TAG"; fi; }
           send() {
             local name=$1 tag err="publish-$1.err"
@@ -353,7 +354,8 @@ jobs:
             for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
             return "$failed"
           }
-          together send curb.js create-curb.js create-curb
+          send curb.js
+          together send create-curb.js create-curb
           send create-kugelaudio
 
   release:

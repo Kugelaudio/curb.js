@@ -287,7 +287,7 @@ export const RUNS_ON_CHANGE = {
 };
 
 /** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
- * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's suites job).
+ * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's verify job).
  * macOS and Windows also leave out the unit tests that use no system API (usesSystem below). So list a
  * file here only when that rule misses it, and nothing it tests touches paths, processes, signals or
  * native code, or the test named beside it covers that part. */
@@ -365,7 +365,7 @@ const NOT_ON_MACOS = `${PACKAGE}src/bundler/layered-build.test.ts`;
 
 /** The tests a CI run leaves to another one, so each runs where it can fail and not on every machine.
  * Linux with the Node floor runs every unit test, and leaves the integration tests to Linux on Node 24
- * and to macOS and Windows on the floor: a release and the nightly run all four. The others leave it
+ * and to macOS and Windows on the floor (compat-nightly.yml runs all three). The others leave it
  * LINUX_TESTS, macOS and Windows also every unit test that uses no system API, and macOS NOT_ON_MACOS. Outside CI a run
  * is somebody's own and leaves out nothing. */
 export function leftToOthers({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {

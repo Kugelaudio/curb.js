@@ -147,8 +147,9 @@ rerun does not clear that (recovery per job is in `publish.yml` and `CONTRIBUTIN
 name, so `npm create curb` runs the same files; docs and the site still lead with `npm create
 curb.js`. `create-kugelaudio` is a third pack of the same files, published last and only as the
 repository variable `CREATE_KUGELAUDIO` says (`preview` keeps its `latest` still, `release` follows
-the run). Each publish then runs `scripts/published-install-test.mjs` from the public
-registry on Node 22.12 and 24; it fails the run without holding back the tag or the release.
+the run). Before tagging, `publish.yml`'s `verify` job tests the exact tarballs via
+`scripts/release-install-test.mjs` and dry-run publish; `published.yml` runs
+`scripts/published-install-test.mjs` against npm's `latest` and `preview` tags daily and on dispatch.
 
 Tags hold the version: `scripts/release-version.mjs` computes it from the stable `v*` tags and npm,
 and `scripts/npm-package.mjs` stamps it into the tarballs. No workflow can
@@ -232,9 +233,10 @@ edit a frozen project to make it pass.
   `>=22.12.0` (Vite's floor on the 22 line), and `bin/node-version.js` in each
   package reads that field and exits with `UnsupportedNodeVersion` before
   anything else loads. Change the floor there only, keep it a single `>=X.Y.Z`,
-  and keep the CI rows covering it: pull requests and `main` run the floor (Node 22.12), and
-  `publish.yml` and `compat-nightly.yml` add Node 24, every major the README promises. Windows runs
-  the framework's unit tests at the merge gate and its integration tests in those two workflows.
+  and keep the CI rows covering it: pull requests, `main`, and `publish.yml` run the floor
+  (Node 22.12), and `compat-nightly.yml` adds Node 24, every major the README promises. Windows runs
+  the framework's unit tests at the merge gate (`test.yml`) and its integration tests in
+  `compat-nightly.yml`.
   What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
@@ -248,8 +250,11 @@ edit a frozen project to make it pass.
   runs them only when it changes what they are about (`RUNS_ON_CHANGE` in `scripts/ci-graph.mjs`).
   `examples`, `smoke` and `package` (`RELEASE_ONLY` in `scripts/ci-key.mjs`) run on a pull request only
   when it changes what they alone run on, so a lockfile or workflow change can break them after the
-  merge: `publish.yml` runs all three before it tags, and `compat-nightly.yml` the first two.
-  The static browser build runs in both too, on Node 24, and on a pull request that can affect it.
+  merge: `publish.yml` runs `package` (pack, `release-install-test` and dry-run) and `browser` before
+  it tags, and `compat-nightly.yml` runs `examples`, `smoke`, `browser`, Node 24 Linux, macOS and
+  Windows integration tests nightly and on dispatch.
+  The static browser build runs in `publish.yml` (Node 22.12), `compat-nightly.yml` (Node 24), and on
+  a pull request that can affect it.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's
   own pin (`scripts/dependency-pins.test.mjs` keeps the two equal), which drops its vulnerable `adm-zip` 0.5 and `global-agent` 3

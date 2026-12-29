@@ -1,9 +1,10 @@
 name: compat-nightly
 
 # Node 24 Linux, macOS and Windows Node 22.12 compatibility checks. Moved off every push to main so
-# test.yml stays a single fast Linux Node 22.12 job while still proving cross-version and
-# cross-OS compatibility nightly and on manual dispatch. test.yml runs the unit tests on Windows for
-# every pull request; the whole framework and scaffolder suites run there here and before a release.
+# test.yml stays fast while still proving cross-version and cross-OS compatibility nightly and on
+# manual dispatch. test.yml runs the unit tests on Windows for every pull request; the whole
+# framework and scaffolder suites, plus examples, smoke and the static browser build on Node 24,
+# run here nightly and on dispatch.
 # A scheduled run skips a job that is already green for the files it reads, its Node version and its
 # runner image (scripts/compat-proof.mjs); a dispatch runs everything.
 
@@ -122,20 +123,21 @@ jobs:
               exit "$failed"
           - if: ${{ steps.proof.outputs.proven != 'true' }}
             run: npm run check:browser
-      - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-vitest
-          key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.proof.outputs.key }}
-          path: package.json
-          retention-days: 90
-          overwrite: true
+      - parallel:
+          - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
+            uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.proof.outputs.key }}
+              path: package.json
+              retention-days: 90
+              overwrite: true
 
   macos-node22:
     name: compat (macOS, Node 22.12)
@@ -223,20 +225,21 @@ jobs:
             run: npm test --workspace packages/framework
           - if: ${{ steps.proof.outputs.proven != 'true' }}
             run: npm test --workspace packages/create-curb.js
-      - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-vitest
-          key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-      - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.proof.outputs.key }}
-          path: package.json
-          retention-days: 90
-          overwrite: true
+      - parallel:
+          - if: ${{ steps.framework.outcome == 'success' && steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
+            uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-vitest
+              key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
+          - if: ${{ success() && steps.proof.outputs.proven != 'true' }}
+            continue-on-error: true
+            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: pass-${{ steps.proof.outputs.key }}
+              path: package.json
+              retention-days: 90
+              overwrite: true
 
   windows-node22:
     name: compat (Windows, Node 22.12)
