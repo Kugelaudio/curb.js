@@ -96,9 +96,10 @@ export async function startFakeLiveModel(options: { greeting?: string; drops?: b
     refused,
     appendedBytes: () => appendedBytes,
     say,
-    /** The caller's words reached the model; `delegate` hands the turn to the client. */
-    callerSays(text: string, { delegate = false } = {}) {
-      clockMs += 1000;
+    /** The caller's words reached the model; `delegate` hands the turn to the client.
+     * `gapMs` is the pause since the prior model event, 1000 ms for a new line by default. */
+    callerSays(text: string, { delegate = false, gapMs = 1000 } = {}) {
+      clockMs += gapMs;
       transcript("session.input_transcript.delta", text, 500);
       if (delegate) send({ type: "session.delegation.created", offset_ms: clockMs, delegation: { id: id("del"), target: "client", type: "delegation" } });
     },
