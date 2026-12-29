@@ -65,7 +65,7 @@ describe("guard tracing", () => {
       .mockReturnValueOnce({ ...evidence, verdict: "silence" });
     const records: { event: string; fields: Record<string, unknown> }[] = [];
     const guard = createEchoGuard({ onPhone: () => false, now: () => 1000, trace: (event, fields = {}) => records.push({ event, fields }) });
-    const final = { type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [{ language: "en" as never, text: "private", startTime: 0, endTime: 0, confidence: 1 }] };
+    const final: stt.SpeechEvent = { type: stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives: [{ language: "en" as never, text: "private", startTime: 0, endTime: 0, confidence: 1 }] };
     guard.transcript(final);
     guard.transcript(final);
     expect(records.filter((r) => r.event === "transcript_decision").at(-1)?.fields).toMatchObject({
