@@ -1087,9 +1087,12 @@ describe("AgentSession", () => {
     // Voice turns are told how to use the tool only while it exists, and it takes the goodbye.
     const request = llm.mock.calls[0]![0];
     expect(request.systemPrompt).toContain("## Ending the call");
-    expect(request.tools.find((tool) => tool.name === END_CALL_TOOL_NAME)?.inputSchema).toMatchObject({
-      required: ["goodbye"],
-    });
+    // Neither a finished request nor a declined offer is a goodbye.
+    expect(request.systemPrompt).toContain("End the call only after the user has said goodbye");
+    expect(request.systemPrompt).toContain("neither is a no that names only what you offered");
+    const endCall = request.tools.find((tool) => tool.name === END_CALL_TOOL_NAME);
+    expect(endCall?.description).toContain("neither is a no to one thing you offered");
+    expect(endCall?.inputSchema).toMatchObject({ required: ["goodbye"] });
   });
 
   it("skip_turn streams no deltas and ends runTurnStream with an empty reply", async () => {

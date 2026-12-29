@@ -830,8 +830,8 @@ export class AgentSiteRuntime {
       id: "runtime:end_call",
       name: END_CALL_TOOL_NAME,
       description:
-        "Hang up: end the voice call you are on. Call this ONLY when the conversation is genuinely over — " +
-        "the user said goodbye, or their request is fully handled and they need nothing else. " +
+        "Hang up: end the voice call you are on. Call this ONLY after the user has said goodbye, " +
+        "or has clearly answered that there is nothing else. A finished request is not enough, and neither is a no to one thing you offered. " +
         "Your closing line is its goodbye: the caller hears it in full, then the call disconnects. " +
         "Never call it to avoid a difficult question, and never while anything is still open.",
       scope: "runtime",
