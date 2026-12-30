@@ -28,6 +28,7 @@ import type { LlmDescriptor } from "../providers.js";
 import { alwaysThinks } from "./always-thinks.js";
 import { resolveLlmProvider, type LlmProviderConfig } from "./provider.js";
 import { keepAliveFetch } from "./keep-alive-fetch.js";
+import { markVoiceModelText } from "./voice-timing.js";
 import { quietSdkWarnings } from "./sdk-warnings.js";
 import { serializeLlmInput } from "./serialize-input.js";
 
@@ -382,6 +383,7 @@ export async function* readAgentStream(
   for await (const part of parts) {
     switch (part.type) {
       case "text-delta":
+        markVoiceModelText(part.text);
         raw += part.text;
         yield {
           delta: normalizeLlmPunctuation(part.text),
@@ -395,6 +397,7 @@ export async function* readAgentStream(
         toolCalls.push(part);
         break;
       case "finish":
+        markVoiceModelText("", true);
         cutOff = part.finishReason === "length";
         onUsage?.(modelUsage(part.totalUsage));
         warnUnspokenStep({ text: raw, toolCalls: toolCalls.length, finishReason: part.finishReason, usage: part.totalUsage });

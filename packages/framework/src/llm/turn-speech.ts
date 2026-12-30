@@ -37,6 +37,11 @@ const OPEN_STAGE_DIRECTION = /^\s*(?:(?:\[[^[\]]*\]|\([^()]*\))\s*)*(?:\[[^\]]*|
 const SPOKEN_LABEL =
   /(^|[.!?…]["'”’»)\]]*\s+|\n\s*)(?:(?:\[Transactional Question\][.:]?|Transactional Question(?:[.:]|(?=[ \t]*(?:\n|$))))(?:\s+|$))+/giu;
 
+/** Whether the provider has completed a sentence, including at the end of its stream. */
+export function hasCompleteSentence(text: string, finished: boolean): boolean {
+  return text.search(SENTENCE_BREAK) >= 0 || (finished && /[.!?…]+["'”’»)\]]*\s*$/.test(text));
+}
+
 /** The sentences of `text`, each with the break that follows it, so that joined they are `text`. */
 function sentencesOf(text: string): string[] {
   const sentences: string[] = [];

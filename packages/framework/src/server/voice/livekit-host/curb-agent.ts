@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { llm, stt, voice, type tts } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
+import { currentVoiceModelTiming, voiceModelTiming, voiceTimingEnabled } from "../../../llm/voice-timing.js";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { SKIP_TURN_TOOL_NAME } from "../../../types.js";
 import { callText, logError, logInfo } from "../../log.js";
@@ -110,6 +111,8 @@ export class CurbVoiceAgent extends voice.Agent {
   private readonly clips: ConversationClips | undefined;
   private readonly reporter: CallReporter | undefined;
   private readonly echo: EchoGuard | undefined;
+  private readonly timingFinals = voiceTimingEnabled() ? [] as { text: string; id?: string }[] : undefined;
+  private lastTimedTurn?: { chatId: string; utteranceId: string };
 
   constructor(options: {
     instructions: string;
@@ -163,6 +166,10 @@ export class CurbVoiceAgent extends voice.Agent {
       const { type, alternatives } = said;
       const text = type === stt.SpeechEventType.FINAL_TRANSCRIPT ? alternatives?.[0]?.text?.trim() : undefined;
       if (!text) continue;
+      if (this.timingFinals) {
+        this.timingFinals.push({ text, id: said.requestId });
+        if (this.timingFinals.length > 16) this.timingFinals.shift();
+      }
       const labels = turnLabels.get(said);
       const id = labels && randomUUID();
       this.reporter?.turn({ speaker: "caller", text, final: true, ...(id ? { id } : {}) });
@@ -234,6 +241,29 @@ export class CurbVoiceAgent extends voice.Agent {
     ) as Awaited<ReturnType<voice.Agent["ttsNode"]>>;
   }
 
+  override async onUserTurnCompleted(chatCtx: llm.ChatContext, message: llm.ChatMessage): Promise<void> {
+    await super.onUserTurnCompleted(chatCtx, message);
+    if (!this.timingFinals) return;
+    const finals = this.timingFinals.splice(0);
+    this.lastTimedTurn = undefined;
+    const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+    const committed = normalize(message.textContent ?? "");
+    const last = finals.at(-1);
+    if (!last?.id || !/^[a-f0-9]{32}$/.test(last.id)) return;
+    // LiveKit may merge adjacent STT finals, or discard a prefix. Attribute the
+    // request to the final that ended the committed utterance. Never join a
+    // turn whose text does not match these recent, in-memory finals.
+    let suffix = "";
+    for (const final of finals.reverse()) {
+      suffix = normalize(final.text + " " + suffix);
+      if (suffix === committed) {
+        this.lastTimedTurn = { chatId: message.id, utteranceId: last.id };
+        return;
+      }
+      if (suffix.length >= committed.length) return;
+    }
+  }
+
   override async llmNode(
     chatCtx: llm.ChatContext,
     _toolCtx: llm.ToolContext,
@@ -243,6 +273,10 @@ export class CurbVoiceAgent extends voice.Agent {
     logInfo("voice", `llmNode input: ${input === null ? "(none)" : callText(input)}`);
     if (input === null) return null;
 
+    const lastUser = chatCtx.items.findLast((item) => item.type === "message" && item.role === "user");
+    const timed = this.lastTimedTurn && lastUser?.id === this.lastTimedTurn.chatId
+      ? voiceModelTiming(this.lastTimedTurn.utteranceId)
+      : undefined;
     const runTurn = this.runTurn;
     const callbacks = this.callbacks;
     const reporter = this.reporter;
@@ -265,7 +299,12 @@ export class CurbVoiceAgent extends voice.Agent {
           // Accumulated so the reply can be reported as ONE turn. Deltas are a streaming
           // detail; a transcript of forty fragments is not a transcript.
           let reply = "";
-          for await (const event of generator) {
+          const turn = generator;
+          for (;;) {
+            const { value: event, done } = timed
+              ? await currentVoiceModelTiming.run(timed, () => turn.next())
+              : await turn.next();
+            if (done) break;
             // After cancel() the stream is closed; keep draining so the turn
             // unwinds, but enqueueing would throw.
             if (event.type === "delta" && event.delta && !cancelled) {

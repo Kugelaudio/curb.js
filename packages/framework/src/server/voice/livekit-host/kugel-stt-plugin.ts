@@ -63,6 +63,7 @@ import { callText, logError, logInfo } from "../../log.js";
 import { SPEAKER_LABELS_NEED_SERVICE_TURNS } from "../turn-taking.js";
 import { readTurnSpeakers, TurnLabels, turnLabels } from "./speaker-labels.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
+import { voiceTimingEnabled } from "../../../llm/voice-timing.js";
 
 export const KUGEL_STT_SAMPLE_RATE = 16000;
 export const KUGEL_STT_MODEL = "kugel-ear-1";
@@ -179,6 +180,7 @@ export function kugelSttConfigFrame(config: KugelSttPluginConfig): Record<string
   if (config.dictionaryIds !== undefined) frame.dictionary_ids = config.dictionaryIds;
   if (config.projectId !== undefined) frame.project_id = config.projectId;
   if (config.speakerLabels) frame.speaker_labels = true;
+  if (voiceTimingEnabled()) frame.report_utterance_timing = true;
   return frame;
 }
 
@@ -209,7 +211,17 @@ export class KugelSTT extends stt.STT {
   }
 }
 
+type FrameTiming = {
+  utterance_id: string;
+  last_voiced_sample: number;
+  frame_received_ms: number;
+  frame_processed_ms: number;
+  final_handoff_ms: number;
+};
+
 type ServerFrame = {
+  utterance_timing?: FrameTiming;
+  turn_end_inference_ms?: number;
   type?: string;
   partial_text?: string;
   is_final?: boolean;
@@ -232,9 +244,11 @@ type Link = {
   /** START_OF_SPEECH was sent for the current turn (by a partial or by its final). */
   speechStarted: boolean;
   /** The fast final waiting for its revision. */
-  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number; labels?: TurnLabels } | null;
+  pendingFinal: { text: string; timer: NodeJS.Timeout; at: number; boundary: number; labels?: TurnLabels; utteranceId?: string } | null;
   /** When the last non-empty fast final arrived, to time a revision that comes after its wait. */
   lastFinalAt: number | null;
+  sentSamples: number;
+  sentFrames?: { start: number; end: number; sentAt: number }[];
   /** An audio_chunk went out on this socket; without one there is no turn to end. */
   audioSent: boolean;
   /** end_of_speech went out: the service sends the open turn, then closes this socket. */
@@ -279,9 +293,9 @@ export class KugelSpeechStream extends stt.SpeechStream {
     this.failure = error;
   }
 
-  private emit(type: stt.SpeechEventType, text?: string, boundary?: number, labels?: TurnLabels): void {
+  private emit(type: stt.SpeechEventType, text?: string, boundary?: number, labels?: TurnLabels, utteranceId?: string): void {
     if (this.queue.closed) return;
-    const event: stt.SpeechEvent = { type };
+    const event: stt.SpeechEvent = { type, ...(utteranceId ? { requestId: utteranceId } : {}) };
     if (text !== undefined) {
       event.alternatives = [
         {
@@ -364,7 +378,27 @@ export class KugelSpeechStream extends stt.SpeechStream {
       // processing time. Network delay is unknown. Ignore implausible offsets.
       const cost = frame.decision_to_final_ms;
       const elapsed = typeof cost === "number" && cost >= 0 && cost <= REVISION_WAIT_MS ? cost : 0;
-      link.pendingFinal = { text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed, labels: this.labelsOf(link, frame) };
+      const timing = frame.utterance_timing;
+      const sent = timing && link.sentFrames?.find(
+        ({ start, end }) => start <= timing.last_voiced_sample && timing.last_voiced_sample < end,
+      );
+      const utteranceId = sent && timing && /^[a-f0-9]{32}$/.test(timing.utterance_id) ? timing.utterance_id : undefined;
+      if (utteranceId && sent && timing && Number.isFinite(timing.frame_received_ms) && Number.isFinite(timing.frame_processed_ms)) {
+        logInfo("voice-timing", JSON.stringify({
+          utteranceId,
+          lastVoicedSample: timing.last_voiced_sample,
+          frameSentMs: sent.sentAt,
+          asrFrameReceivedMs: timing.frame_received_ms,
+          asrFrameProcessedMs: timing.frame_processed_ms,
+          asrFinalHandoffMs: Number.isFinite(timing.final_handoff_ms) ? timing.final_handoff_ms : undefined,
+          asrScoringMs: Number.isFinite(frame.turn_end_inference_ms) ? frame.turn_end_inference_ms : undefined,
+          sttFinalReceivedMs: link.lastFinalAt,
+        }));
+      }
+      link.pendingFinal = {
+        text, timer, at: link.lastFinalAt, boundary: link.lastFinalAt - elapsed,
+        labels: this.labelsOf(link, frame), utteranceId,
+      };
       return;
     }
     if (frame.type === "partial") {
@@ -404,6 +438,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
   private settle(link: Link, text: string): void {
     const boundary = link.pendingFinal?.boundary;
     const labels = link.pendingFinal?.labels;
+    const utteranceId = link.pendingFinal?.utteranceId;
     if (link.pendingFinal) clearTimeout(link.pendingFinal.timer);
     link.pendingFinal = null;
     if (!text) {
@@ -413,7 +448,7 @@ export class KugelSpeechStream extends stt.SpeechStream {
     }
     logInfo("voice", `stt turn: ${callText(text)}`);
     if (!link.speechStarted) this.emit(stt.SpeechEventType.START_OF_SPEECH);
-    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary, labels);
+    this.emit(stt.SpeechEventType.FINAL_TRANSCRIPT, text, boundary, labels, utteranceId);
     this.emit(stt.SpeechEventType.END_OF_SPEECH);
     link.speechStarted = false;
   }
@@ -455,6 +490,8 @@ export class KugelSpeechStream extends stt.SpeechStream {
           speechStarted: false,
           pendingFinal: null,
           lastFinalAt: null,
+          sentSamples: 0,
+          sentFrames: voiceTimingEnabled() ? [] : undefined,
           audioSent: false,
           ending: false,
           labels: new Map(),
@@ -523,7 +560,14 @@ export class KugelSpeechStream extends stt.SpeechStream {
   private send(chunk: Buffer): void {
     const link = this.link;
     if (!link) return;
-    link.ws.send(JSON.stringify({ type: "audio_chunk", audio_b64: chunk.toString("base64") }));
+    const message = JSON.stringify({ type: "audio_chunk", audio_b64: chunk.toString("base64") });
+    if (link.sentFrames) {
+      const start = link.sentSamples;
+      link.sentSamples += chunk.length / 2;
+      link.sentFrames.push({ start, end: link.sentSamples, sentAt: performance.now() });
+      if (link.sentFrames.length > 512) link.sentFrames.shift();
+    }
+    link.ws.send(message);
     link.audioSent = true;
   }
 

@@ -274,6 +274,36 @@ describe("kugel stt plugin", () => {
     }
   });
 
+  it("joins a revised transcript to the sent voiced frame without logging its words", async () => {
+    vi.stubEnv("CURB_VOICE_TIMING", "1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const id = "0123456789abcdef0123456789abcdef";
+    const call = open();
+    try {
+      await server.until(() => server.received.some((frame) => frame.type === "audio_chunk"));
+      expect(server.received[0]?.report_utterance_timing).toBe(true);
+      await server.send({
+        ...final("private fixture phrase"),
+        utterance_timing: {
+          utterance_id: id, last_voiced_sample: 799,
+          frame_received_ms: 40, frame_processed_ms: 45, final_handoff_ms: 300,
+        },
+        turn_end_inference_ms: 12,
+      });
+      await server.send(revision("private revised fixture phrase"));
+      await server.until(() => call.events.some((event) => event.type === stt.SpeechEventType.FINAL_TRANSCRIPT));
+      expect(call.events.find((event) => event.type === stt.SpeechEventType.FINAL_TRANSCRIPT)?.requestId).toBe(id);
+      const diagnostics = log.mock.calls.flat().filter((line) => String(line).includes("voice-timing")).join("\n");
+      expect(diagnostics).toContain(id);
+      expect(diagnostics).toContain('"asrScoringMs":12');
+      expect(diagnostics).not.toContain("private");
+    } finally {
+      await call.close();
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("takes the revision as the turn's text and reports partials as interim", async () => {
     const call = open();
     await server.until(() => server.received.length >= 1);

@@ -1,3 +1,4 @@
+import { markVoiceModelRequest } from "./voice-timing.js";
 import type { Agent, fetch as UndiciFetch } from "undici";
 
 /**
@@ -45,11 +46,15 @@ export function usesDefaultTransport(): boolean {
 export function createKeepAliveFetch(idleMs: number): typeof globalThis.fetch {
   let dispatcher: Agent | undefined;
   return async (input, init) => {
-    if (!usesDefaultTransport()) return globalThis.fetch(input, init);
+    if (!usesDefaultTransport()) {
+      markVoiceModelRequest();
+      return globalThis.fetch(input, init);
+    }
     const { Agent: UndiciAgent, fetch: undiciFetch } = await loadUndici();
     dispatcher ??= new UndiciAgent({ keepAliveTimeout: idleMs, keepAliveMaxTimeout: idleMs });
     // undici's Request and Response are the classes Node's own fetch is built from; the DOM
     // lib types them separately.
+    markVoiceModelRequest();
     return (await undiciFetch(
       input as Parameters<typeof undiciFetch>[0],
       { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher },
