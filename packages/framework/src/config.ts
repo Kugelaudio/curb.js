@@ -193,6 +193,24 @@ export function openingLineOf(firstTurn: AgentFirstTurn | undefined): ((info: Ag
   return (info) => openingLine(say, info);
 }
 
+/**
+ * The opening line when it is known before the conversation opens: fixed words, or a function that
+ * takes no session info. Null for every other `firstTurn`. A guess to prepare with, never the line
+ * itself: a function may return other words when the conversation opens, and one that fails is
+ * reported then.
+ */
+export function openingLineAhead(firstTurn: AgentFirstTurn | undefined): string | null {
+  if (!isOpeningLine(firstTurn)) return null;
+  const { say } = firstTurn;
+  if (typeof say === "function" && say.length > 0) return null;
+  try {
+    return openingLine(say, {});
+  } catch {
+    // KEEP-JUSTIFIED: the same call fails again when the conversation opens, and is reported there.
+    return null;
+  }
+}
+
 function openingLine(say: AgentOpeningLine, info: AgentInfo): string {
   const line: unknown = typeof say === "function" ? say(Object.freeze({ ...info })) : say;
   if (typeof line === "string" && line.trim()) return line;
