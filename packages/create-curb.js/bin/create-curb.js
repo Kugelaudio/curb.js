@@ -278,7 +278,7 @@ const TEMPLATE_LANGUAGE = "en";
 
 /** The picked providers as `curb/providers` source: the import line and the <Agent> tag.
  * A model is written only when it differs from the provider's own default. */
-function providerSource(a) {
+function providerSource(a, boostedPhrases) {
   const q = (value) => JSON.stringify(value);
   // A factory's options object as source, with only the options that are set ("" for none).
   const options = (entries) => {
@@ -298,10 +298,14 @@ function providerSource(a) {
     factories.add(a.llm);
     llm = `${a.llm}(${q(a.agentModel)})`;
   }
-  const stt = `${a.stt}.stt(${options({
-    model: changed(a.sttModel, defaultSttModel(a.stt)),
-    language: a.stt === "kugelaudio" ? TEMPLATE_LANGUAGE : null,
-  })})`;
+  // A template's `boostedPhrases` are an option of Kugel Ear: another STT starts without them.
+  const stt =
+    a.stt === "kugelaudio" && boostedPhrases
+      ? `kugelaudio.stt({ language: ${q(TEMPLATE_LANGUAGE)}, boostedPhrases: ${boostedPhrases} })`
+      : `${a.stt}.stt(${options({
+          model: changed(a.sttModel, defaultSttModel(a.stt)),
+          language: a.stt === "kugelaudio" ? TEMPLATE_LANGUAGE : null,
+        })})`;
   const tts = `${a.tts}.tts(${options({ model: changed(a.ttsModel, defaultTtsModel(a.tts)) })})`;
   return {
     importLine: `import { ${[...factories].sort().join(", ")} } from "curb/providers";`,
@@ -414,13 +418,14 @@ writeFileSync(readmePath, readFileSync(readmePath, "utf8").replaceAll("{{APP_NAM
 // is replaced whole, so a provider other than the defaults imports its own factory.
 const TEMPLATE_PROVIDER_IMPORT = 'import { kugelaudio } from "curb/providers";';
 const TEMPLATE_AGENT_TAG =
-  '<Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>';
+  /<Agent llm=\{kugelaudio\.llm\(\{ model: "auto" \}\)\} stt=\{kugelaudio\.stt\(\{ language: "en"(?:, boostedPhrases: (\[[^\]\n]*\]))? \}\)\} tts=\{kugelaudio\.tts\(\)\}>/;
 const agentPath = join(targetDir, "src/agent/agent.tsx");
 const templateAgent = readFileSync(agentPath, "utf8");
-if (!templateAgent.includes(TEMPLATE_PROVIDER_IMPORT) || !templateAgent.includes(TEMPLATE_AGENT_TAG)) {
+const templateTag = templateAgent.match(TEMPLATE_AGENT_TAG);
+if (!templateAgent.includes(TEMPLATE_PROVIDER_IMPORT) || !templateTag) {
   fail(`create-curb.js: templates/${template}/src/agent/agent.tsx no longer has the provider lines this installer rewrites.`);
 }
-const providers = providerSource(answers);
+const providers = providerSource(answers, templateTag[1]);
 writeFileSync(
   agentPath,
   templateAgent
