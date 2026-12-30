@@ -138,6 +138,8 @@ export function createEchoGuard(options: {
   let undecidedSince = 0;
   /** The last final came while its speech was still going on, so that speech may get another. */
   let finalMidSpeech = false;
+  /** When what `played` was given ends: it plays on beside a paused reply. */
+  let besideUntil = 0;
   /** The next frame of agent audio begins a reply. */
   let replyEnded = true;
   let lastFinal: { at: number; verdict: EchoVerdict } | null = null;
@@ -342,7 +344,8 @@ export function createEchoGuard(options: {
       this.next.clearBuffer();
     }
     override pause(): void {
-      freeze();
+      // A pause holds the reply back, not what `played` was given: that goes on being heard.
+      if (now() >= besideUntil) freeze();
       super.pause();
     }
     override resume(): void {
@@ -380,10 +383,12 @@ export function createEchoGuard(options: {
     output: (output) => new GuardedOutput(output),
     played(frame) {
       if (options.onPhone()) return;
+      besideUntil = Math.max(besideUntil, now()) + (frame.samplesPerChannel / frame.sampleRate) * 1000;
       matcher.played(frame.data, frame.sampleRate, frame.channels);
       canceller?.played(frame.data, frame.sampleRate, frame.channels);
     },
     cutPlayed() {
+      besideUntil = 0;
       matcher.cut();
       canceller?.cut();
     },

@@ -14,7 +14,7 @@
  */
 
 import type { AudioFrame } from "@livekit/rtc-node";
-import { voice } from "@livekit/agents";
+import { VADEventType, voice, type VAD } from "@livekit/agents";
 import type { AgentTurnStreamEvent } from "../../../llm/types.js";
 import { END_CALL_TOOL_NAME, SKIP_TURN_TOOL_NAME } from "../../../types.js";
 import type { WaitingLineTimes } from "../../../waiting-line-settings.js";
@@ -29,6 +29,9 @@ export type Aside = {
 
 /** A turn that starts longer than this after the last speech heard was not started by it. */
 const STALE_SPEECH_MS = 5000;
+/** The detector states speech this long after it began, on top of the duration it states, with
+ * room to spare: a sound not heard as the caller by then is none. */
+const HEARD_LATE_MS = 200;
 /** How often a line that may not play yet is looked at again. */
 const RETRY_MS = 250;
 /** A playout that is never reported must not hold the reply back. */
@@ -46,7 +49,9 @@ export type WaitingLineOptions = {
   voice: () => object;
   /** `text` in that voice. */
   synthesize: (text: string) => Promise<AudioFrame[]>;
-  play: (frames: AudioFrame[]) => Aside;
+  play: (frames: AudioFrame[]) => Aside | null;
+  /** How long speech goes on before it is the caller's and stops a reply (`callerHeard`). */
+  heardAfterMs: () => number;
   /** Whether no line may play now: a transfer, a caller who left. */
   blocked: () => boolean;
   report: (event: WaitingLineEvent) => void;
@@ -57,7 +62,12 @@ export type WaitingLineOptions = {
 export type WaitingLine = {
   /** `turn`, the events of one turn the caller's speech started, watched for what it still owes. */
   watch(turn: AsyncIterable<AgentTurnStreamEvent>, signal: AbortSignal): AsyncGenerator<AgentTurnStreamEvent>;
+  /** There is sound that may be the caller: no line starts for a moment, one playing goes on. */
   callerSpeaking(): void;
+  /** That sound has gone on long enough to be the caller: the line stops. */
+  callerHeard(): void;
+  /** Speech-to-text has words. They stop a line that was playing when they began. */
+  callerWords(): void;
   /** The caller's last word was at `atMs`, on the wall clock. */
   callerStopped(atMs: number): void;
   /** The session's audio output, so that the reply is seen and waits for a line playing. */
@@ -84,11 +94,15 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
   const { afterMs, againAfterMs } = options.times;
   let turn: Turn | null = null;
   let speaking = false;
+  /** When the sound going on, or the last one, began. */
+  let soundAt = -Infinity;
+  /** It is the caller, and not a cough, a noise or the line's own echo. */
+  let heard = false;
   let stopped = false;
   let lastSpeechAt: number | null = null;
   /** When the audio sent so far will have played. */
   let playsUntil = 0;
-  let playing: (Aside & { finished: Promise<void> }) | null = null;
+  let playing: (Aside & { startedAt: number; finished: Promise<void> }) | null = null;
   let lastText: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Raised to drop a line still being synthesized. */
@@ -118,7 +132,12 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     if (wording) void frames(lineFor(current, wording)).catch(failed("waiting line not synthesized"));
   };
 
-  const due = (current: Turn) => (playsUntil > current.anchor ? playsUntil + againAfterMs : current.anchor + afterMs);
+  const due = (current: Turn) => {
+    if (playsUntil > current.anchor) return playsUntil + againAfterMs;
+    return current.anchor + (current.said > 0 ? againAfterMs : afterMs);
+  };
+
+  const callerMayBeSpeaking = () => speaking && (heard || now() - soundAt < options.heardAfterMs() + HEARD_LATE_MS);
 
   const unschedule = () => {
     clearTimeout(timer);
@@ -127,7 +146,7 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
 
   const schedule = (atLeastMs = 0) => {
     unschedule();
-    if (stopped || speaking || !turn || turn.said > 2) return;
+    if (stopped || (speaking && heard) || !turn || turn.said > 2) return;
     timer = setTimeout(() => void fire(), Math.max(atLeastMs, due(turn) - now()));
   };
 
@@ -166,7 +185,7 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     const current = turn;
     if (!current) return;
     if (now() < due(current)) return schedule();
-    if (playing || options.blocked()) return schedule(RETRY_MS);
+    if (playing || options.blocked() || callerMayBeSpeaking()) return schedule(RETRY_MS);
     const wording = options.wording();
     if (!wording) return;
     const text = lineFor(current, wording);
@@ -181,13 +200,15 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
       return;
     }
     // The answer came, the caller spoke or the turn ended while it was being made.
-    if (at !== epoch || turn !== current || speaking) return schedule();
+    if (at !== epoch || turn !== current || callerMayBeSpeaking()) return schedule(RETRY_MS);
     // Also a line another look at the same turn has started meanwhile.
     if (playing || now() < due(current) || options.blocked()) return schedule(RETRY_MS);
 
     const length = audio.reduce((ms, frame) => ms + (frame.samplesPerChannel / frame.sampleRate) * 1000, 0);
     const startedAt = now();
     const aside = options.play(audio);
+    // The room cannot play it now: it is not said, and not counted.
+    if (!aside) return schedule(RETRY_MS);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const finished = Promise.race([
       aside.done.then(() => undefined, failed("waiting line not played")),
@@ -196,7 +217,7 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
       clearTimeout(timeout);
       if (playing?.finished === finished) playing = null;
     });
-    playing = { ...aside, finished };
+    playing = { ...aside, startedAt, finished };
     playsUntil = startedAt + length;
     lastText = text;
     current.said += 1;
@@ -262,11 +283,6 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
       playsUntil = Math.min(playsUntil, now());
       this.next.clearBuffer();
     }
-    // LiveKit pauses the output for the caller's voice only.
-    override pause(): void {
-      cut();
-      super.pause();
-    }
   }
 
   return {
@@ -309,17 +325,27 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     },
     callerSpeaking() {
       speaking = true;
+      heard = false;
+      soundAt = now();
+    },
+    callerHeard() {
+      if (!speaking) return;
+      heard = true;
       unschedule();
       cut();
+    },
+    callerWords() {
+      if (!playing || soundAt < playing.startedAt) return;
+      cut();
+      schedule();
     },
     callerStopped(atMs) {
       speaking = false;
       lastSpeechAt = atMs;
-      // Noise, or a word that stopped no turn: the silence starts over.
-      if (turn) {
-        turn.anchor = atMs;
-        schedule();
-      }
+      if (!turn) return;
+      // A word that stopped no turn starts the silence over; a noise does not.
+      if (heard) turn.anchor = atMs;
+      schedule();
     },
     output: (next) => new WaitingOutput(next),
     hush: () => drop(),
@@ -328,4 +354,25 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
       drop();
     },
   };
+}
+
+/**
+ * `vad`, the session's detector, telling `line` once what it hears has gone on for `minSpeechMs`.
+ * Its events are those the echo and noise guards leave, so the agent's own voice counts for none.
+ */
+export function hearCaller(vad: VAD, line: Pick<WaitingLine, "callerHeard">, minSpeechMs: number): VAD {
+  const stream = vad.stream.bind(vad);
+  vad.stream = () => {
+    const events = stream();
+    const next = events.next.bind(events);
+    events.next = async () => {
+      const result = await next();
+      if (!result.done && result.value.type === VADEventType.INFERENCE_DONE && result.value.speechDuration >= minSpeechMs) {
+        line.callerHeard();
+      }
+      return result;
+    };
+    return events;
+  };
+  return vad;
 }

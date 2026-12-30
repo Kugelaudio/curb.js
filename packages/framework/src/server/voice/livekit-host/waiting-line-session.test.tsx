@@ -58,6 +58,8 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
     env?: Record<string, string>;
     /** The agent, when it is not the plain one made from the options above. */
     app?: React.ReactElement;
+    /** How long each line and sentence of the voice lasts. */
+    lineMs?: number;
     /** Info bound before the voice session starts, as a hosted call's is. */
     info?: Record<string, string>;
   }) {
@@ -88,6 +90,7 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
     const stream = fake.streamCh.next();
     const heard = async (text: string) => (await stream).value.sendFakeTranscript(text, true);
     const voice = new SilentTTS();
+    if (options.lineMs) voice.ms = options.lineMs;
     // Plain lists, not `vi.fn` history: `restoreMocks` clears that when a concurrent test ends.
     const reported: Parameters<CallReporter["event"]>[] = [];
     const event: CallReporter["event"] = (...args) => void reported.push(args);
@@ -351,5 +354,77 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
     } finally {
       await call.cleanup();
     }
+  });
+
+  it.concurrent("goes on through a short noise, and stops for a caller who keeps speaking", async () => {
+    const slow = gate();
+    const call = await setupCall({
+      waitingLine: TIMES,
+      lineMs: 3000,
+      model: async () => {
+        await slow.opened;
+        return says("It ships tomorrow.");
+      },
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(call.relay.voiceFrames).toBeGreaterThan(0));
+      await call.relay.audio(100, true);
+      await call.relay.audio(200, false);
+      await sleep(300);
+      expect(call.relay.count("audio_clear")).toBe(0);
+      await call.relay.audio(600, true);
+      await waitFor(() => expect(call.relay.count("audio_clear")).toBeGreaterThan(0));
+      await call.relay.audio(200, false);
+      slow.open();
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("does not make a forced interrupt wait behind the line playing", async () => {
+    const slow = gate();
+    const call = await setupCall({
+      waitingLine: TIMES,
+      lineMs: 4000,
+      model: async () => {
+        await slow.opened;
+        return says("It ships tomorrow.");
+      },
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(call.relay.voiceFrames).toBeGreaterThan(0));
+      slow.open();
+      await sleep(300);
+      call.handle.interrupt();
+      await vi.waitFor(() => expect(call.relay.count("audio_clear")).toBeGreaterThan(0), { interval: 5, timeout: 1000 });
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("plays none for a message typed on the call's own channel", async () => {
+    const slow = gate();
+    const call = await setupCall({
+      waitingLine: TIMES,
+      model: async () => {
+        await slow.opened;
+        return says("It ships tomorrow.");
+      },
+    });
+    try {
+      call.relay.say({ type: "typed_text", text: "Where is my order?" });
+      await waitFor(() => expect(call.requests).toHaveLength(1));
+      await sleep(1500);
+      expect(lines(call)).toEqual([]);
+      slow.open();
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("fails a setting that cannot work before any call", () => {
+    expect(() => new AgentSiteRuntime(<Agent waitingLine={{ afterMs: 10 }} />)).toThrow(/waitingLine/);
   });
 });

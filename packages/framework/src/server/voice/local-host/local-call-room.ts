@@ -175,17 +175,17 @@ export class PageAudioOutput extends voice.AudioOutput {
    * Inside a reply's segment they go in where it stands, and the page's count of what it played is
    * corrected for them.
    */
-  aside(frames: AudioFrame[]): { done: Promise<void>; cut(): void } {
-    const none = { done: Promise.resolve(), cut: () => {} };
-    if (this.settling || this.held || this.cleared || !this.listening()) return none;
+  aside(frames: AudioFrame[]): { done: Promise<void>; cut(): void } | null {
+    if (this.settling || this.held || this.cleared || !this.listening()) return null;
     const resampler = frames[0] && new AudioResampler(frames[0].sampleRate, LOCAL_VOICE_OUTPUT_SAMPLE_RATE, 1);
     const resampled = resampler ? [...frames.flatMap((frame) => resampler.push(frame)), ...resampler.flush()] : [];
     const ms = resampled.reduce((sum, frame) => sum + (frame.samplesPerChannel / LOCAL_VOICE_OUTPUT_SAMPLE_RATE) * 1000, 0);
-    if (ms === 0) return none;
+    if (ms === 0) return null;
     const inReply = this.pushedMs > 0;
     if (inReply) this.asides.push({ atMs: this.pushedMs + this.asides.reduce((sum, aside) => sum + aside.ms, 0), ms });
     for (const { data } of resampled) this.send(Buffer.from(Buffer.from(data.buffer, data.byteOffset, data.byteLength)));
-    if (inReply) return none;
+    // Part of the reply's segment from here: nothing to wait for, and no way to cut it alone.
+    if (inReply) return { done: Promise.resolve(), cut: () => {} };
 
     this.send({ type: "audio_flush" });
     let open = true;
@@ -485,7 +485,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
     },
     holdReply: () => output?.hold() ?? false,
     releaseReply: () => output?.release(),
-    playAside: (frames) => output?.aside(frames) ?? { done: Promise.resolve(), cut: () => {} },
+    playAside: (frames) => output?.aside(frames) ?? null,
     participants: () => (socket ? [PAGE_PARTICIPANT] : []),
     onParticipantConnected: (listener) => void joined.add(listener),
     onParticipantDisconnected: (listener) => void left.add(listener),

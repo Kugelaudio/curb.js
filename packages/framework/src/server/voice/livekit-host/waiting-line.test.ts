@@ -93,6 +93,7 @@ describe("the waiting line", () => {
           },
         };
       },
+      heardAfterMs: () => 224,
       blocked: () => false,
       report: (event) => reported.push(event),
       log: (message) => logged.push(message),
@@ -197,22 +198,82 @@ describe("the waiting line", () => {
 
   it("says nothing when the caller starts to speak as the line is due", async () => {
     await callerAsks();
-    await pass(999);
+    await pass(900);
     line.callerSpeaking();
+    // Too short to tell yet: the line waits.
+    await pass(200);
+    expect(played).toEqual([]);
+    line.callerHeard();
     await pass(30_000);
     expect(played).toEqual([]);
+  });
+
+  it("neither cuts the line nor starts the silence over for a noise, or a pause of the output", async () => {
+    await callerAsks();
+    await pass(1200);
+    line.callerSpeaking();
+    await pass(100);
+    line.callerStopped(Date.now());
+    output.pause();
+    output.resume();
+    expect(played).toMatchObject([{ cut: false }]);
+    await pass(30_000);
+    expect(played[1]!.atMs).toBe(1500 + LINE_MS + 4000);
+  });
+
+  it("does not let a sound that is never heard as the caller hold a line back", async () => {
+    await callerAsks();
+    await pass(900);
+    line.callerSpeaking();
+    await pass(1000);
+    expect(played).toMatchObject([{ atMs: 2000 }]);
+  });
+
+  it("stops the line for words too short to be heard, but not for words from before it", async () => {
+    await callerAsks();
+    line.callerSpeaking();
+    line.callerStopped(Date.now());
+    await pass(1200);
+    // A late transcript of what was said before the line began.
+    line.callerWords();
+    expect(played).toMatchObject([{ cut: false }]);
+    line.callerSpeaking();
+    line.callerWords();
+    expect(played).toMatchObject([{ cut: true }]);
+  });
+
+  it("does not count a line the room could not play, and says it later", async () => {
+    let ready = false;
+    const texts: number[] = [];
+    setup({
+      play: () => {
+        if (!ready) return null;
+        texts.push(since());
+        return { done: Promise.resolve(), cut: () => {} };
+      },
+    });
+    await callerAsks();
+    await pass(3000);
+    expect(reported).toEqual([]);
+    ready = true;
+    await pass(300);
+    expect(texts).toHaveLength(1);
+    expect(reported.map((event) => event.data)).toMatchObject([{ line: 1 }]);
   });
 
   it("stops the line when the caller speaks, and starts the silence over if nothing came of it", async () => {
     await callerAsks();
     await pass(1200);
     line.callerSpeaking();
+    line.callerHeard();
     expect(played).toMatchObject([{ cut: true }]);
     await pass(2000);
     expect(played).toHaveLength(1);
-    // A cough: no new turn. The turn still waiting is looked after again.
+    // Words that started no new turn: the turn still waiting is looked after again.
     line.callerStopped(Date.now());
-    await pass(10_000);
+    await pass(3999);
+    expect(played).toHaveLength(1);
+    await pass(6000);
     expect(played.length).toBeGreaterThan(1);
     expect(played[1]!.text).toBe("Still with you.");
   });

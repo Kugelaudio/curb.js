@@ -38,10 +38,10 @@ interface AgentAudioOutput {
  */
 function playOnVoiceTrack(output: AgentAudioOutput | undefined, frames: AudioFrame[]) {
   const source = output?.startedFuture?.done ? output.audioSource : undefined;
+  if (!source || !frames[0]) return null;
   let stopped = false;
   const play = async () => {
-    if (!source || !frames[0]) return;
-    const resampler = new AudioResampler(frames[0].sampleRate, source.sampleRate, 1);
+    const resampler = new AudioResampler(frames[0]!.sampleRate, source.sampleRate, 1);
     for (const frame of [...frames.flatMap((each) => resampler.push(each)), ...resampler.flush()]) {
       if (stopped) return;
       await source.captureFrame(frame);
@@ -53,7 +53,7 @@ function playOnVoiceTrack(output: AgentAudioOutput | undefined, frames: AudioFra
     cut: () => {
       if (stopped) return;
       stopped = true;
-      source?.clearQueue();
+      source.clearQueue();
     },
   };
 }

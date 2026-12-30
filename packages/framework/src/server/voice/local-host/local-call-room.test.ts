@@ -100,7 +100,7 @@ describe("PageAudioOutput", () => {
     const started = vi.fn();
     output.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
 
-    const aside = output.aside([outputFrame(), outputFrame()]);
+    const aside = output.aside([outputFrame(), outputFrame()])!;
     expect(sent.at(-1)).toEqual({ type: "audio_flush" });
     const reply = output.captureFrame(outputFrame());
     const before = sent.length;
@@ -116,7 +116,7 @@ describe("PageAudioOutput", () => {
   it("tells the page to drop a waiting line that is cut", async () => {
     const sent: unknown[] = [];
     const output = new PageAudioOutput((message) => sent.push(message));
-    const aside = output.aside([outputFrame()]);
+    const aside = output.aside([outputFrame()])!;
     aside.cut();
     expect(sent.at(-1)).toEqual({ type: "audio_clear" });
     output.report({ type: "playout_cleared", playedMs: 0 });
@@ -127,7 +127,7 @@ describe("PageAudioOutput", () => {
     const sent: unknown[] = [];
     const output = new PageAudioOutput((message) => sent.push(message));
     await output.captureFrame(outputFrame());
-    await output.aside([outputFrame(), outputFrame()]).done;
+    await output.aside([outputFrame(), outputFrame()])!.done;
     await output.captureFrame(outputFrame());
 
     const done = finished(output);
@@ -136,6 +136,13 @@ describe("PageAudioOutput", () => {
     output.report({ type: "playout_done", playedMs: 80 });
     const { playbackPosition } = await done;
     expect(playbackPosition).toBeCloseTo(0.04, 3);
+  });
+
+  it("says when a waiting line cannot be played now", async () => {
+    const output = new PageAudioOutput(() => undefined);
+    await output.captureFrame(outputFrame());
+    output.hold();
+    expect(output.aside([outputFrame()])).toBeNull();
   });
 
   it("refuses audio at a rate the page does not play", async () => {

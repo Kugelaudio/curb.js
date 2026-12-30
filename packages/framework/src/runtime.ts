@@ -709,6 +709,8 @@ export class AgentSiteRuntime {
   /** Feed the rendered props to the settings. Returns the slots whose effective value moved. */
   private readSettingsFromTree() {
     const root = this.root.container.root;
+    // A wrong `waitingLine` fails here, so that `curb check` says so and no call has to.
+    waitingLineFromTree(root);
     this.settings.setAdjustable(adjustableFromTree(root));
     return this.settings.setProps(providerPropsFromTree(root, this.path));
   }

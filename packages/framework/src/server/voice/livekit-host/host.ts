@@ -73,7 +73,7 @@ import { createEndCallHangup, type SpokenReply } from "../end-call.js";
 import { ConversationClips } from "./clip-store.js";
 import { CurbLLMStub, CurbVoiceAgent, noPreemptiveGeneration } from "./curb-agent.js";
 import { voiceAgentClass, voiceSessionOptions } from "./pipeline.js";
-import { createWaitingLine } from "./waiting-line.js";
+import { createWaitingLine, hearCaller } from "./waiting-line.js";
 import { waitingWording } from "./waiting-lines.js";
 import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
@@ -464,14 +464,16 @@ async function startCascadedCall(
           return frames;
         },
         play: (frames) => {
-          for (const frame of frames) echoGuard.played(frame);
           const aside = room.playAside!(frames);
+          if (!aside) return null;
+          for (const frame of frames) echoGuard.played(frame);
           const cut = () => {
             aside.cut();
             echoGuard.cutPlayed();
           };
           return { done: aside.done, cut };
         },
+        heardAfterMs: () => interruptAfterMs(),
         // Not to a transfer target, over a transfer's announcement or ringback, or to nobody.
         blocked: () =>
           handoff.handedOff() || transferAudio.busy() || session?.output.audioEnabled === false ||
@@ -520,10 +522,12 @@ async function startCascadedCall(
     },
     options.pipeline,
   );
+  const interruptAfterMs = () => sessionOptions.turnHandling?.interruption?.minDuration ?? VAD_INTERRUPTION_MS;
+  // Also a detector the project brought itself.
+  const sessionVad = sessionOptions.vad ? echo.vad(sessionOptions.vad) : null;
   session = new voice.AgentSession({
     ...sessionOptions,
-    // Also a detector the project brought itself.
-    ...(sessionOptions.vad ? { vad: echo.vad(sessionOptions.vad) } : {}),
+    ...(sessionVad ? { vad: waitingLine ? hearCaller(sessionVad, waitingLine, interruptAfterMs()) : sessionVad } : {}),
   });
   options.pipeline?.onSession?.({
     session,
@@ -564,6 +568,7 @@ async function startCascadedCall(
   session.on(voice.AgentSessionEventTypes.UserInputTranscribed, (event) => {
     silence.cancel();
     failed.callerTranscribed();
+    if (event.transcript.trim()) waitingLine?.callerWords();
     if (event.isFinal) {
       finalsSeen += 1;
       clips.finish("user");
@@ -573,6 +578,8 @@ async function startCascadedCall(
     if (event.newState === "speaking") {
       silence.cancel();
       waitingLine?.callerSpeaking();
+      // Without a detector nothing tells how long they have spoken.
+      if (!sessionOptions.vad) waitingLine?.callerHeard();
     } else if (event.oldState === "speaking") {
       // When the caller's last word was, not when the pause after it was noticed.
       waitingLine?.callerStopped(event.speechTimestamp ?? event.createdAt);
@@ -767,7 +774,10 @@ async function startCascadedCall(
     onTypedText: async (activeSession, text) => {
       options.reporter?.turn({ speaker: "caller", text, final: true });
       await opening.greeted();
+      waitingLine?.hush();
       activeSession.interrupt();
+      // A typed turn gets no waiting line.
+      if (waitingLine) pendingTyped.push(text);
       activeSession.generateReply({ userInput: text });
     },
   });
@@ -989,6 +999,7 @@ async function startCascadedCall(
       silence.cancel();
       cuts.callEnding();
       try {
+        waitingLine?.hush();
         session?.interrupt({ force: true });
       } catch (error) {
         // KEEP-JUSTIFIED: runs in rtc-node's room events, and the watchdog still ends the call.
@@ -1052,7 +1063,9 @@ async function startCascadedCall(
       await opening.greeted();
       // A typed turn is semantically the same barge-in as speech. Wait until
       // LiveKit commits the interrupted, playback-aligned assistant item so
-      // curb reconciles the heard prefix before the next turn reads history.
+      // curb reconciles the heard prefix before the next turn reads history. The reply may be
+      // waiting behind a line, which therefore stops first.
+      waitingLine?.hush();
       await activeSession.interrupt().await;
       pendingTyped.push(trimmed);
       activeSession.generateReply({ userInput: trimmed, inputModality: "text" });
@@ -1075,6 +1088,7 @@ async function startCascadedCall(
     },
     interrupt: () => {
       silence.cancel();
+      waitingLine?.hush();
       session?.interrupt({ force: true });
     },
   };

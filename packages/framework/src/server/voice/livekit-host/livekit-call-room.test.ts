@@ -37,7 +37,7 @@ describe("a waiting line in a LiveKit room", () => {
     const started = vi.fn();
     output.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
 
-    await call.playAside!(speech(100)).done;
+    await call.playAside!(speech(100))!.done;
 
     expect(captured.mock.calls.every(([frame]) => frame.sampleRate === 48000)).toBe(true);
     // The resampler may hold back a few samples of the 4800.
@@ -50,8 +50,8 @@ describe("a waiting line in a LiveKit room", () => {
     const aside = call.playAside!(speech(3000));
     await vi.waitFor(() => expect(captured).toHaveBeenCalled());
 
-    aside.cut();
-    await aside.done;
+    aside!.cut();
+    await aside!.done;
 
     expect(cleared).toHaveBeenCalled();
     expect(captured.mock.calls.length).toBeLessThan(150);
@@ -60,8 +60,7 @@ describe("a waiting line in a LiveKit room", () => {
   it("plays nothing before the caller's side has subscribed", async () => {
     const { call, captured } = await setup({ subscribed: false });
 
-    await call.playAside!(speech(100)).done;
-
+    expect(call.playAside!(speech(100))).toBeNull();
     expect(captured).not.toHaveBeenCalled();
   });
 });

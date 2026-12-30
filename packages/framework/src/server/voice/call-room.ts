@@ -77,7 +77,8 @@ export interface VoiceCallRoom {
   /** The track a phone caller hears a transfer's announcement and ringback on. */
   publishTransferTrack(): Promise<TransferAudioSink>;
   /** Plays `frames` on the agent's own voice, outside the reply the session is sending: a waiting
-   * line (`livekit-host/waiting-line.ts`). A room without it says none. */
-  playAside?(frames: AudioFrame[]): Aside;
+   * line (`livekit-host/waiting-line.ts`). Null when it cannot
+   * play them now. A room without it says none. */
+  playAside?(frames: AudioFrame[]): Aside | null;
   disconnect(): Promise<void>;
 }

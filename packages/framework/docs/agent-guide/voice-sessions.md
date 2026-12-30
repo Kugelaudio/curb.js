@@ -74,9 +74,16 @@ transcript the model reads nor the recorded turns: the record has it as
 the first line and the first audio of the answer are timed apart. Latency figures, read-back
 confirmation, `skip_turn`, `end_call` and the silence check-in go on as without it.
 
-**Interrupting.** The caller's voice stops a line, as it stops a reply, and a tool that is running
+**A long wait.** After the third line the caller hears nothing until the answer arrives or the
+model request times out, and only then the fallback line. The limit is `AGENT_LLM_TIMEOUT_MS`,
+60 seconds by default ([Configuration](./configuration.md)): consider a shorter one for an agent
+that uses `waitingLine`. It limits each model request, not a tool that is running.
+
+**Interrupting.** The caller's voice stops a line once it has gone on long enough to stop a reply,
+or when speech-to-text has words for it. A cough or a short noise does not. A tool that is running
 keeps running. A line that is playing when the answer is ready is heard to its end, and the answer
-follows it.
+follows it. In `curb dev` and on relay calls, a line said between two parts of one reply is stopped
+only together with that reply.
 
 **When there is none.**
 
