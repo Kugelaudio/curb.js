@@ -150,9 +150,6 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
-  /** Say a spoken sentence as soon as it ends on a request that offers no tool (see
-   * `TurnSpeech`). Off by default. */
-  earlyRelease?: boolean;
   /** Records when each model request of this turn was sent, answered and said, without
    * any words. Off by default. */
   voiceTrace?: SpeechTrace;
@@ -632,13 +629,9 @@ export class AgentSession {
         stepCall = this.llmLog.sent(request);
         requests += 1;
         const trace = stepTrace(options.voiceTrace, arrival, requests);
-        const earlyRelease = options.spoken === true && options.earlyRelease === true && request.tools.length === 0;
         // Only speech is kept from saying tool names: a typed reply may write one.
-        speech.startStep(options.spoken === true ? request.tools.map((tool) => tool.name) : [], {
-          releaseAtSentenceEnd: earlyRelease,
-          trace,
-        });
-        trace?.("llm_request", { toolsOffered: request.tools.length, earlyRelease });
+        speech.startStep(options.spoken === true ? request.tools.map((tool) => tool.name) : [], trace);
+        trace?.("llm_request", { toolsOffered: request.tools.length });
         unrecorded = true;
         const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
         let response: AgentRunResponse | undefined;

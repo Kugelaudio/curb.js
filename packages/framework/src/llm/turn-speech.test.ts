@@ -234,55 +234,14 @@ describe("spoken classification labels", () => {
   });
 });
 
-describe("TurnSpeech releasing at sentence end (a request that offers no tool)", () => {
-  /** What a spoken step says after each delta, and at its end. */
-  function play(deltas: string[], releaseAtSentenceEnd: boolean) {
-    const speech = new TurnSpeech(true);
-    speech.startStep([], { releaseAtSentenceEnd });
-    const during = deltas.map((delta) => speech.text(delta));
-    return { during, atEnd: speech.endStep(true), stepText: speech.stepText };
-  }
-
-  it("says a sentence as soon as it ends", () => {
-    expect(play(["Your claim ", "is open.", " An adjuster", " calls tomorrow."], true)).toMatchObject({
-      during: ["", "Your claim is open.", "", " An adjuster calls tomorrow."],
-      atEnd: "",
-    });
-  });
-
-  it.each([
-    ["a leading stage direction", ["[assistant ", "nods.]", " Sure.", " Anything else?"]],
-    ["a stage direction and nothing else", ["(waits.)"]],
-    ["a spoken label first", ["Transactional Question.", " Does Tuesday work?"]],
-    ["a spoken label after a sentence", ["Sure.", " Transactional Question.", " Does Tuesday work?"]],
-    ["a label on its own line", ["Sure.", "\n", "Transactional Question:", " Does Tuesday work?"]],
-    ["exclamation marks", ["Great!", " See you!"]],
-    ["a number split at its period", ["It costs 3.", "14 euros."]],
-    ["an ellipsis and a closing quote", ["He said \"wait...", "\" and left."]],
-    ["a break inside a delta", ["One. Two", ". Three."]],
-  ])("says the same words as holding the newest sentence: %s", (_name, deltas) => {
-    const held = play(deltas, false);
-    const early = play(deltas, true);
-    expect(early.stepText).toBe(held.stepText);
-    expect([...early.during, early.atEnd].join("")).toBe(early.stepText);
-  });
-
-  it("does not take a period after a digit for the end of a sentence", () => {
-    expect(play(["It costs 3.", "14 euros."], true).during).toEqual(["", "It costs 3.14 euros."]);
-  });
-});
-
 describe("TurnSpeech timing records", () => {
   /** A traced step and what it recorded, on a clock the test moves. */
-  function traced(releaseAtSentenceEnd = false) {
+  function traced() {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const records: Array<Record<string, unknown>> = [];
     const speech = new TurnSpeech(true);
-    speech.startStep(["save_note"], {
-      releaseAtSentenceEnd,
-      trace: (event, fields = {}) => records.push({ event, ...fields }),
-    });
+    speech.startStep(["save_note"], (event, fields = {}) => records.push({ event, ...fields }));
     const at = (ms: number, delta: string) => {
       now = ms;
       return speech.text(delta);
@@ -334,9 +293,23 @@ describe("TurnSpeech timing records", () => {
     ]);
   });
 
-  it("records a release for a request that offers no tool", () => {
-    const { records, at } = traced(true);
-    at(10, "One.");
-    expect(records.at(-1)).toEqual({ event: "sentence_released", reason: "no_tools", heldMs: 0 });
+  it("times a sentence ending in a number from the period, once the next sentence shows it ended", () => {
+    const { records, at } = traced();
+    at(10, "Come at 5.");
+    at(40, " See you.");
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence" },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
+      { event: "sentence_held" },
+    ]);
+  });
+
+  it("does not record a number split at its period as a held sentence", () => {
+    const { speech, records, at } = traced();
+    at(10, "It costs 3.");
+    at(20, "14 euros");
+    speech.endStep(true);
+    expect(records).toEqual([{ event: "llm_first_text" }, { event: "sentence_released", reason: "step_end", heldMs: null }]);
   });
 });
