@@ -19,8 +19,9 @@ import { resolveIcon } from "./icon.js";
 
 /**
  * The Context tab: what is always available (the agent's instructions, its tools, its MCP
- * servers), then the skills as the folders they live in, each skill's own tools nested
- * under it, because those work only while it is in use.
+ * servers), then the skills as the folders they live in. Everything that opens is a card
+ * with one arrow. A skill's card also holds what belongs to it: its own tools, because
+ * those work only while it is in use, and the skills inside it.
  */
 export function ContextTreeView({
   instructions,
@@ -41,7 +42,7 @@ export function ContextTreeView({
   tools: readonly TreeTool[];
   mcp: readonly McpGroup[];
   skills: readonly SkillNode[];
-  /** Skills that start expanded; recomputed as the conversation moves. */
+  /** Skills whose sub-skills start showing; recomputed as the conversation moves. */
   initiallyOpen: ReadonlySet<string>;
   liveSkillPath: string;
   builtIn: readonly string[];
@@ -71,52 +72,49 @@ export function ContextTreeView({
     <div className="flex flex-col">
       <section className="px-6 pt-[22px] pb-6">
         <h3 className="m-0 text-[15px] font-semibold">Always available</h3>
-        <button
-          type="button"
-          className="group/row -mx-2 mt-3.5 flex w-[calc(100%+1rem)] items-center gap-2.5 rounded-[10px] p-2 text-left hover:bg-accent"
-          onClick={onOpenInstructions}
-        >
-          <RowIcon icon={FileTextIcon} />
-          <RowText
-            label="Instructions"
-            isNew={instructions.isNew}
-            detail={instructions.empty ? "None yet: add a <SystemPrompt> to your agent." : instructions.firstSentence}
-          />
-          {instructions.empty ? null : (
-            <span className="shrink-0 text-[0.78rem] text-muted-foreground">{instructions.size}</span>
-          )}
-          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        </button>
+        <div className={cn(CARD, "mt-3.5")}>
+          <button type="button" aria-haspopup="dialog" className={CARD_BUTTON} onClick={onOpenInstructions}>
+            <CardIcon icon={FileTextIcon} />
+            <CardText
+              label="Instructions"
+              isNew={instructions.isNew}
+              detail={instructions.empty ? "None yet: add a <SystemPrompt> to your agent." : instructions.firstSentence}
+            />
+            {instructions.empty ? null : (
+              <span className="shrink-0 text-[0.78rem] text-muted-foreground">{instructions.size}</span>
+            )}
+            <OpenArrow />
+          </button>
+        </div>
 
         <GroupLabel id="context-tools">Tools</GroupLabel>
         {tools.length === 0 ? <EmptyLine>None</EmptyLine> : null}
-        {tools.map((tool) => (
-          <ToolRow key={tool.name} tool={tool} onTry={onTry} />
-        ))}
+        {tools.length > 0 ? <ToolButtons tools={tools} onTry={onTry} /> : null}
 
         {mcp.length > 0 ? (
           <>
             <GroupLabel>MCP servers</GroupLabel>
-            {mcp.map((group) => (
-              <McpServerRow
-                key={group.server.id}
-                group={group}
-                onTry={onTry}
-                onConnect={onMcpConnect}
-                onDisconnect={onMcpDisconnect}
-                onRemove={onMcpRemove}
-              />
-            ))}
+            <div className="flex flex-col gap-2">
+              {mcp.map((group) => (
+                <McpServerRow
+                  key={group.server.id}
+                  group={group}
+                  onTry={onTry}
+                  onConnect={onMcpConnect}
+                  onDisconnect={onMcpDisconnect}
+                  onRemove={onMcpRemove}
+                />
+              ))}
+            </div>
           </>
         ) : null}
       </section>
 
       <section className="border-t border-border/70 px-6 pt-[22px] pb-6">
-        <h3 className="m-0 mb-2.5 text-[15px] font-semibold">Skills</h3>
+        <h3 className="m-0 text-[15px] font-semibold">Skills</h3>
+        <p className="m-0 mt-0.5 mb-3.5 text-[0.8125rem] text-muted-foreground">Your agent opens one when it needs it.</p>
         {skills.length === 0 ? <EmptyLine>None</EmptyLine> : null}
-        {skills.map((skill) => (
-          <SkillBranch key={skill.path} skill={skill} open={open} onToggle={toggle} onOpen={onOpenSkill} onTry={onTry} />
-        ))}
+        <SkillCards skills={skills} open={open} onToggle={toggle} onOpen={onOpenSkill} onTry={onTry} />
       </section>
 
       {builtIn.length > 0 ? (
@@ -140,18 +138,41 @@ function EmptyLine({ children }: { children: ReactNode }) {
   return <p className="m-0 py-1 text-[0.8125rem] text-muted-foreground">{children}</p>;
 }
 
-/** A plain 16 px icon in the muted colour, in a 20 px slot: no tile. */
-function RowIcon({ icon: Icon }: { icon: typeof WrenchIcon }) {
+/** Something that opens. It has a border at rest, so it looks pressable before the pointer
+ * is on it, and answers the pointer over the part that opens it. */
+const CARD = "overflow-hidden rounded-xl border border-border bg-card";
+
+const FOCUS_RING = "focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none focus-visible:ring-inset";
+
+const CARD_BUTTON = cn(
+  "group/card flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-accent",
+  FOCUS_RING,
+);
+
+/** The part of a card under its button: what belongs to the thing the card opens. */
+const CARD_PART = "border-t border-border/70 px-3 py-2.5";
+
+function CardIcon({ icon: Icon }: { icon: typeof WrenchIcon }) {
   return (
-    <span className="grid w-5 shrink-0 place-items-center text-muted-foreground">
+    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-skill/10 text-skill">
       <Icon className="size-4" aria-hidden="true" />
     </span>
   );
 }
 
-/** A row's text as the Instructions row has it: the name with its New mark, and under it,
- * when there is one, a single muted line. The ids let a row's button point at its parts. */
-function RowText({
+/** The one arrow a card has: it says that pressing the card opens it. */
+function OpenArrow() {
+  return (
+    <ChevronRightIcon
+      className="size-4 shrink-0 text-muted-foreground transition-transform group-hover/card:translate-x-0.5 group-hover/card:text-foreground motion-reduce:transition-none"
+      aria-hidden="true"
+    />
+  );
+}
+
+/** A card's name with its New mark, and what it is for in at most two lines. The ids let
+ * the card's button point at its parts. */
+function CardText({
   label,
   isNew,
   detail,
@@ -173,7 +194,7 @@ function RowText({
         {isNew ? <NewBadge /> : null}
       </span>
       {detail ? (
-        <span id={detailId} className="truncate text-[0.8125rem] text-muted-foreground">
+        <span id={detailId} className="line-clamp-2 text-[0.8125rem] leading-snug text-muted-foreground">
           {detail}
         </span>
       ) : null}
@@ -181,200 +202,187 @@ function RowText({
   );
 }
 
-/** The chevron's slot. The guide line under a branch's children runs through its centre
- * (see `Branch`), so its width is the one number both have to agree on. */
-const CHEVRON_SLOT = "w-4";
+/** Beyond this many, the rest of the tools wait behind "N more". */
+const TOOLS_SHOWN = 6;
 
-/** The keyboard focus ring of a skill row's two buttons, as the preview's other bare buttons have it. */
-const FOCUS_RING = "focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
-
-function Chevron({ open, label, onToggle }: { open: boolean; label: string; onToggle: () => void }) {
+/** Tools as buttons: pressing one opens it to read and try. The description is in the
+ * tooltip and the Try dialog. */
+function ToolButtons({
+  tools,
+  onTry,
+  fallbackIcon = WrenchIcon,
+}: {
+  tools: readonly TreeTool[];
+  onTry: (tool: TreeTool) => void;
+  fallbackIcon?: typeof WrenchIcon;
+}) {
+  const [all, setAll] = useState(false);
+  // One hidden tool would take the room of the button that hides it. A new tool always shows.
+  const collapses = !all && tools.length > TOOLS_SHOWN + 1;
+  const shown = collapses ? tools.filter((tool, index) => index < TOOLS_SHOWN || tool.isNew) : tools;
+  const hidden = tools.length - shown.length;
   return (
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-label={`${open ? "Collapse" : "Expand"} ${label}`}
-      className={cn(
-        CHEVRON_SLOT,
-        "grid h-6 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground",
-        FOCUS_RING,
-      )}
-      onClick={onToggle}
-    >
-      {open ? <ChevronDownIcon className="size-3.5" aria-hidden="true" /> : <ChevronRightIcon className="size-3.5" aria-hidden="true" />}
-    </button>
-  );
-}
-
-/**
- * A branch's children, indented under it, with a 1 px guide line. Under a skill the line
- * sits exactly under the centre of its 16 px chevron slot (7.5 px, the line, 22.5 px);
- * under an MCP server, whose chevron is at the end of its row, it sits under the centre of
- * the server's 20 px icon slot (9.5 px, the line, 19.5 px). Either way the children start
- * where the parent's name does.
- */
-function Branch({ under = "chevron", children }: { under?: "chevron" | "icon"; children: ReactNode }) {
-  return (
-    <div
-      className={cn(
-        "border-l border-border/70",
-        under === "chevron" ? "ml-[7.5px] pl-[22.5px]" : "ml-[9.5px] pl-[19.5px]",
-      )}
-    >
-      {children}
+    <div className="flex flex-wrap gap-1.5">
+      {shown.map((tool) => (
+        <ToolButton key={tool.name} tool={tool} icon={resolveIcon(tool.icon) ?? fallbackIcon} onTry={onTry} />
+      ))}
+      {hidden > 0 ? (
+        <Button variant="ghost" size="xs" onClick={() => setAll(true)}>
+          {hidden} more
+        </Button>
+      ) : null}
     </div>
   );
 }
 
-/** The name, with its description in a tooltip when it has one. */
-function Name({ text, description, className }: { text: string; description?: string; className?: string }) {
-  const name = <span className={cn("truncate text-sm", className)}>{text}</span>;
-  if (!description) return name;
+function ToolButton({
+  tool,
+  icon: Icon,
+  onTry,
+}: {
+  tool: TreeTool;
+  icon: typeof WrenchIcon;
+  onTry: (tool: TreeTool) => void;
+}) {
+  const props = {
+    variant: "outline",
+    size: "xs",
+    className: "max-w-full",
+    "aria-label": `Try ${tool.name}${tool.isNew ? ", new" : ""}`,
+    "aria-haspopup": "dialog",
+    onClick: () => onTry(tool),
+  } as const;
+  const content = (
+    <>
+      <Icon className="text-muted-foreground" aria-hidden="true" />
+      <span className="truncate">{tool.name}</span>
+      {tool.isNew ? <NewBadge /> : null}
+    </>
+  );
+  if (!tool.description) return <Button {...props}>{content}</Button>;
   return (
     <Tooltip>
-      <TooltipTrigger render={<span className={cn("min-w-0 truncate text-sm", className)} />}>{text}</TooltipTrigger>
+      <TooltipTrigger render={<Button {...props} />}>{content}</TooltipTrigger>
       <TooltipContent side="bottom" align="start">
-        {description}
+        {tool.description}
       </TooltipContent>
     </Tooltip>
   );
 }
 
-function toolIconOf(tool: TreeTool, fallback = WrenchIcon) {
-  return resolveIcon(tool.icon) ?? fallback;
-}
-
-/** A tool: its icon, its name and Try. Its description is in the tooltip and the Try dialog. */
-function ToolRow({
-  tool,
-  onTry,
-  nested,
-  fallbackIcon,
-}: {
-  tool: TreeTool;
-  onTry: (tool: TreeTool) => void;
-  /** Under a skill or server: keeps the chevron's slot so it lines up with sibling skills. */
-  nested?: boolean;
-  fallbackIcon?: typeof WrenchIcon;
-}) {
+/** Where a skill stands in the conversation, at the end of its card. */
+function SkillStatus({ id, state }: { id: string; state: NonNullable<SkillNode["state"]> }) {
   return (
-    <div className="-mx-2 flex min-h-10 items-center gap-2.5 rounded-[10px] px-2 py-1 hover:bg-accent">
-      {nested ? <span className={cn(CHEVRON_SLOT, "shrink-0")} /> : null}
-      <RowIcon icon={toolIconOf(tool, fallbackIcon)} />
-      <Name text={tool.name} description={tool.description} />
-      {tool.isNew ? <NewBadge /> : null}
-      <span className="flex-1" />
-      <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={() => onTry(tool)}>
-        Try
-      </Button>
-    </div>
+    <span id={id} className="flex shrink-0 items-center gap-1.5 text-[0.78rem] text-muted-foreground">
+      {state === "in-use" ? (
+        <>
+          <span className="size-[7px] rounded-full bg-success" aria-hidden="true" />
+          In use
+        </>
+      ) : state === "locked" ? (
+        <>
+          <LockIcon className="size-3.5" aria-hidden="true" />
+          Locked
+        </>
+      ) : (
+        "Read"
+      )}
+    </span>
   );
 }
 
-/** What a skill holds, its direct sub-skills first: "2 skills · 1 tool", "1 tool", or null. */
-export function skillContents(skill: Pick<SkillNode, "children" | "tools">): string | null {
-  const counts = [
-    [skill.children.length, "skill", "skills"],
-    [skill.tools.length, "tool", "tools"],
-  ] as const;
-  const parts = counts
-    .filter(([count]) => count > 0)
-    .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-/** A skill row's meta: where the skill stands in the conversation, which wins, else what it holds. */
-function skillMeta(skill: SkillNode): ReactNode {
-  if (skill.state === "in-use") {
-    return (
-      <>
-        <span className="size-[7px] rounded-full bg-success" aria-hidden="true" />
-        In use
-      </>
-    );
-  }
-  if (skill.state === "read") return "Read";
-  if (skill.state === "locked") {
-    return (
-      <>
-        <LockIcon className="size-3.5" aria-hidden="true" />
-        Locked
-      </>
-    );
-  }
-  return skillContents(skill);
-}
-
-/**
- * A skill, shaped like the Instructions row because it opens the same way: its name, its
- * description under it, where it stands or what it holds, and a trailing chevron. The
- * chevron in front expands its tools and sub-skills. The open button is named by the label
- * and described by the description and meta, so a screen reader hears the skill's name first.
- */
-function SkillBranch({
-  skill,
-  open,
-  onToggle,
-  onOpen,
-  onTry,
-}: {
-  skill: SkillNode;
+type SkillCardsProps = {
+  skills: readonly SkillNode[];
   open: ReadonlySet<string>;
   onToggle: (path: string) => void;
   onOpen: (path: string) => void;
   onTry: (tool: TreeTool) => void;
-}) {
+};
+
+function SkillCards({ skills, ...rest }: SkillCardsProps) {
+  return (
+    <div className="flex flex-col gap-2">
+      {skills.map((skill) => (
+        <SkillCard key={skill.path} skill={skill} {...rest} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A skill as one card. Its top opens the skill's page: the button is named by the skill and
+ * described by its description and status, so a screen reader hears the name first. Under
+ * it, in the same border, is what belongs to the skill: the words the agent is reading while
+ * it is in use, its tools, and the skills inside it behind a button that says how many.
+ */
+function SkillCard({ skill, open, onToggle, onOpen, onTry }: Omit<SkillCardsProps, "skills"> & { skill: SkillNode }) {
   const id = useId();
-  const expandable = skill.tools.length > 0 || skill.children.length > 0;
-  const expanded = expandable && open.has(skill.path);
+  const expanded = open.has(skill.path);
   const Icon = resolveIcon(skill.icon) ?? (skill.interactive ? ZapIcon : FileTextIcon);
-  const meta = skillMeta(skill);
-  const describedBy = [skill.description ? `${id}-description` : null, meta ? `${id}-meta` : null]
+  const inside = skill.children.length;
+  const describedBy = [skill.description ? `${id}-description` : null, skill.state ? `${id}-status` : null]
     .filter(Boolean)
     .join(" ");
   return (
-    <>
-      <div className="-mx-2 flex min-h-10 items-center gap-2.5 rounded-[10px] px-2 py-1 hover:bg-accent">
-        {expandable ? (
-          <Chevron open={expanded} label={skill.label} onToggle={() => onToggle(skill.path)} />
-        ) : (
-          <span className={cn(CHEVRON_SLOT, "shrink-0")} />
-        )}
-        <button
-          type="button"
-          aria-labelledby={`${id}-label`}
-          aria-describedby={describedBy || undefined}
-          aria-haspopup="dialog"
-          className={cn("flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-lg py-1 text-left", FOCUS_RING)}
-          onClick={() => onOpen(skill.path)}
-        >
-          <RowIcon icon={Icon} />
-          <RowText
-            label={skill.label}
-            isNew={skill.isNew}
-            detail={skill.description}
-            labelId={`${id}-label`}
-            detailId={`${id}-description`}
-          />
-          {meta ? (
-            <span id={`${id}-meta`} className="flex shrink-0 items-center gap-1.5 text-[0.78rem] text-muted-foreground">
-              {meta}
-            </span>
-          ) : null}
-          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        </button>
-      </div>
-      {expanded ? (
-        <Branch>
-          {skill.tools.map((tool) => (
-            <ToolRow key={tool.name} tool={tool} onTry={onTry} nested />
-          ))}
-          {skill.children.map((child) => (
-            <SkillBranch key={child.path} skill={child} open={open} onToggle={onToggle} onOpen={onOpen} onTry={onTry} />
-          ))}
-        </Branch>
+    <div className={CARD}>
+      <button
+        type="button"
+        aria-labelledby={`${id}-label`}
+        aria-describedby={describedBy || undefined}
+        aria-haspopup="dialog"
+        className={CARD_BUTTON}
+        onClick={() => onOpen(skill.path)}
+      >
+        <CardIcon icon={Icon} />
+        <CardText
+          label={skill.label}
+          isNew={skill.isNew}
+          detail={skill.description}
+          labelId={`${id}-label`}
+          detailId={`${id}-description`}
+        />
+        {skill.state ? <SkillStatus id={`${id}-status`} state={skill.state} /> : null}
+        <OpenArrow />
+      </button>
+      {skill.words ? (
+        <p className={cn(CARD_PART, "m-0 text-[0.8125rem]")}>
+          <span className="line-clamp-3 whitespace-pre-line">{skill.words}</span>
+        </p>
       ) : null}
-    </>
+      {skill.tools.length > 0 ? (
+        <div className={CARD_PART} role="group" aria-label={`Tools of ${skill.label}`}>
+          <ToolButtons tools={skill.tools} onTry={onTry} />
+        </div>
+      ) : null}
+      {inside > 0 ? (
+        <>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`${inside} ${inside === 1 ? "skill" : "skills"} inside ${skill.label}`}
+            className={cn(
+              "flex w-full items-center justify-between border-t border-border/70 px-3 py-2 text-left text-[0.8125rem] font-medium transition-colors hover:bg-accent",
+              FOCUS_RING,
+            )}
+            onClick={() => onToggle(skill.path)}
+          >
+            {inside} {inside === 1 ? "skill" : "skills"} inside
+            <ChevronDownIcon
+              className={cn(
+                "size-4 text-muted-foreground transition-transform motion-reduce:transition-none",
+                expanded && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+          {expanded ? (
+            <div className="border-t border-border/70 bg-background p-2">
+              <SkillCards skills={skill.children} open={open} onToggle={onToggle} onOpen={onOpen} onTry={onTry} />
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
   );
 }
 
@@ -426,71 +434,72 @@ function McpServerRow({
   const toolCount = server.toolCount ?? tools.length;
 
   return (
-    <>
-      <div className="-mx-2 flex min-h-10 items-center gap-2.5 rounded-[10px] px-2 py-1 hover:bg-accent">
+    <div className={CARD}>
+      <div className="flex items-center transition-colors hover:bg-accent">
         <button
           type="button"
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left"
+          className={cn("flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left", FOCUS_RING)}
           onClick={() => setExpanded((value) => !value)}
         >
-          <RowIcon icon={PlugIcon} />
-          <span className="truncate text-sm">{server.id}</span>
-          <span className="flex-1" />
+          <CardIcon icon={PlugIcon} />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{server.id}</span>
           {server.status === "auth_required" ? null : <ServerStatus server={server} toolCount={toolCount} />}
+          <ChevronDownIcon
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+              expanded && "rotate-180",
+            )}
+            aria-hidden="true"
+          />
         </button>
         {server.status === "auth_required" ? (
-          <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={signIn}>
+          <Button variant="outline" size="xs" className="mr-3" onClick={signIn}>
             Sign in
           </Button>
         ) : null}
-        <button
-          type="button"
-          aria-label={`${expanded ? "Collapse" : "Expand"} ${server.id}`}
-          className="grid size-5 shrink-0 place-items-center text-muted-foreground"
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? <ChevronDownIcon className="size-3.5" aria-hidden="true" /> : <ChevronRightIcon className="size-3.5" aria-hidden="true" />}
-        </button>
       </div>
       {expanded ? (
-        <Branch under="icon">
-          <div className="flex flex-col gap-1 py-1.5 text-[0.8125rem]">
-            {host ? <span className="text-muted-foreground">{host}</span> : null}
-            {server.status === "auth_required" ? (
-              <span className="text-muted-foreground">Sign in before its tools work.</span>
-            ) : null}
-            {server.status === "error" && server.message ? (
-              <span className="break-words text-destructive">{server.message}</span>
-            ) : null}
-            <span className="mt-1 flex flex-wrap gap-2">
-              {server.status === "ready" ? (
-                <Button variant="outline" size="xs" onClick={() => onDisconnect(server.id)}>
-                  Disconnect
-                </Button>
-              ) : server.status === "disconnected" || server.status === "error" ? (
-                <Button variant="outline" size="xs" onClick={() => onConnect(server.id)}>
-                  {server.status === "error" ? "Retry" : "Connect"}
-                </Button>
-              ) : null}
-              {server.removable ? (
-                <Button variant="ghost" size="xs" className="text-destructive" onClick={() => onRemove(server.id)}>
-                  Remove
-                </Button>
-              ) : null}
-            </span>
-          </div>
-          {tools.map((tool) => (
-            <ToolRow
-              key={tool.id}
-              tool={{ name: tool.name, description: tool.description, icon: tool.icon, definition: tool, isNew: false }}
+        <div className={cn(CARD_PART, "flex flex-col gap-2 text-[0.8125rem]")}>
+          {host ? <span className="text-muted-foreground">{host}</span> : null}
+          {server.status === "auth_required" ? (
+            <span className="text-muted-foreground">Sign in before its tools work.</span>
+          ) : null}
+          {server.status === "error" && server.message ? (
+            <span className="break-words text-destructive">{server.message}</span>
+          ) : null}
+          {tools.length > 0 ? (
+            <ToolButtons
+              tools={tools.map((tool) => ({
+                name: tool.name,
+                description: tool.description,
+                icon: tool.icon,
+                definition: tool,
+                isNew: false,
+              }))}
               onTry={onTry}
               fallbackIcon={PlugIcon}
             />
-          ))}
-        </Branch>
+          ) : null}
+          <span className="flex flex-wrap gap-2 empty:hidden">
+            {server.status === "ready" ? (
+              <Button variant="ghost" size="xs" onClick={() => onDisconnect(server.id)}>
+                Disconnect
+              </Button>
+            ) : server.status === "disconnected" || server.status === "error" ? (
+              <Button variant="outline" size="xs" onClick={() => onConnect(server.id)}>
+                {server.status === "error" ? "Retry" : "Connect"}
+              </Button>
+            ) : null}
+            {server.removable ? (
+              <Button variant="ghost" size="xs" className="text-destructive" onClick={() => onRemove(server.id)}>
+                Remove
+              </Button>
+            ) : null}
+          </span>
+        </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
