@@ -1,10 +1,10 @@
 // The install of the Windows and macOS jobs, which test packages/framework and packages/create-curb.js
 // and nothing else: npm ci without the examples, then without the files those tests never open.
-// About 35,000 files instead of 65,000. The cache holds what this leaves, and unpacking it file by
+// About 32,000 files instead of 65,000. The cache holds what this leaves, and unpacking it file by
 // file is most of a job's setup on Windows.
 import { spawnSync } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const npm = (args) => spawnSync("npm", args, { stdio: "inherit", shell: process.platform === "win32" }).status === 0;
 const ci = ["ci", "--workspace", "packages/framework", "--workspace", "packages/create-curb.js", "--include-workspace-root", "--prefer-offline", "--no-audit", "--no-fund"];
@@ -48,12 +48,22 @@ for (const entry of readdirSync(tsLib, { withFileTypes: true })) {
 // On Windows/macOS, only @types/node and typescript's own lib.*.d.ts are read by typecheck tests
 // (full project and doc typechecks run on Linux). Drop all other declaration, map, and markdown files.
 const KEEP_DTS = /^node_modules[/\\](?:@types[/\\]node|typescript)[/\\]/;
+// Neither is a package's own TypeScript under its src/: Node runs the JavaScript it ships.
+const SOURCE = /[/\\]src[/\\].*(?<!\.d)\.[cm]?tsx?$/;
+// Walked by hand: a recursive readdir follows the workspace links (node_modules/curb is
+// packages/framework) and would delete the checkout's own files.
+function* files(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) yield* files(path);
+    else if (entry.isFile()) yield path;
+  }
+}
 let pruned = 0;
-for (const entry of readdirSync("node_modules", { recursive: true, withFileTypes: true })) {
-  if (!entry.isFile()) continue;
-  const full = join(entry.parentPath, entry.name);
-  const name = entry.name;
+for (const full of files("node_modules")) {
+  const name = basename(full);
   if (
+    SOURCE.test(full) ||
     name.endsWith(".map") ||
     name.endsWith(".md") ||
     name.endsWith(".mdx") ||
@@ -64,4 +74,4 @@ for (const entry of readdirSync("node_modules", { recursive: true, withFileTypes
     pruned++;
   }
 }
-console.log(`removed ${pruned} maps/docs/declarations, preview-only packages, and other platforms' onnxruntime`);
+console.log(`removed ${pruned} maps/docs/declarations/TypeScript sources, preview-only packages, and other platforms' onnxruntime`);

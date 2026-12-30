@@ -32,29 +32,24 @@ const template = join(templates, "default");
 const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena", nova: "Nova", milo: "Milo", lane: "Lane" };
 const ALL_TEMPLATES = ["default", ...Object.keys(BUSINESS_TEMPLATES)].map((name) => join(templates, name));
 
-let sharedDefaultRoot;
-let sharedDefaultProject;
+const sharedRoots = [];
+const sharedProjects = new Map();
 after(() => {
-  if (sharedDefaultRoot) rmSync(sharedDefaultRoot, { recursive: true, force: true });
+  for (const root of sharedRoots) rmSync(root, { recursive: true, force: true });
 });
 
 function scaffold(t, flags = []) {
-  // All no-flag callers are read-only; share one scaffolded tree instead of spawning Node 10 times.
-  if (flags.length === 0) {
-    if (!sharedDefaultProject) {
-      sharedDefaultRoot = mkdtempSync(join(tmpdir(), "create-curb.js-default-"));
-      const project = join(sharedDefaultRoot, "app");
-      const result = run(sharedDefaultRoot, [project]);
-      assert.equal(result.status, 0, result.stderr);
-      sharedDefaultProject = project;
-    }
-    return sharedDefaultProject;
-  }
+  // The tests of a template, or of no flags, only read the tree: each is scaffolded once and shared.
+  const shared = flags.length === 0 || (flags.length === 2 && flags[0] === "--template");
+  const key = flags.join(" ");
+  if (shared && sharedProjects.has(key)) return sharedProjects.get(key);
   const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  if (shared) sharedRoots.push(root);
+  else t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, "app");
   const result = run(root, [project, ...flags]);
   assert.equal(result.status, 0, result.stderr);
+  if (shared) sharedProjects.set(key, project);
   return project;
 }
 
