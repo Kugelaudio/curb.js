@@ -15,11 +15,12 @@ export const arenaFakes = {
   offer_times: (input: Record<string, unknown>) => offerTimes([], input as Offer, LONG_AGO),
   book_arena: (input: Record<string, unknown>) => {
     const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) }, LONG_AGO);
-    return result.ok ? bookedReply(result.booking, { birthday: input.birthday === true, flavourNamed: input.flavourNamed === true }, LONG_AGO) : result;
+    return result.ok ? bookedReply(result.booking, { birthday: input.birthday === true, cake: String(input.cake ?? "") }, LONG_AGO) : result;
   },
   order_cake: (input: Record<string, unknown>) => ({
     ok: true,
     message: `One ${String(input.cake)} cake for ${String(input.booking)}.`,
-    say: "Your cake is ordered. Anything else?",
+    say: `Your cake is ordered. Flavour: ${String(input.cake)}.`,
+    continueStep: true,
   }),
 };

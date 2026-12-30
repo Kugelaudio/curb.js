@@ -19,7 +19,7 @@ npx curb test             # the conversations in src/agent/*.scenario.ts, pass o
 
 ## Try it
 
-- **"Eight of us, around seven. It's Ben's birthday."** Nova has the free times of the coming days in its context and offers one with `offer_times`, which speaks the offer from checked values, then calls `book_arena` once you say yes. That tool speaks the confirmation too, and asks about a cake for a birthday. `check_free_times` is for later days.
+- **"Eight of us, around seven. It's Ben's birthday."** Nova has the free times of the coming days in its context and offers one with `offer_times`, which speaks the offer from checked values, then calls `book_arena` once you say yes. That tool speaks the confirmation too, orders a cake whose flavour was already named, and otherwise asks about one for a birthday. `check_free_times` is for later days.
 - **"Yes, make it chocolate."** Nova calls `order_cake` for the game it just booked, which confirms the order itself.
 
 ## Where things live

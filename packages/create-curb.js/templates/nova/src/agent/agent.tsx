@@ -53,7 +53,7 @@ const bookSchema = z.object({
   players,
   name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
   birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
-  flavourNamed: z.boolean().describe("True when the caller has already named a cake flavour for this game: then call order_cake right after this tool."),
+  cake: z.string().optional().describe("The cake flavour, only when the caller has already named one for this game, for example chocolate: it is ordered with the booking. Never pick one."),
 });
 const cakeSchema = z.object({
   booking: z.string().describe("The booking number from your context, for example N-1."),
@@ -101,11 +101,12 @@ function Bookings() {
         <Tool
           schema={bookSchema}
           name="book_arena"
-          description="Book a game at a time offered with offer_times, after the caller said yes to it. It tells the caller itself: write no text with it."
-          onSubmit={({ birthday, flavourNamed, ...request }) => {
+          description="Book a game at a time offered with offer_times, after the caller said yes to it. A cake flavour they already named goes in cake. It tells the caller itself: write no text with it."
+          onSubmit={({ birthday, cake, ...request }) => {
             const result = book(request);
             if (!result.ok) return result;
-            return bookedReply(result.booking, { birthday, flavourNamed }, new Date());
+            if (cake && isFlavour(cake)) orderCake(result.booking.id, cake);
+            return bookedReply(result.booking, { birthday, cake }, new Date());
           }}
         />
         {/* Always there, so Nova knows it can take the order; it refuses a booking that does not exist. */}
@@ -119,7 +120,7 @@ function Bookings() {
             if (!isFlavour(input.cake)) return { ok: false, message: "No flavour was named. Ask the caller which flavour they want." };
             orderCake(input.booking, input.cake);
             const say = bookedLine({ ...booking, cake: input.cake }, new Date());
-            return { ok: true, message: `One ${input.cake} cake for ${input.booking}.`, say };
+            return { ok: true, message: `One ${input.cake} cake for ${input.booking}.`, say, continueStep: true };
           }}
         />
       </GlobalTools>

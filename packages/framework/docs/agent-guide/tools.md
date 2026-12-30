@@ -85,7 +85,7 @@ so say what to do next.
   endpoint refuses a schema as a strict grammar (a `.regex()` with a lookahead, for
   example), Curb logs it once and sends that model's tools without `strict` from then
   on; Zod still checks every call, and the model reads why a call was refused.
-- `onSubmit` returns a `ToolResult`: `{ ok: boolean, message?, data?, say? }`.
+- `onSubmit` returns a `ToolResult`: `{ ok: boolean, message?, data?, say?, continueStep? }`.
   Schema validation failures are generated automatically from the Zod
   messages; for an answer of no ("That slot is taken") return `{ ok: false, message }`, for
   input the caller must fix throw `ToolInputError`, and when the system behind the tool is
@@ -154,6 +154,10 @@ The caller hears `say` word for word and the turn ends, with no second model req
 - When any call of the step fails or is refused, no line is said and the turn goes on: the model
   answers from the results. A call refused only because a line comes first does not count.
 - The model's later calls in the same step are refused: the caller has not answered yet.
+- A line that waits for no answer returns `continueStep: true` with it, for a tool the model may
+  call next to others: a booking and a cake order. The later calls then run, and the lines of the
+  step are said together, in order. When one of those calls ran without a line, none is said and the
+  model answers from the results. `end_call` and `skip_turn` are still refused after a line.
 - Words the model wrote in that step are not said, as with every tool call.
 - Build the line from values your code checked. It is the whole reply, in the agent's language.
 - A `confirm` tool's `say` is ignored (the model answers from its result after the yes), and so
