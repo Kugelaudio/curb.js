@@ -53,6 +53,10 @@ off a call runs as it did before.
 <Agent waitingLine={{ afterMs: 1500, againAfterMs: 4000 }}>...</Agent>
 ```
 
+The setting is read once, when the call's voice session starts. What the call already brings by then,
+such as `useClient()` or `useVariant()` on a hosted call, can switch it for that call; a change
+later in the call does nothing.
+
 **When.** The first line starts `afterMs` after the caller's last word, if none of the reply has
 played by then. If the wait goes on, a second, different line starts `againAfterMs` after the
 first one ended, then one apology that says there is no answer yet, and after that nothing more

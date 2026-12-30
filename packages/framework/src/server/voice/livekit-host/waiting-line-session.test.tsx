@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmStreamStep } from "../../../agent-session.js";
 import { warmTransferHostOf } from "../../../blocks/transfer-call/warm.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
-import { Agent, AgentSiteRuntime, SystemPrompt, Tool, z } from "../../../index.js";
+import { Agent, AgentSiteRuntime, SystemPrompt, Tool, useClient, z } from "../../../index.js";
 import { isConfirmationRequest } from "../../../llm/confirmation.js";
 import type { AgentRunRequest, AgentRunResponse } from "../../../llm/types.js";
 import { FakeRelay, LoudnessVAD, PHONE, SilentTTS } from "../../../test-fixtures/relay-voice.js";
@@ -56,11 +56,15 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
     model: (n: number) => Promise<AgentRunResponse> | AgentRunResponse;
     tools?: React.ReactNode;
     env?: Record<string, string>;
+    /** The agent, when it is not the plain one made from the options above. */
+    app?: React.ReactElement;
+    /** Info bound before the voice session starts, as a hosted call's is. */
+    info?: Record<string, string>;
   }) {
     const relay = new FakeRelay();
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
-      (
+      options.app ?? (
         <Agent waitingLine={options.waitingLine}>
           <SystemPrompt>You help callers.</SystemPrompt>
           {options.tools}
@@ -79,6 +83,7 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
       return response;
     };
     const session = new AgentSession(runtime, answer, { streamLlm });
+    if (options.info) session.updateInfo(options.info);
     const fake = new stt.testing.FakeSTT();
     const stream = fake.streamCh.next();
     const heard = async (text: string) => (await stream).value.sendFakeTranscript(text, true);
@@ -184,6 +189,32 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
       expect(lines(call)).toEqual([]);
       slow.open();
       await waitFor(() => expect(call.relay.voiceFrames).toBeGreaterThan(0));
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("can be switched on for one call by what the call brings with it", async () => {
+    function PerCall() {
+      return (
+        <Agent waitingLine={useClient().waiting === "on" ? TIMES : false}>
+          <SystemPrompt>You help callers.</SystemPrompt>
+        </Agent>
+      );
+    }
+    const slow = gate();
+    const call = await setupCall({
+      app: <PerCall />,
+      info: { "client.waiting": "on" },
+      model: async () => {
+        await slow.opened;
+        return says("It ships tomorrow.");
+      },
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(lines(call)).toHaveLength(1));
+      slow.open();
     } finally {
       await call.cleanup();
     }
