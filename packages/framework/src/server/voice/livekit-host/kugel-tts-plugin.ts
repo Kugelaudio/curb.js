@@ -24,14 +24,11 @@ import {
   type KugelTtsConfig,
   type TtsWordTimestamp,
 } from "../kugel-tts.js";
-import { PreparedLine, type TurnReceiver } from "./prepared-line.js";
 
 export class KugelTTS extends tts.TTS {
   label = "kugelaudio.TTS";
   readonly session: KugelTtsSession;
-  private readonly streams = new Map<number, TurnReceiver>();
-  /** The line made ahead, until the first reply takes it over or says something else. */
-  private prepared: PreparedLine | null = null;
+  private readonly streams = new Map<number, KugelSynthesizeStream>();
   private turnCounter = 0;
   private closing = false;
 
@@ -59,51 +56,6 @@ export class KugelTTS extends tts.TTS {
 
   stream(options?: { connOptions?: APIConnectOptions }): KugelSynthesizeStream {
     return this.createStream(true, options?.connOptions);
-  }
-
-  /**
-   * Make the audio of `text` now, for the reply that will say it. The first reply to speak plays
-   * it when it says exactly this line; any other first reply drops it and is synthesized as usual.
-   */
-  prepare(text: string): void {
-    if (this.closing || this.prepared || !text.trim()) return;
-    const turnId = ++this.turnCounter;
-    const line = new PreparedLine(text, turnId, (message) => {
-      if (this.prepared === line) this.prepared = null;
-      this.releaseStream(turnId);
-      logError("voice", `opening line not made ahead, it is synthesized when it is said: ${message}`);
-    });
-    this.prepared = line;
-    this.streams.set(turnId, line);
-    logInfo("voice", `tts opening line asked ahead @${Math.round(performance.now())}`);
-    void this.session
-      .streamInput(turnId, text)
-      .then(() => this.session.endInput(turnId))
-      // To whoever holds the turn by now: the line, or the reply that took it over.
-      .catch((error: unknown) =>
-        this.streams.get(turnId)?.handleError(error instanceof Error ? error.message : String(error)),
-      );
-  }
-
-  /** The line made ahead, while no reply has spoken. */
-  get preparedLine(): PreparedLine | null {
-    return this.prepared;
-  }
-
-  /** `stream` says the prepared line: it receives that turn from here on. */
-  takePrepared(line: PreparedLine, stream: KugelSynthesizeStream): void {
-    this.prepared = null;
-    this.streams.set(line.turnId, stream);
-    line.replayTo(stream);
-  }
-
-  /** The first reply says something else. */
-  dropPrepared(line: PreparedLine): void {
-    this.prepared = null;
-    this.releaseStream(line.turnId);
-    void this.session.flush(line.turnId).catch(() => {
-      // KEEP-JUSTIFIED: cancelling audio nobody will hear; the reply reports its own failures.
-    });
   }
 
   private createStream(reportErrors: boolean, connOptions?: APIConnectOptions): KugelSynthesizeStream {
@@ -145,11 +97,10 @@ export class KugelTTS extends tts.TTS {
   }
 }
 
-export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnReceiver {
+export class KugelSynthesizeStream extends tts.SynthesizeStream {
   label = "kugelaudio.SynthesizeStream";
   private readonly kugel: KugelTTS;
-  /** Changes once, when the reply takes over the line made ahead. */
-  private turnId: number;
+  private readonly turnId: number;
   private readonly bstream: AudioByteStream;
   private readonly requestId = shortuuid();
   private readonly segmentId = shortuuid();
@@ -271,21 +222,9 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
     this.pendingWords = [];
   }
 
-  /** Play the line made ahead as this reply. */
-  private takeOver(line: PreparedLine): void {
-    this.kugel.releaseStream(this.turnId);
-    this.turnId = line.turnId;
-    logInfo("voice", `tts opening line taken over @${Math.round(performance.now())}`);
-    this.kugel.takePrepared(line, this);
-  }
-
   protected async run(): Promise<void> {
     try {
       let sawText = false;
-      // What the reply has said while it can still be the line made ahead.
-      let held = "";
-      // Only a reply of the call (it reports its errors), not an announcement beside it.
-      let line = this.reportErrors ? this.kugel.preparedLine : null;
       for await (const data of this.input) {
         if (this.failure || this.closed) break;
         if (data === tts.SynthesizeStream.FLUSH_SENTINEL) continue;
@@ -294,26 +233,12 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
         this.chunksIn += 1;
         this.firstTextAt ??= performance.now();
         this.markStarted();
-        // Another reply may have spoken first, or the line may have failed, since the last chunk.
-        if (line && line !== this.kugel.preparedLine) line = null;
-        held += data;
-        if (line?.mayBecome(held)) continue;
-        if (line) this.kugel.dropPrepared(line);
-        line = null;
-        const text = held;
-        held = "";
-        await this.kugel.session.streamInput(this.turnId, text);
+        await this.kugel.session.streamInput(this.turnId, data);
       }
       this.inputDoneAt = performance.now();
       if (!this.failure && !this.closed) {
         if (sawText) {
-          if (line && line === this.kugel.preparedLine && line.is(held)) {
-            this.takeOver(line);
-          } else {
-            if (line && line === this.kugel.preparedLine) this.kugel.dropPrepared(line);
-            if (held) await this.kugel.session.streamInput(this.turnId, held);
-            await this.kugel.session.endInput(this.turnId);
-          }
+          await this.kugel.session.endInput(this.turnId);
           await this.doneFut; // audio keeps arriving until context_closed
         } else {
           this.handleDone();

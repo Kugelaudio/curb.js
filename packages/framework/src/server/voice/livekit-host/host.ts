@@ -47,7 +47,6 @@ import { pathToFileURL } from "node:url";
 import { initializeLogger, voice, type VAD } from "@livekit/agents";
 import { ParticipantKind } from "@livekit/rtc-node";
 import * as silero from "@livekit/agents-plugin-silero";
-import { openingLineAhead } from "../../../config.js";
 import type { AgentSessionBundle } from "../../connection.js";
 import type { VoiceCallRoom } from "../call-room.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
@@ -82,7 +81,6 @@ import { traceCall } from "../call-tracing.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
 import { tellCallerCallFailed, watchFailedCall } from "./failed-call.js";
-import { KugelTTS } from "./kugel-tts-plugin.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
@@ -281,9 +279,6 @@ async function startCascadedCall(
   const pendingTyped: string[] = [];
 
   const { stt, tts } = initialProviders;
-  // Words known already, so their audio can be ready before the caller is.
-  const lineAhead = tts instanceof KugelTTS ? openingLineAhead(options.firstTurn) : null;
-  if (lineAhead !== null && bundle.session.messages.length === 0) (tts as KugelTTS).prepare(lineAhead);
   const vad = options.vad ?? (await loadSileroVad());
 
   const room = options.room;
