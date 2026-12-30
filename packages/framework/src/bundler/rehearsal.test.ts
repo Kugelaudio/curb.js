@@ -68,11 +68,12 @@ describe("rehearse", () => {
     expect(unhandled).not.toHaveBeenCalled();
   });
 
-  it("closes the real call when it runs out of time in the middle of one", async () => {
+  it.each([1, 60, 200])("closes the real call when it runs out of time after %i ms", async (timeoutMs) => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const close = vi.spyOn(voice.AgentSession.prototype, "close");
-    await rehearse(warm(), { timeoutMs: 60 });
-    expect(error.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("not done after 60 ms")]);
+    await rehearse(warm(), { timeoutMs });
+    // Cut in the middle of its line, the call may warn about that too.
+    expect(error.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringContaining(`not done after ${timeoutMs} ms`));
     expect(close).toHaveBeenCalled();
   });
 
