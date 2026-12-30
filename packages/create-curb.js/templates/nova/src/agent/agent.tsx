@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
+import { type Booking, CAKE_CHOICES, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, freeList, freeTimes, offerTimes, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -52,10 +52,12 @@ const bookSchema = z.object({
   time: z.string().describe("The start time, 24-hour HH:00, one of the free times."),
   players,
   name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
+  birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
+  cake: z.enum(CAKE_CHOICES).optional().describe("What the caller has already said about a cake for this game. A flavour they named is ordered with the booking; wanted: they want a cake but named no flavour; none: they want no cake. Leave it out when they said nothing about one. Never pick a flavour."),
 });
 const cakeSchema = z.object({
   booking: z.string().describe("The booking number from your context, for example N-1."),
-  cake: z.string().describe("The flavour the caller said, in their words. An empty string when they said none: never pick one."),
+  cake: z.enum(CAKE_FLAVOURS).describe("The flavour the caller named. Never pick one."),
 });
 
 /** The bookings of this call, in Nova's context. */
@@ -99,23 +101,28 @@ function Bookings() {
         <Tool
           schema={bookSchema}
           name="book_arena"
-          description="Book a game at a time offered with offer_times, after the caller said yes to it."
-          onSubmit={(input) => {
-            const result = book(input);
+          description="Book a game at a time offered with offer_times, after the caller said yes to it. A cake flavour they already named goes in cake. It tells the caller itself: write no text with it."
+          onSubmit={({ birthday, cake, ...request }) => {
+            const result = book(request);
             if (!result.ok) return result;
-            return { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` };
+            const flavour = CAKE_FLAVOURS.find((known) => known === cake);
+            if (flavour) orderCake(result.booking.id, flavour);
+            return bookedReply(result.booking, { birthday, cake }, new Date());
           }}
         />
         {/* Always there, so Nova knows it can take the order; it refuses a booking that does not exist. */}
         <Tool
           schema={cakeSchema}
           name="order_cake"
-          description="Order a birthday cake for a game booked on this call, only after the caller has named a flavour. If they want a cake but named none, ask which first."
+          description="Order a birthday cake for a game booked on this call, only after the caller has named a flavour. If they want a cake but named none, ask which first. It tells the caller itself: write no text with it."
           onSubmit={(input) => {
-            if (!bookings.some((x) => x.id === input.booking)) return { ok: false, message: `No booking ${input.booking}. Book the game first.` };
-            if (!isFlavour(input.cake)) return { ok: false, message: "No flavour was named. Ask the caller which flavour they want." };
+            const booking = bookings.find((x) => x.id === input.booking);
+            if (!booking) return { ok: false, message: `No booking ${input.booking}. Book the game first.` };
             orderCake(input.booking, input.cake);
-            return { ok: true, message: `One ${input.cake} cake for ${input.booking}.` };
+            const message = `One ${input.cake} cake for ${input.booking}.`;
+            // A booking that had a cake was already confirmed with one: the model words the change.
+            if (booking.cake) return { ok: true, message };
+            return { ok: true, message, say: bookedLine({ ...booking, cake: input.cake }, new Date()), continueStep: true };
           }}
         />
       </GlobalTools>
@@ -125,7 +132,7 @@ function Bookings() {
 
 export function App() {
   // The providers Nova talks through. Another language sets `language` on both stt and tts,
-  // and translates the lines `offerTimes` in arena.ts says: they are spoken word for word.
+  // and translates the lines `offerTimes` and `bookedLine` in arena.ts say: they are spoken word for word.
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
@@ -137,7 +144,7 @@ export function App() {
         - order a birthday cake for a booked game.
 
         The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Book only after the caller said yes to an offered time, also when their first words already say day, time and name. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
-        Offer a birthday cake when someone has a birthday, and ask which flavour before you order it. Be warm and brief: one or two sentences per reply, because the caller listens.
+        Offer a birthday cake when someone has a birthday, and ask which flavour before you order it: ${CAKE_FLAVOURS.join(", ")}. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       <Bookings />
     </Agent>

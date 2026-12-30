@@ -998,6 +998,12 @@ export class AgentSession {
     let held: HeldCall | undefined;
     let goodbye: string | undefined;
     let say: string | undefined;
+    // A line that waits for the caller's answer holds back the step's later calls.
+    let waits = false;
+    // A `continueStep` line reports only its own call: beside a call that ran without a line, the
+    // model answers for the whole step.
+    let reports = false;
+    let unreported = false;
     // A call that failed, whatever its place in the step, is the model's to answer: no line is said.
     let broke = false;
     // end_call runs after every other call of its step, and only when all of them went through:
@@ -1015,9 +1021,11 @@ export class AgentSession {
       // tool is known or unknown, and asks the caller or not, only now. The
       // record says how the call ended (refused, held, run); rewind reads it.
       const confirms = this.runtime.confirms(toolCall.name);
+      // After any line the step neither hangs up nor ends silent.
+      const endsTurn = toolCall.name === END_CALL_TOOL_NAME || toolCall.name === SKIP_TURN_TOOL_NAME;
       const refusal = toolCall.invalid
         ? undefined
-        : (this.refusal(toolCall.name, asksCaller, greets, held, say) ??
+        : (this.refusal(toolCall.name, asksCaller, greets, held, waits || (say !== undefined && endsTurn)) ??
           (toolCall.name === END_CALL_TOOL_NAME && failed.length > 0 ? callStaysOpenAfter(failed) : undefined));
       if (refusal) toolCall = { ...toolCall, invalid: refusal };
       let outcome: ToolCallOutcome;
@@ -1042,7 +1050,16 @@ export class AgentSession {
       // Refused (invalid input, CALL_STAYS_OPEN, GREETING_STAYS_OPEN, or a call of its step that
       // failed), an end_call hung up nothing and says nothing.
       if (ok && toolCall.name === END_CALL_TOOL_NAME) goodbye ??= endCallGoodbye(toolCall.input);
-      if (ok && !confirms) say ??= outcome.result.say?.trim() || undefined;
+      if (ok && !confirms) {
+        const line = outcome.result.say?.trim();
+        if (line) {
+          say = joinLines(say, line);
+          if (outcome.result.continueStep) reports = true;
+          else waits = true;
+        } else if (!endsTurn) {
+          unreported = true;
+        }
+      }
       ran[index] = {
         toolCall,
         published,
@@ -1063,7 +1080,7 @@ export class AgentSession {
       executed.push(own.executed);
     }
 
-    if (broke) say = undefined;
+    if (broke || (reports && unreported)) say = undefined;
 
     // Ends the turn loop immediately even if the model queued other tool
     // calls alongside skip_turn/end_call — every queued call still ran above
@@ -1083,13 +1100,13 @@ export class AgentSession {
    * `confirm` tool, so the call stays open. `greets`: the turn is the greeting of an inbound
    * call, which the caller has not answered yet, so it stays open too. `held`: the step
    * already holds an action. */
-  private refusal(name: string, asksCaller: boolean, greets: boolean, held: HeldCall | undefined, say?: string): string | undefined {
+  private refusal(name: string, asksCaller: boolean, greets: boolean, held: HeldCall | undefined, waits: boolean): string | undefined {
     if (!this.runtime.toolDefinition(name)) return `Unknown tool "${name}". Call only the tools you currently have.`;
     if (asksCaller && name === END_CALL_TOOL_NAME) return CALL_STAYS_OPEN;
     if (greets && name === END_CALL_TOOL_NAME) return GREETING_STAYS_OPEN;
     if (held && this.runtime.confirms(name)) return oneQuestionAtATime(held);
-    // What follows a said line waits for the caller to have heard it and answered.
-    if (say !== undefined) return WAITS_FOR_ANSWER;
+    // What follows a line that asks waits for the caller to have heard it and answered.
+    if (waits) return WAITS_FOR_ANSWER;
     return undefined;
   }
 
