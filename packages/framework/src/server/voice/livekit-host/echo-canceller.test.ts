@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT, CALLER, mixed, pcm16, returned, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
+import { AGENT, CALLER, mixed, pcm16, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
 import { EchoCanceller } from "./echo-canceller.js";
 
 const FRAME_MS = 20;
@@ -60,32 +60,5 @@ describe("the echo canceller", () => {
     const silence = new Float32Array(1.5 * VOICE_RATE);
     const microphone = mixed(shortCaller, silence);
     expect(run(microphone, silence, 1.5)).toEqual(pcm16(microphone));
-  });
-
-  it("cancels replayed audio from the listener's position without taking out a caller", () => {
-    let clock = 0;
-    const canceller = new EchoCanceller(() => clock);
-    canceller.played(pcm16(agent), VOICE_RATE);
-    const speaker = new Float32Array(8 * VOICE_RATE);
-    speaker.set(agent.subarray(0, 1.5 * VOICE_RATE), 0);
-    speaker.set(agent.subarray(1.5 * VOICE_RATE, 4.5 * VOICE_RATE), 3.5 * VOICE_RATE);
-    const returning = returned(speaker, 0.3, () => 120);
-    const said = startingAt(4700, speech(CALLER, 2, 600), 0.2);
-    const microphone = pcm16(mixed(returning, said));
-    const out = new Int16Array(6.5 * VOICE_RATE);
-    for (let ms = 0; ms < 6500; ms += FRAME_MS) {
-      clock = ms;
-      if (ms === 2000) canceller.pause();
-      if (ms === 3500) {
-        canceller.resume();
-        canceller.replayed(pcm16(agent, 1500), VOICE_RATE);
-      }
-      clock = ms + FRAME_MS;
-      out.set(canceller.process(microphone.subarray(ms * VOICE_RATE / 1000, (ms + FRAME_MS) * VOICE_RATE / 1000)), ms * VOICE_RATE / 1000);
-    }
-    expect(decibels(energy(microphone, 4000, 4600), energy(out, 4000, 4600))).toBeGreaterThan(3);
-    const voice = pcm16(said);
-    const difference = out.map((sample, i) => sample - (voice[i] ?? 0));
-    expect(decibels(energy(voice, 4700, 5300), energy(difference, 4700, 5300))).toBeGreaterThan(6);
   });
 });

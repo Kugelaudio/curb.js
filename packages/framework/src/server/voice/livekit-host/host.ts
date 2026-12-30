@@ -730,7 +730,6 @@ async function startCascadedCall(
   // The room set its output above, and nothing has been said yet.
   if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
   room.filterMicrophone?.((frame) => echoGuard.microphone(frame));
-  room.onReplyReplayed?.((frame) => echoGuard.replayed(frame));
   // From here on the caller's voice can stop a reply: the session hears them and its output is
   // wired. The threshold is the session's own, after the project's pipeline had its say.
   const interruption = sessionOptions.turnHandling?.interruption;
