@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { openSignIn } from "./open-sign-in.js";
 import { cn } from "@/lib/utils.js";
 import type { McpServerSummary } from "../mcp/manager.js";
+import { serverIconSources } from "./server-icon.js";
 import { NewBadge } from "./agent-view.js";
 import type { McpGroup, SkillNode, TreeTool } from "./context-tree.js";
 import { resolveIcon } from "./icon.js";
@@ -156,6 +157,39 @@ function CardIcon({ icon: Icon }: { icon: typeof WrenchIcon }) {
   return (
     <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-skill/10 text-skill">
       <Icon className="size-4" aria-hidden="true" />
+    </span>
+  );
+}
+
+/**
+ * A server's own icon, or the plug while none loads. It tries what {@link serverIconSources}
+ * lists, one after the other, and only ever asks the server's own site.
+ */
+function ServerIcon({ server }: { server: McpServerSummary }) {
+  const sources = serverIconSources(server);
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const source = sources.find((candidate) => !failed.has(candidate));
+  if (!source) return <CardIcon icon={PlugIcon} />;
+  return (
+    <span className="relative size-8 shrink-0">
+      {loaded === source ? null : <CardIcon icon={PlugIcon} />}
+      <span
+        className={cn(
+          "absolute inset-0 grid place-items-center rounded-lg border border-border bg-white",
+          loaded !== source && "invisible",
+        )}
+      >
+        <img
+          key={source}
+          src={source}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="size-5 object-contain"
+          onLoad={() => setLoaded(source)}
+          onError={() => setFailed((current) => new Set(current).add(source))}
+        />
+      </span>
     </span>
   );
 }
@@ -442,7 +476,7 @@ function McpServerRow({
           className={cn("flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left", FOCUS_RING)}
           onClick={() => setExpanded((value) => !value)}
         >
-          <CardIcon icon={PlugIcon} />
+          <ServerIcon server={server} />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{server.id}</span>
           {server.status === "auth_required" ? null : <ServerStatus server={server} toolCount={toolCount} />}
           <ChevronDownIcon

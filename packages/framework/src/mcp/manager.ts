@@ -14,7 +14,8 @@ import {
 } from "./to-tool-definition.js";
 
 export type McpServerState =
-  | { status: "ready"; tools: McpToolInfo[] }
+  /** `iconUrl`: the icon the server sent about itself, if any. */
+  | { status: "ready"; tools: McpToolInfo[]; iconUrl?: string }
   | { status: "error"; message: string }
   | { status: "connecting" }
   /** OAuth flow started — the user must approve at `authUrl`. */
@@ -31,11 +32,22 @@ export type McpServerSummary = {
   url?: string;
   status: Exclude<McpServerState["status"], "absent">;
   toolCount?: number;
+  /** The icon the server sent about itself when it connected: an https or image data URL. */
+  iconUrl?: string;
   message?: string;
   authUrl?: string | null;
   /** True for servers added at runtime (dashboard) — these can be removed. */
   removable: boolean;
 };
+
+/**
+ * The icon to show for a server out of the ones it sent (`serverInfo.icons`): the first for a
+ * light background. Only https and image data URLs count, because the preview page loads it.
+ */
+function serverIconUrl(icons: readonly { src: string; theme?: string }[] | undefined): string | undefined {
+  const usable = (icons ?? []).filter((icon) => /^(https:\/\/|data:image\/)/i.test(icon.src));
+  return (usable.find((icon) => icon.theme !== "dark") ?? usable[0])?.src;
+}
 
 let mcpSdkPromise: Promise<{
   Client: typeof import("@modelcontextprotocol/sdk/client/index.js").Client;
@@ -290,7 +302,10 @@ export class McpManager {
         status: state.status === "absent" ? "disconnected" : state.status,
         removable: this.userServerIds.has(config.id),
       };
-      if (state.status === "ready") summary.toolCount = state.tools.length;
+      if (state.status === "ready") {
+        summary.toolCount = state.tools.length;
+        if (state.iconUrl) summary.iconUrl = state.iconUrl;
+      }
       if (state.status === "error") summary.message = state.message;
       if (state.status === "auth_required") {
         summary.authUrl =
@@ -493,7 +508,8 @@ export class McpManager {
       this.clients.set(config.id, client);
       this.pendingAuth.delete(config.id);
       this.signIns.delete(config.id);
-      this.setState(config.id, { status: "ready", tools: tools as McpToolInfo[] });
+      const iconUrl = serverIconUrl(client.getServerVersion()?.icons);
+      this.setState(config.id, { status: "ready", tools: tools as McpToolInfo[], ...(iconUrl ? { iconUrl } : {}) });
     } catch (error) {
       if (!current()) return;
       this.connecting.delete(config.id);
