@@ -548,10 +548,10 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       const causes = (ctx: Awaited<ReturnType<typeof setupReply>>) =>
         (ctx.events("voice_reply_interrupted") as { cause: string }[]).map(({ cause }) => cause);
 
+      // Disconnect paths (room_lost, host cleanup) are covered directly above; here cover both
+      // distinct pause-interruption paths: call disconnect and typed message.
       it.concurrent.each([
         ["they hang up", hangUp],
-        ["the room is lost", (ctx) => ctx.relay.say({ type: "room_lost", reason: "room deleted" })],
-        ["the host ends the call", (ctx) => void ctx.cleanup()],
         ["a typed message comes", type],
       ] as [string, (ctx: Awaited<ReturnType<typeof setupReply>>) => void][])(
         "says the caller spoke over the reply when %s during the pause",

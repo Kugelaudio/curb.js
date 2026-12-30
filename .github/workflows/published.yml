@@ -2,8 +2,9 @@ name: published
 
 # Installs, checks and builds the versions npm serves today, the way a new user meets them.
 # A published curb.js allows its dependencies by range, so a dependency's new release can break
-# `npm create curb.js` with no change here. publish.yml checks a version once, right after it
-# goes out; this checks `latest` and `preview` again every day, and on demand.
+# `npm create curb.js` with no change here. publish.yml verifies the built tarballs before
+# publishing via scripts/release-install-test.mjs; this checks `latest` and `preview` from the
+# public registry every day, and on demand.
 
 on:
   schedule:

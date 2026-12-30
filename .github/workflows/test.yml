@@ -2,20 +2,21 @@ name: test
 
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners; the site's check, on Node 24, runs beside them.
-# Node 24 Linux and macOS run in compat-nightly.yml on a nightly schedule and on workflow_dispatch.
-# Windows gates merges with what Linux runs of the framework and scaffolder suites; publish.yml's
-# windows job runs the rest of the two before a release.
+# Node 24 Linux, macOS, and Windows integration tests run in compat-nightly.yml on a nightly
+# schedule and on workflow_dispatch. Windows gates merges here with the framework unit tests and
+# affected scaffolder tests.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
 # affect (scripts/affected.mjs), except that examples, smoke and package run only for a change to what
 # they alone run on: framework source and changes that ask for everything (the lockfile, this file) leave
-# them to publish.yml. A change inside the framework, not its public surface, skips browser too. A
-# push to main runs unit tests only: every suite but those three, browser and scaffolders, and of the
-# framework the unit test files. publish.yml runs the rest on the commit it publishes and publishes nothing when one
-# fails; a dispatch runs everything but examples, smoke, package and browser. Of what a run asks for,
-# a check runs only when no green result exists for the hash of its inputs. A check that passes
-# uploads that proof; a push that leaves a suite's inputs alone reuses it, main reuses pull request
-# proofs, and publish.yml's suites job reuses the proofs of both.
+# package to publish.yml and examples/smoke to compat-nightly.yml. A change inside the framework, not its
+# public surface, skips browser too. A push to main runs unit tests only: every suite but those three,
+# browser and scaffolders, and of the framework the unit test files. publish.yml's verify job runs the
+# Node 22.12 framework, scaffolders, scripts, types, browser and tarball pack/install/dry-run checks
+# before tagging and publishes nothing when one fails; a dispatch runs everything but examples, smoke,
+# package and browser. Of what a run asks for, a check runs only when no green result exists for the hash
+# of its inputs. A check that passes uploads that proof; a push that leaves a suite's inputs alone reuses
+# it, main reuses pull request proofs, and publish.yml's verify job reuses the proofs of both.
 # gate is the required check: it always reports, so a pull request whose checks are all reused or not
 # needed can merge.
 #
@@ -131,36 +132,51 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # The site builds with Node 24, from its own lockfile. Before 22.12 takes the PATH, so only its
-      # step sees it.
-      - if: ${{ steps.site.outputs.checks != ' ' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - id: node24
-        if: ${{ steps.site.outputs.checks != ' ' }}
-        run: echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-      - id: website-modules
-        if: ${{ steps.site.outputs.checks != ' ' }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: website/node_modules
-          key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+      - parallel:
+          # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
+          # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
+          - id: node24
+            if: ${{ steps.site.outputs.checks != ' ' }}
+            env:
+              NODE: node-v24.24.0-linux-x64
+              SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+            run: |
+              if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
+                echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
+                exit
+              fi
+              for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
+                if [ -x "$cached/node" ]; then
+                  echo "dir=$cached" >> "$GITHUB_OUTPUT"
+                  exit
+                fi
+              done
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+              echo "$SHA256  node24.tar.gz" | sha256sum -c -
+              tar -xzf node24.tar.gz
+              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
+          - id: website-modules
+            if: ${{ steps.site.outputs.checks != ' ' }}
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: website/node_modules
+              key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
+          # Only package reads it. publish.yml's verify job saves it.
+          - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-release-npm
+              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              restore-keys: |
+                release-npm-${{ runner.os }}-node22.12-
       # From here on, node and npm are 22.12's.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
         run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - run: node --version | grep -F v22.12.
-      # Only package reads it. publish.yml's verify job saves it.
-      - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-          restore-keys: |
-            release-npm-${{ runner.os }}-node22.12-
       - run: npm run check:independence
       # A damaged npm cache fails npm ci instead of being refetched, so it goes and the install runs again.
       # Main installs on a miss even with nothing to check: its suites reuse the pull request's proofs,
@@ -187,10 +203,10 @@ jobs:
       # check runs, and none earns a proof, on a broken setup.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      # Every check runs in the background and starts as soon as nothing it shares files with is running,
-      # so the job takes about as long as its cores need for the work. What must not overlap:
-      #   - scripts and package: package builds packages/framework/dist while the scripts suite reads it.
-      # examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
+      # Every check runs in the background so the job takes about as long as its cores need for the
+      # work. examples may run beside smoke: it leaves the project smoke builds to it (check-projects.mjs).
+      # package writes packages/framework/dist, which nothing in scripts/*.test.mjs reads (bin/curb.js
+      # and layout.ts run from src/ whenever src/cli/main.ts exists).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
       # smoke, examples, package and website do nothing but compute, so they run at the lowest priority:
@@ -259,14 +275,12 @@ jobs:
           INSTALLED: ${{ steps.website-modules.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          renice -n 19 $$ > /dev/null
           export PATH="$NODE_DIR:$PATH"
           [ "$INSTALLED" = true ] || npm ci --no-audit --no-fund || { npm cache clean --force && npm ci --no-audit --no-fund; }
           npm test &
           test_pid=$!
           npm run build
           wait "$test_pid"
-      - wait: scripts
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
       # a preview so that the channel's own paths run.
@@ -279,7 +293,6 @@ jobs:
           CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
           GOGC: 'off'
         run: |
-          renice -n 19 $$ > /dev/null
           mkdir out
           node scripts/npm-package.mjs "$VERSION" out
           node scripts/release-install-test.mjs out

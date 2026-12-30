@@ -20,40 +20,19 @@ name: publish
 # publish sends. A tag pushed with GITHUB_TOKEN starts no workflow, so nothing here listens for
 # tags.
 #
-# The order is verify (beside suites, linux, macos and windows), tag, publish, release, because
-# npm cannot take a version back and a tag can become impossible to write. GITHUB_TOKEN has no
-# workflows permission and no job can grant it, so GitHub can refuse it a new ref on a commit whose
-# workflow files differ from main's, which a merge that changes a workflow during a run can cause.
-# The REST call answers 403 "Resource not accessible by integration", git push and a Release that
-# would create the tag are refused the same way, and no rerun helps while main stays ahead. Tagging
-# first means a refusal ends the run with nothing on npm. A Release on a tag that already exists
-# creates no ref and was not refused where tagging was.
+# The order is verify, tag, publish, release, because npm cannot take a version back and a tag
+# can become impossible to write (GITHUB_TOKEN has no workflows permission, so GitHub refuses a
+# new ref if main's workflow files moved past this commit). Tagging first means a refusal ends
+# the run with nothing on npm.
 #
-#   tag fails       nothing was published. A rerun cannot help after a 403: start a new run from
-#                   main, which plans the same version on the newer commit.
-#   publish fails   "Re-run failed jobs" finishes it within the artifact's 7 days: the tag and every
-#                   package npm holds are skipped. A publish that can never succeed leaves a tag
-#                   naming a version npm lacks. It stays, because tags are immutable, so that number
-#                   is skipped and the next release notes start after it.
-#   npm holds a     npm takes a version and serves it minutes later; `npm publish` has succeeded
-#   version back    long before. It can also hold one as a staged version, which a maintainer
-#                   approves with 2FA on npmjs.com (the package's Staged Packages). The job waits
-#                   15 minutes per package and sends the scaffolders only once npm serves the
-#                   curb.js they pin, so `npm create` never names a version nobody can install.
-#                   When the wait runs out: approve it or wait, then "Re-run failed jobs". A rerun
-#                   before npm serves it is refused as "previously staged version" and waits again.
-#   release fails   "Re-run failed jobs" finishes it.
+# Cross-OS and Node 24 compatibility run in compat-nightly.yml (and Windows unit tests gate
+# every PR in test.yml). Public-registry install checks run in published.yml; verify already
+# tests the exact tarballs before publishing via scripts/release-install-test.mjs.
 #
 # create-kugelaudio is built and verified in every run, but the repository variable
 # CREATE_KUGELAUDIO decides whether it is published: unset, it is not; `preview`, it goes to the
 # `preview` dist-tag on either channel, so its `latest` stays where it is; `release`, it follows
-# the run. It publishes last, so a publisher npm refuses cannot hold back the other three. plan
-# reads the variable, so a change reaches a new run and not a rerun.
-#
-# After a publish, installed creates a project from the public registry. It runs beside release
-# and does not hold it back: npm cannot take a version back, and a version it holds must have its
-# release. So a failure there leaves the run red with the tag in place, and the fix is a new
-# release.
+# the run. It publishes last, so a publisher npm refuses cannot hold back the other three.
 
 on:
   push:
@@ -100,16 +79,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
+  # One Linux Node 22.12 job plans the version, runs any suite on the engines floor that has no
+  # green proof yet (reusing test.yml proofs via scripts/ci-key.mjs), checks the static browser
+  # build, packs the release tarballs from source, runs release-install-test and dry-run publish.
+  verify:
+    name: verify (Linux, Node 22.12)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       contents: read
+      # Reads the pass-<key> proofs of earlier runs.
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       git_tag: ${{ steps.version.outputs.git_tag }}
       dist_tag: ${{ steps.version.outputs.dist_tag }}
       kugelaudio_tag: ${{ steps.version.outputs.kugelaudio_tag }}
+    env:
+      # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
+      ONNXRUNTIME_NODE_INSTALL: skip
     steps:
       - name: Release from main only
         if: github.ref != 'refs/heads/main'
@@ -120,308 +108,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - id: version
-        env:
-          CHANNEL: ${{ inputs.channel || 'preview' }}
-          SEMVER: ${{ inputs.semver }}
-          CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
-        run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
-
-  # The checks start beside plan, whose version only verify needs. tag needs plan and every one of
-  # them, so a run plan refuses, such as one off main, tags and publishes nothing.
-  #
-  # Node 24 Linux and macOS, which test.yml does not run. tag needs every compat job, so nothing ships
-  # without them. The same commands as compat-nightly.yml (publish-workflow.test.mjs holds them
-  # together). Each platform is one machine: a slow suite is made faster, never spread over more.
-  linux:
-    name: compat (Linux, Node 24)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      # Lets the nightly skip this job while its inputs, Node and image stay the same.
-      - id: proof
-        env:
-          CURB_PROOFS: 'off'
-        run: node scripts/compat-proof.mjs linux
       - parallel:
-          - id: modules
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: |
-                node_modules
-                packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-          - continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-vitest
-              key: vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-              restore-keys: |
-                vitest-modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
-      - if: ${{ steps.install.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-            examples/*/node_modules
-          key: node-modules-${{ runner.os }}-node24-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-      # Everything at once. The framework suite plays voice calls in real time, so what only computes
-      # runs at the lowest priority. GOGC=off spares esbuild, which lives for one build, its garbage
-      # collection. The scripts' tests, the type check and check:independence read the same files on any
-      # Node, so test.yml's Node 22.12 answers for them.
-      - parallel:
-          - id: framework
-            run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
-          - env:
-              CURB_EXAMPLES_CONCURRENCY: '2'
-              GOGC: 'off'
-            run: nice -n 19 npm run check:examples
-          - env:
-              GOGC: 'off'
-            run: |
-              failed=0
-              nice -n 19 npm run smoke:self-host &
-              self_host=$!
-              nice -n 19 npm run smoke:examples || failed=1
-              wait "$self_host" || failed=1
-              exit "$failed"
-          - run: nice -n 19 npm run check:browser
-      - continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.proof.outputs.key }}
-          path: package.json
-          retention-days: 90
-          overwrite: true
-
-  macos:
-    name: compat (macOS, Node 22.12)
-    runs-on: macos-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
-      # Lets the nightly skip this job while its inputs, Node and image stay the same.
-      - id: proof
-        env:
-          CURB_PROOFS: 'off'
-          CI_NODE: '22.12'
-        run: node scripts/compat-proof.mjs macos
-      - parallel:
-          - id: modules
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: |
-                node_modules
-                packages/*/node_modules
-              key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-          - continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-vitest
-              key: vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-              restore-keys: |
-                vitest-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: node scripts/install-tested-packages.mjs
-      - if: ${{ steps.install.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            node_modules
-            packages/*/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-      - parallel:
-          - run: npm test --workspace packages/framework
-          - run: npm test --workspace packages/create-curb.js
-      - continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.proof.outputs.key }}
-          path: package.json
-          retention-days: 90
-          overwrite: true
-
-  # What test.yml leaves out on Windows: the framework's integration tests, which start processes and
-  # build projects, and the scaffolder's tests. The unit tests run here only when no pull request or
-  # push proved them for these inputs.
-  windows:
-    name: compat (Windows, Node 22.12)
-    runs-on: windows-latest
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      # Reads the pass-<key> proofs of earlier runs.
-      actions: read
-    defaults:
-      run:
-        shell: bash
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      # git itself, not actions/checkout: on Windows that starts some 25 git processes to add and remove
-      # credentials, about 8 s of every run, and a public repository needs none.
-      - run: |
-          git init -q .
-          for try in 1 2 3; do
-            git fetch -q --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && break
-            sleep "$try"
-          done
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      # Lets the nightly skip this job while its inputs, Node and image stay the same.
-      - id: proof
-        env:
-          CURB_PROOFS: 'off'
-          CI_NODE: '22.12'
-        run: node scripts/compat-proof.mjs windows
-      # Node 22.12 as in test.yml's Windows job, which says why it is downloaded.
-      - parallel:
-          - id: decide
+          - id: version
             env:
-              GITHUB_TOKEN: ${{ github.token }}
-              CI_JOB: windows
-              CI_NODE: '22.12'
-              CI_SUITES: framework scaffolders
-            run: node scripts/ci-key.mjs
-          - id: node
-            env:
-              NODE: node-v22.12.0-win-x64
-              SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
-            run: |
-              cd "$RUNNER_TEMP"
-              # Now and then a connection crawls (168s once): below 1 MB/s for 5s, try a new one, and wait at last.
-              url="https://nodejs.org/dist/v22.12.0/$NODE.7z"
-              curl -fsSL --connect-timeout 5 --speed-limit 1000000 --speed-time 5 --retry 2 --retry-all-errors -o node.7z "$url" ||
-                curl -fsSL --retry 3 --retry-all-errors -o node.7z "$url"
-              echo "$SHA256 *node.7z" | sha256sum -c -
-              7z x node.7z -y -bso0 -bsp0
-              echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
-          - id: modules
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: |
-                node_modules
-                packages/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-          - continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-vitest
-              key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
-              restore-keys: |
-                vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
-      # the runner's own temp folder is on the slower system disk.
-      - env:
-          NODE_DIR: ${{ steps.node.outputs.dir }}
-        run: |
-          echo "$NODE_DIR" >> "$GITHUB_PATH"
-          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - id: install
-        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
-        run: node scripts/install-tested-packages.mjs
-      - run: node --version | grep -F v22.12.
-      # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
-      - id: ready
-        run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      - parallel:
-          - id: framework
-            if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
-            # files_framework names the files left to run, and is empty when that is all of them.
-            env:
-              FILES: ${{ steps.decide.outputs.files_framework }}
-            # Not through npm: it starts cmd.exe on Windows, which takes 8,191 characters and not every file name.
-            working-directory: packages/framework
-            run: node ../../node_modules/vitest/vitest.mjs run $FILES
-          - id: scaffolders
-            if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
-            run: npm test --workspace packages/create-curb.js
-      - parallel:
-          - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
-            continue-on-error: true
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_framework }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-          - if: ${{ !cancelled() && steps.scaffolders.outcome == 'success' }}
-            continue-on-error: true
-            uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-            with:
-              name: pass-${{ steps.decide.outputs.key_scaffolders }}
-              path: ${{ runner.temp }}/pass.txt
-              retention-days: 90
-              overwrite: true
-      - continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pass-${{ steps.proof.outputs.key }}
-          path: package.json
-          retention-days: 90
-          overwrite: true
-
-  # The suites on the engines floor that have no green result for these inputs (scripts/ci-key.mjs),
-  # all on one machine. The pull request usually proved types, scripts and the framework's unit tests,
-  # and test.yml leaves the rest to this run. It does not wait for test.yml, which a merge starts
-  # beside it: running what has no proof yet takes no longer than waiting for one.
-  suites:
-    name: suites (Linux, Node 22.12)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      # Reads the pass-<key> proofs of earlier runs.
-      actions: read
-    env:
-      # CPU binaries ship in npm; the Linux postinstall otherwise downloads CUDA from NuGet.
-      ONNXRUNTIME_NODE_INSTALL: skip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # decide runs on the image's own Node, and 22.12 downloads beside it, as in test.yml.
-      - parallel:
+              CHANNEL: ${{ inputs.channel || 'preview' }}
+              SEMVER: ${{ inputs.semver }}
+              CREATE_KUGELAUDIO: ${{ vars.CREATE_KUGELAUDIO }}
+            run: node scripts/release-version.mjs --channel "$CHANNEL" --semver "$SEMVER"
           - id: decide
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CI_NODE: '22.12'
-              # examples, smoke and browser run in the linux job, on the same commit.
               CI_SUITES: framework scaffolders scripts types
             run: node scripts/ci-key.mjs
           - id: node
@@ -453,7 +150,6 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-          # test.yml saves it: tsgo checks again only what changed since.
           - continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -461,19 +157,26 @@ jobs:
               key: curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-${{ github.sha }}
               restore-keys: |
                 curb-tsc-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/tsconfig.json') }}-
+          - id: release-npm-cache
+            continue-on-error: true
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            with:
+              path: ~/.cache/curb-release-npm
+              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              restore-keys: |
+                release-npm-${{ runner.os }}-node22.12-
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
         run: echo "$NODE_DIR" >> "$GITHUB_PATH"
       - run: node --version | grep -F v22.12.
       - id: install
-        if: ${{ steps.decide.outputs.checks != ' ' && steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
         run: |
           npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
           rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
-      # A check that passed uploads its proof even when another failed, so a rerun runs only the rest.
+      - run: npm run check:independence
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
-      # Beside each other, with the same priorities as in test.yml's Linux job, which says why.
       - parallel:
           - id: framework
             if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
@@ -483,7 +186,7 @@ jobs:
             run: npm test --workspace packages/framework -- $FILES
           - id: types
             if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
-            # Not into dist/, which the scripts suite reads.
+            # Not into dist/, which pack writes.
             run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
           - id: scaffolders
             if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
@@ -491,8 +194,36 @@ jobs:
           - id: scripts
             if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
             run: node --test --test-timeout=120000 "scripts/*.test.mjs"
-      # A proof only saves a later run time, so one that does not upload holds no release back.
+          - id: browser
+            run: npm run check:browser
+          - id: pack
+            name: Pack, install and dry-run the tarballs
+            env:
+              VERSION: ${{ steps.version.outputs.version }}
+              GIT_TAG: ${{ steps.version.outputs.git_tag }}
+              DIST_TAG: ${{ steps.version.outputs.dist_tag }}
+              CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
+              GOGC: 'off'
+            run: |
+              mkdir out
+              npx --yes git-cliff@2.14.2 --config cliff.toml --unreleased --tag "$GIT_TAG" --output out/release-notes.md
+              cat out/release-notes.md >> "$GITHUB_STEP_SUMMARY"
+              node scripts/npm-package.mjs "$VERSION" out --notes out/release-notes.md
+              node scripts/release-install-test.mjs out
+              # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
+              pids=()
+              for name in curb.js create-curb.js create-curb create-kugelaudio; do
+                npm publish --dry-run --access public --tag "$DIST_TAG" "./out/$name-$VERSION.tgz" &
+                pids+=($!)
+              done
+              for pid in "${pids[@]}"; do wait "$pid"; done
       - parallel:
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            with:
+              name: release
+              path: out
+              if-no-files-found: error
+              retention-days: 7
           - if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
             continue-on-error: true
             uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -525,87 +256,15 @@ jobs:
               path: ${{ runner.temp }}/pass.txt
               retention-days: 90
               overwrite: true
-
-  # Packs the tarballs publish sends and tries them, beside the suites. tag needs both.
-  verify:
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    env:
-      ONNXRUNTIME_NODE_INSTALL: skip
-      VERSION: ${{ needs.plan.outputs.version }}
-      GIT_TAG: ${{ needs.plan.outputs.git_tag }}
-      DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
-      - parallel:
-          - id: modules
+          - if: ${{ steps.release-npm-cache.outputs.cache-hit != 'true' }}
             continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: |
-                node_modules
-                packages/*/node_modules
-                examples/*/node_modules
-              key: node-modules-${{ runner.os }}-node22.12-x64only-onnx-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json') }}
-          - id: release-npm-cache
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+            uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-release-npm
               key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-              restore-keys: |
-                release-npm-${{ runner.os }}-node22.12-
-      - id: install
-        if: ${{ steps.modules.outputs.cache-hit != 'true' }}
-        run: |
-          npm ci --prefer-offline --no-audit --no-fund || { npm cache clean --force && npm ci --prefer-offline --no-audit --no-fund; }
-          rm -rf node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32} node_modules/onnxruntime-node/bin/napi-v*/linux/arm64
-      - run: npm run check:independence
-      - name: Write the release notes
-        run: |
-          mkdir out
-          npx --yes git-cliff@2.14.2 --config cliff.toml --unreleased --tag "$GIT_TAG" --output out/release-notes.md
-          cat out/release-notes.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Pack the tarballs from source
-        run: node scripts/npm-package.mjs "$VERSION" out --notes out/release-notes.md
-      - name: Scaffold a project from the tarballs
-        env:
-          CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
-        run: node scripts/release-install-test.mjs out
-      # test.yml restores it for a pull request that changes how the tarballs are made.
-      - if: ${{ steps.release-npm-cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/curb-release-npm
-          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-      - name: Dry-run the publication
-        run: |
-          # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
-          pids=()
-          for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            npm publish --dry-run --access public --tag "$DIST_TAG" "./out/$name-$VERSION.tgz" &
-            pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release
-          path: out
-          if-no-files-found: error
-          retention-days: 7
 
   tag:
-    needs: [plan, verify, suites, linux, macos, windows]
+    needs: [verify]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -615,7 +274,7 @@ jobs:
       - name: Tag the commit to release
         env:
           GH_TOKEN: ${{ github.token }}
-          GIT_TAG: ${{ needs.plan.outputs.git_tag }}
+          GIT_TAG: ${{ needs.verify.outputs.git_tag }}
         run: |
           if existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GIT_TAG" --jq .object.sha 2>/dev/null); then
             [[ "$existing" == "$GITHUB_SHA" ]] || { echo "$GIT_TAG is already on $existing" >&2; exit 1; }
@@ -625,45 +284,52 @@ jobs:
           fi
 
   publish:
-    needs: [plan, verify, tag]
+    needs: [verify, tag]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     environment:
       name: npm
       deployment: false
-    timeout-minutes: 75
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
-      KUGELAUDIO_TAG: ${{ needs.plan.outputs.kugelaudio_tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+      KUGELAUDIO_TAG: ${{ needs.verify.outputs.kugelaudio_tag }}
       NPM_CONFIG_PROVENANCE: ${{ !github.event.repository.private }}
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: out
-      - name: Install npm with trusted publishing support
-        run: npm install --global npm@11.17.0
+      - parallel:
+          - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+            with:
+              name: release
+              path: out
+          - name: Install npm with trusted publishing support
+            run: npm install --global npm@11.17.0
       # Before the first publish: a package npm lacks cannot have a trusted publisher, so its
       # publish would fail after curb.js went out, leaving half a release.
       - name: Refuse half a release
         run: |
+          pids=()
           for name in curb.js create-curb.js create-curb create-kugelaudio; do
-            npm view "$name" name >/dev/null || { echo "$name is not on npm; publish nothing until it is" >&2; exit 1; }
+            (npm view "$name" name >/dev/null || { echo "$name is not on npm; publish nothing until it is" >&2; exit 1; }) &
+            pids+=($!)
           done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
       - name: Publish what npm lacks
         run: |
-          # npm takes a version first and serves it minutes later, and it can hold one back as a
-          # staged version until a maintainer approves it. So a package is sent only once npm
-          # serves what it pins: curb.js first, and the scaffolders after npm serves it. A
-          # scaffolder that is public before its curb.js sets up projects that cannot install.
+          # Publish curb.js first so a refused publish (E403, network error) never publishes
+          # scaffolders pinning a version that does not exist, then publish both Curb scaffolders
+          # in parallel without blocking the runner on npm's multi-minute async registry processing
+          # queue. create-kugelaudio goes last so a publisher npm refuses cannot hold back the other
+          # three. published.yml verifies public-registry installs against npm.
           tag_of() { if [[ "$1" == create-kugelaudio ]]; then echo "$KUGELAUDIO_TAG"; else echo "$DIST_TAG"; fi; }
           send() {
             local name=$1 tag err="publish-$1.err"
@@ -681,26 +347,6 @@ jobs:
               echo "npm already holds $name@$VERSION and has not released it yet"
             fi
           }
-          served() {
-            local name=$1 expected found attempt start=$SECONDS
-            [[ -n "$(tag_of "$name")" ]] || return 0
-            expected="sha512-$(openssl dgst -sha512 -binary "out/$name-$VERSION.tgz" | openssl base64 -A)"
-            for attempt in $(seq 1 300); do
-              found=$(npm view "$name@$VERSION" dist.integrity 2>/dev/null) || found=""
-              if [[ "$found" == "$expected" ]]; then
-                echo "$name@$VERSION is on npm"
-                echo "- npm served $name@$VERSION after a wait of $((SECONDS - start)) s" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-                return 0
-              fi
-              sleep 3
-            done
-            echo "::error::npm took $name@$VERSION and serves ${found:-nothing} for it, expected $expected. It is still processing it, or it holds it as a staged version: then a maintainer approves it with 2FA on npmjs.com, under the package's Staged Packages. Once npm serves it, Re-run failed jobs finishes the release." >&2
-            return 1
-          }
-          send curb.js
-          served curb.js || { echo "Nothing that pins curb.js@$VERSION was published." >&2; exit 1; }
-          # Nothing pins a scaffolder, so they do not wait for each other. create-kugelaudio is sent
-          # once npm has taken the other two, so a publisher npm refuses cannot hold those back.
           together() {
             local command=$1 name pids=() pid failed=0
             shift
@@ -708,41 +354,13 @@ jobs:
             for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
             return "$failed"
           }
+          send curb.js
           together send create-curb.js create-curb
           send create-kugelaudio
-          together served create-curb.js create-curb create-kugelaudio
-
-  installed:
-    name: installed (Node 22.12, 24)
-    needs: [plan, publish]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      KUGELAUDIO_TAG: ${{ needs.plan.outputs.kugelaudio_tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - run: echo "NODE24_BIN=$(dirname "$(which node)")" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12'
-      # Both Node versions on one machine at once: each run has its own folder and npm cache.
-      - parallel:
-          - name: Node 22.12
-            run: node scripts/published-install-test.mjs "$VERSION"
-          - name: Node 24
-            run: PATH="$NODE24_BIN:$PATH" node scripts/published-install-test.mjs "$VERSION"
 
   release:
-    needs: [plan, publish]
-    if: needs.plan.outputs.dist_tag == 'latest'
+    needs: [verify, publish]
+    if: ${{ !inputs.dry_run && needs.verify.outputs.dist_tag == 'latest' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -756,7 +374,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          GIT_TAG: ${{ needs.plan.outputs.git_tag }}
+          GIT_TAG: ${{ needs.verify.outputs.git_tag }}
         run: |
           if gh release view "$GIT_TAG" >/dev/null 2>&1; then
             echo "$GIT_TAG already has a release"

@@ -20,7 +20,8 @@ import { AudioFrame } from "@livekit/rtc-node";
 import { logInfo } from "../../log.js";
 import { finalBoundaryMs } from "./turn-boundary.js";
 import { EchoCanceller } from "./echo-canceller.js";
-import { EchoMatcher, type EchoVerdict } from "./echo-matcher.js";
+import { EchoMatcher, type EchoEvidence, type EchoVerdict } from "./echo-matcher.js";
+import type { GuardTrace } from "../guard-trace.js";
 
 /** Start classifying a possible echo before the first frame that can stop playout. */
 const CHECK_FROM_MS = 192;
@@ -75,6 +76,8 @@ const MAX_EMPTY_HOLDS = 2;
 const MAX_RAW = 2 * 16_000;
 
 const energy = (data: Int16Array) => data.reduce((sum, sample) => sum + sample ** 2, 0);
+const traceEvidence = (e: EchoEvidence) => ({ verdict: e.verdict, lagsMs: e.lagsMs, echoMs: e.echoMs,
+  unexplainedMs: e.unexplainedMs, windowFromMs: e.windowFromMs, windowToMs: e.windowToMs });
 
 export type EchoGuard = {
   /** `vad`, whose speech does not count towards an interruption while it is the agent's own. */
@@ -96,6 +99,7 @@ export function createEchoGuard(options: {
   playout?: { hold(): boolean; release(): void };
   /** The noise guard reads the words as they come and says what they are (`heardWords`). */
   wordsHeard?: boolean;
+  trace?: GuardTrace;
 }): EchoGuard & {
   /** What speech-to-text has of the sound going on, where the noise guard judges it: `"stop"` for
    * words that only say to stop, which hold the reply until their final cuts it, `"other"` for
@@ -135,6 +139,14 @@ export function createEchoGuard(options: {
   let lastFinal: { at: number; verdict: EchoVerdict } | null = null;
   /** An interim transcript is on screen that no final has settled. */
   let interimShown = false;
+  let detectorProbability: number | null = null;
+  let detectorLevelDbfs: number | null = null;
+  const traceDecision = (event: string, reason: string) => {
+    if (!options.trace) return;
+    const evidence = matcher.evidence(hold ? hold.since - HELD_ONSET_MS : Math.max(0, now() - HELD_ONSET_MS));
+    options.trace(event, { reason, probability: detectorProbability, levelDbfs: detectorLevelDbfs,
+      ...traceEvidence(evidence) });
+  };
 
   const freeze = () => {
     matcher.pause();
@@ -144,8 +156,9 @@ export function createEchoGuard(options: {
     matcher.resume();
     canceller?.resume();
   };
-  const release = () => {
+  const release = (reason = "closed") => {
     if (!hold) return;
+    traceDecision("hold_release", reason);
     clearTimeout(holdTimer);
     hold = null;
     emptyHolds += 1;
@@ -153,19 +166,20 @@ export function createEchoGuard(options: {
     options.playout?.release();
   };
   /** The hold ran out. */
-  const expire = () => {
+  const expire = (reason = "timer") => {
     holdSpent = now();
-    release();
+    release(reason);
   };
   const expireIn = (ms: number) => {
     clearTimeout(holdTimer);
-    holdTimer = setTimeout(expire, ms);
+    holdTimer = setTimeout(() => expire("timer"), ms);
     holdTimer.unref?.();
   };
-  const begin = () => {
+  const begin = (reason = "detector") => {
     if (!options.playout?.hold()) return;
     const at = now();
     hold = { since: at, heardAt: at, voice: false, stop: false };
+    traceDecision("hold_start", reason);
     freeze();
     expireIn(MAX_HOLD_MS);
   };
@@ -188,8 +202,8 @@ export function createEchoGuard(options: {
       // The longest a voice is held: the windows end it sooner where it goes on.
       expireIn(MAX_VOICE_HOLD_MS - (at - hold.since));
     }
-    if (at - hold.since >= limit(hold, at)) expire();
-    else if (!hold.voice && at - hold.heardAt >= RELEASE_AFTER_MS) release();
+    if (at - hold.since >= limit(hold, at)) expire("hold_limit");
+    else if (!hold.voice && at - hold.heardAt >= RELEASE_AFTER_MS) release("detector_quiet");
   };
 
   /** The oldest `length` raw samples, as far as there are that many. */
@@ -218,16 +232,27 @@ export function createEchoGuard(options: {
       if (microphone) {
         let came = 0;
         let kept = 0;
+        let samples = 0;
         for (const frame of event.frames) {
           const data = canceller ? takeRaw(frame.data.length) : frame.data;
           matcher.heard(data, frame.sampleRate, frame.channels, event.probability);
           came += energy(data);
           kept += energy(frame.data);
+          samples += frame.data.length;
+        }
+        if (options.trace) {
+          detectorProbability = event.probability;
+          detectorLevelDbfs = samples && came ? 10 * Math.log10(came / samples / 32768 ** 2) : null;
         }
         holdOnSpeech(kept > HOLD_SHARE * came ? event.probability : 0);
       }
-      if (speechSince !== null && event.speechDuration >= CHECK_FROM_MS && matcher.evidence(speechSince).verdict === "echo") {
-        return { ...event, speechDuration: 0 };
+      if (speechSince !== null && event.speechDuration >= CHECK_FROM_MS) {
+        const evidence = matcher.evidence(speechSince);
+        if (options.trace && (evidence.verdict === "echo" || event.speechDuration >= VAD_INTERRUPTION_MS)) options.trace("detector_decision", {
+          probability: detectorProbability, levelDbfs: detectorLevelDbfs, durationMs: event.speechDuration,
+          ...traceEvidence(evidence),
+        });
+        if (evidence.verdict === "echo") return { ...event, speechDuration: 0 };
       }
     }
     return event;
@@ -255,7 +280,7 @@ export function createEchoGuard(options: {
         streams.splice(at, 1);
         if (at === 0) {
           speechSince = null;
-          release();
+          release("stream_closed");
           takeRaw(rawLength);
         }
       };
@@ -304,6 +329,7 @@ export function createEchoGuard(options: {
       canceller?.cut();
       // A held reply that is cut stays where it was held.
       if (hold) {
+        traceDecision("hold_release", "playout_cut");
         clearTimeout(holdTimer);
         hold = null;
         unfreeze();
@@ -337,11 +363,11 @@ export function createEchoGuard(options: {
         if (!hold) return;
         // Not again for the same sound.
         holdSpent = now();
-        release();
+        release("other_words");
         return;
       }
       // Also a reply no sound has held, or one held twice for nothing: these words are not nothing.
-      if (!hold) begin();
+      if (!hold) begin("stop_words");
       if (!hold) return;
       hold.voice = hold.stop = true;
       expireIn(MAX_STOP_HOLD_MS - (now() - hold.since));
@@ -351,11 +377,13 @@ export function createEchoGuard(options: {
     transcript(event) {
       const final = event.type === stt.SpeechEventType.FINAL_TRANSCRIPT;
       const interim = event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT;
+      if (final || interim) options.trace?.("transcript_arrival", { kind: final ? "final" : "interim" });
       const text = event.alternatives?.[0]?.text?.trim();
       if ((!final && !interim) || !text || options.onPhone()) return [event];
 
       if (interim) {
         const evidence = matcher.evidence(undecidedSince);
+        options.trace?.("transcript_decision", { kind: "interim", ...traceEvidence(evidence) });
         if (evidence.verdict === "echo") return [];
         interimShown = true;
         return [event];
@@ -373,18 +401,22 @@ export function createEchoGuard(options: {
       // returning speech. Only try the extra comparison on a final phrase.
       // Keep short commands like “stop” and transcripts without clear word
       // boundaries on the original, more conservative path.
-      if (evidence.verdict === "caller" && text.split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word)).length >= 2) {
+      const distorted = evidence.verdict === "caller" && text.split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word)).length >= 2;
+      if (distorted) {
         evidence = matcher.evidence(undecidedSince, end, true);
       }
       let { verdict } = evidence;
+      let reusedPriorVerdict = false;
       if (verdict !== "silence") lastFinal = { at: now(), verdict };
       else if (lastFinal !== null && now() - lastFinal.at < SAME_SPEECH_MS && matcher.audibleMs(undecidedSince) <= QUIET_SPEECH_MS) {
         verdict = lastFinal.verdict;
+        reusedPriorVerdict = true;
       }
       undecidedSince = boundary ?? (late ? speaking : (speechSince ?? now()));
       finalMidSpeech = boundary === undefined && !late && speechSince !== null;
       const shown = interimShown;
       interimShown = false;
+      options.trace?.("transcript_decision", { kind: "final", ...traceEvidence(evidence), verdict, matchedVerdict: evidence.verdict, reusedPriorVerdict, distorted });
       if (verdict !== "echo") return [event];
       logInfo("voice", `the agent's own voice came back (${evidence.echoMs} ms of it, ${evidence.lagsMs.join("/")} ms after it played): not a caller turn`);
       // LiveKit and the page keep the last interim until something replaces it.

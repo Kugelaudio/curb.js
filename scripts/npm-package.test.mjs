@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import {
   readmeLinks,
   SHIPPED,
   stampTarball,
+  stampTarballAsync,
   unexpectedDifferences,
   verifyPackedTarball,
 } from "./npm-package.mjs";
@@ -95,79 +96,138 @@ test("only package.json may differ after packing", () => {
   assert.deepEqual(unexpectedDifferences(before, new Map([...before, ["extra.txt", "z"]])), ["extra.txt"]);
 });
 
-test("leaves no tarball behind when it refuses one", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(release);
-  writeFileSync(join(release, "dropped.txt"), "npm pack leaves this out\n");
-  writeFileSync(join(release, "kept.txt"), "kept\n");
-  const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"] };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  const out = join(work, "out");
-  mkdirSync(out);
+describe("stampTarball", { concurrency: true }, () => {
+  test("leaves no tarball behind when it refuses one", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(release);
+    writeFileSync(join(release, "dropped.txt"), "npm pack leaves this out\n");
+    writeFileSync(join(release, "kept.txt"), "kept\n");
+    const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"] };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    const out = join(work, "out");
+    mkdirSync(out);
 
-  assert.throws(() => stampTarball(join(work, "release.tgz"), out, { version: "9.9.9" }), /dropped\.txt/);
-  assert.deepEqual(readdirSync(out), []);
+    await assert.rejects(() => stampTarballAsync(join(work, "release.tgz"), out, { version: "9.9.9" }), /dropped\.txt/);
+    assert.deepEqual(readdirSync(out), []);
+  });
+
+  test("refuses a tarball that carries build output, and leaves nothing behind", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(join(release, ".curb"), { recursive: true });
+    writeFileSync(join(release, ".curb", "entry.mjs"), "generated\n");
+    const manifest = { name: "curb", version: "1.0.0", private: true, files: [".curb"] };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    const out = join(work, "out");
+    mkdirSync(out);
+
+    await assert.rejects(() => stampTarballAsync(join(work, "release.tgz"), out, { version: "9.9.9" }), /build output: \.curb/);
+    assert.deepEqual(readdirSync(out), []);
+  });
+
+  test("one packed tarball stamps into both create names, the same but for package.json", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(join(release, "bin"), { recursive: true });
+    writeFileSync(join(release, "bin/create-curb.js"), "#!/usr/bin/env node\n");
+    writeFileSync(join(release, "README.md"), "# create-curb.js\n");
+    const manifest = {
+      name: "create-curb.js",
+      version: "1.0.1",
+      bin: { "create-curb.js": "./bin/create-curb.js" },
+      files: ["bin"],
+      ...PAGE,
+    };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    const out = join(work, "out");
+    mkdirSync(out);
+
+    await Promise.all(npmNames(manifest).map((name) => stampTarballAsync(join(work, "release.tgz"), out, { version: "1.15.0", name })));
+    assert.deepEqual(readdirSync(out).sort(), [
+      "create-curb-1.15.0.tgz",
+      "create-curb.js-1.15.0.tgz",
+      "create-kugelaudio-1.15.0.tgz",
+    ]);
+    const unpacked = (file) => {
+      const directory = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+      execFileSync("tar", ["-xzf", join(out, file), "-C", directory]);
+      return join(directory, "package");
+    };
+    const main = unpacked("create-curb.js-1.15.0.tgz");
+    for (const name of ["create-curb", "create-kugelaudio"]) {
+      const other = unpacked(`${name}-1.15.0.tgz`);
+      assert.deepEqual(unexpectedDifferences(fileHashes(main), fileHashes(other)), []);
+      const manifest = JSON.parse(readFileSync(join(other, "package.json"), "utf8"));
+      assert.equal(manifest.name, name);
+      assert.deepEqual(Object.keys(manifest.bin), [name]);
+    }
+  });
+
+  test("refuses a tarball that would lose its npm page, and leaves nothing behind", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(release);
+    writeFileSync(join(release, "kept.txt"), "kept\n");
+    const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"], ...PAGE, keywords: [] };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    const out = join(work, "out");
+    mkdirSync(out);
+
+    await assert.rejects(
+      () => stampTarballAsync(join(work, "release.tgz"), out, { version: "9.9.9" }),
+      /curb\.js would lose its npm page: 0 keywords, expected 10 to 15, no README\.md/,
+    );
+    assert.deepEqual(readdirSync(out), []);
+  });
+
+  test("stamps the version into the tarball and ships the release notes", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(release);
+    writeFileSync(join(release, "kept.txt"), "kept\n");
+    writeFileSync(join(release, "README.md"), "# Curb\n");
+    const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"], ...PAGE };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    writeFileSync(join(work, "notes.md"), "## Added\n");
+    const out = join(work, "out");
+    mkdirSync(out);
+
+    const tarball = await stampTarballAsync(join(work, "release.tgz"), out, { version: "1.15.0", notes: join(work, "notes.md") });
+    assert.equal(readdirSync(out)[0], "curb.js-1.15.0.tgz");
+    const unpacked = join(work, "unpacked");
+    mkdirSync(unpacked);
+    execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
+    const stamped = JSON.parse(readFileSync(join(unpacked, "package/package.json"), "utf8"));
+    assert.equal(stamped.name, "curb.js");
+    assert.equal(stamped.version, "1.15.0");
+    assert.equal(readFileSync(join(unpacked, "package/RELEASE_NOTES.md"), "utf8"), "## Added\n");
+  });
+
+  test("creates an output directory that does not exist yet", async () => {
+    const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
+    const release = join(work, "package");
+    mkdirSync(release);
+    writeFileSync(join(release, "README.md"), "# Curb\n");
+    const manifest = { name: "curb", version: "1.0.0", private: true, files: ["README.md"], ...PAGE };
+    writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
+    execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
+    const out = join(work, "missing", "out");
+
+    const tarball = await stampTarballAsync(join(work, "release.tgz"), out, { version: "1.15.0" });
+    assert.equal(tarball, join(out, "curb.js-1.15.0.tgz"));
+    assert.ok(existsSync(tarball));
+  });
 });
 
 test("names build output under .curb/, and nothing that only looks like it", () => {
   const paths = ["src/test-fixtures/project/.curb/build/hosted-entry.mjs", "src/curb.ts", "docs/.curbish/a.md"];
   assert.deepEqual(buildOutput(paths), ["src/test-fixtures/project/.curb/build/hosted-entry.mjs"]);
-});
-
-test("refuses a tarball that carries build output, and leaves nothing behind", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(join(release, ".curb"), { recursive: true });
-  writeFileSync(join(release, ".curb", "entry.mjs"), "generated\n");
-  const manifest = { name: "curb", version: "1.0.0", private: true, files: [".curb"] };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  const out = join(work, "out");
-  mkdirSync(out);
-
-  assert.throws(() => stampTarball(join(work, "release.tgz"), out, { version: "9.9.9" }), /build output: \.curb/);
-  assert.deepEqual(readdirSync(out), []);
-});
-
-test("one packed tarball stamps into both create names, the same but for package.json", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(join(release, "bin"), { recursive: true });
-  writeFileSync(join(release, "bin/create-curb.js"), "#!/usr/bin/env node\n");
-  writeFileSync(join(release, "README.md"), "# create-curb.js\n");
-  const manifest = {
-    name: "create-curb.js",
-    version: "1.0.1",
-    bin: { "create-curb.js": "./bin/create-curb.js" },
-    files: ["bin"],
-    ...PAGE,
-  };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  const out = join(work, "out");
-  mkdirSync(out);
-
-  for (const name of npmNames(manifest)) stampTarball(join(work, "release.tgz"), out, { version: "1.15.0", name });
-  assert.deepEqual(readdirSync(out).sort(), [
-    "create-curb-1.15.0.tgz",
-    "create-curb.js-1.15.0.tgz",
-    "create-kugelaudio-1.15.0.tgz",
-  ]);
-  const unpacked = (file) => {
-    const directory = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-    execFileSync("tar", ["-xzf", join(out, file), "-C", directory]);
-    return join(directory, "package");
-  };
-  const main = unpacked("create-curb.js-1.15.0.tgz");
-  for (const name of ["create-curb", "create-kugelaudio"]) {
-    const other = unpacked(`${name}-1.15.0.tgz`);
-    assert.deepEqual(unexpectedDifferences(fileHashes(main), fileHashes(other)), []);
-    const manifest = JSON.parse(readFileSync(join(other, "package.json"), "utf8"));
-    assert.equal(manifest.name, name);
-    assert.deepEqual(Object.keys(manifest.bin), [name]);
-  }
 });
 
 test("each package names the repository trusted publishing checks, and its own directory", () => {
@@ -227,23 +287,7 @@ test("wants a README, with links that open on npm", () => {
   );
 });
 
-test("refuses a tarball that would lose its npm page, and leaves nothing behind", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(release);
-  writeFileSync(join(release, "kept.txt"), "kept\n");
-  const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"], ...PAGE, keywords: [] };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  const out = join(work, "out");
-  mkdirSync(out);
 
-  assert.throws(
-    () => stampTarball(join(work, "release.tgz"), out, { version: "9.9.9" }),
-    /curb\.js would lose its npm page: 0 keywords, expected 10 to 15, no README\.md/,
-  );
-  assert.deepEqual(readdirSync(out), []);
-});
 
 for (const directory of PACKAGES) {
   const source = JSON.parse(readFileSync(join(ROOT, directory, "package.json"), "utf8"));
@@ -329,41 +373,4 @@ test("verifyPackedTarball accepts a valid tarball and rejects extra files, missi
   );
 });
 
-test("stamps the version into the tarball and ships the release notes", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(release);
-  writeFileSync(join(release, "kept.txt"), "kept\n");
-  writeFileSync(join(release, "README.md"), "# Curb\n");
-  const manifest = { name: "curb", version: "1.0.0", private: true, files: ["kept.txt"], ...PAGE };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  writeFileSync(join(work, "notes.md"), "## Added\n");
-  const out = join(work, "out");
-  mkdirSync(out);
 
-  const tarball = stampTarball(join(work, "release.tgz"), out, { version: "1.15.0", notes: join(work, "notes.md") });
-  assert.equal(readdirSync(out)[0], "curb.js-1.15.0.tgz");
-  const unpacked = join(work, "unpacked");
-  mkdirSync(unpacked);
-  execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
-  const stamped = JSON.parse(readFileSync(join(unpacked, "package/package.json"), "utf8"));
-  assert.equal(stamped.name, "curb.js");
-  assert.equal(stamped.version, "1.15.0");
-  assert.equal(readFileSync(join(unpacked, "package/RELEASE_NOTES.md"), "utf8"), "## Added\n");
-});
-
-test("creates an output directory that does not exist yet", () => {
-  const work = mkdtempSync(join(tmpdir(), "curb-npm-test-"));
-  const release = join(work, "package");
-  mkdirSync(release);
-  writeFileSync(join(release, "README.md"), "# Curb\n");
-  const manifest = { name: "curb", version: "1.0.0", private: true, files: ["README.md"], ...PAGE };
-  writeFileSync(join(release, "package.json"), JSON.stringify(manifest));
-  execFileSync("tar", ["-czf", join(work, "release.tgz"), "-C", work, "package"]);
-  const out = join(work, "missing", "out");
-
-  const tarball = stampTarball(join(work, "release.tgz"), out, { version: "1.15.0" });
-  assert.equal(tarball, join(out, "curb.js-1.15.0.tgz"));
-  assert.ok(existsSync(tarball));
-});
