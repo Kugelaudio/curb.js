@@ -8,6 +8,7 @@ import {
   instructionsSummary,
   mcpGroups,
   skillTree,
+  skillWords,
   type ContextTreeInput,
   type SkillNode,
 } from "./context-tree.js";
@@ -131,6 +132,33 @@ describe("the Context tab's tree", () => {
 
   it("opens the skill in use and every parent whose child has a state, nothing else", () => {
     expect([...initiallyExpanded(tree)].sort()).toEqual(["/claim-status"]);
+  });
+
+  it("keeps a skill folded when all that is inside it is locked", () => {
+    const node = (path: string, state: SkillNode["state"], children: SkillNode[] = []): SkillNode => ({
+      path,
+      label: path,
+      interactive: false,
+      state,
+      isNew: false,
+      tools: [],
+      children,
+    });
+
+    expect([...initiallyExpanded([node("/a", null, [node("/a/b", "locked")])])]).toEqual([]);
+    expect([...initiallyExpanded([node("/a", null, [node("/a/b", "read")])])]).toEqual(["/a"]);
+  });
+
+  it("shows the words of the skill in use without its tools and links, and none when it has none", () => {
+    const blocks: CompiledContext["blocks"] = [
+      { type: "text", text: " Ask for the claim number. " },
+      { type: "tool", name: "lookup_claim" },
+      { type: "link", to: "/x", label: "Elsewhere" },
+      { type: "instruction", text: "Then read the status." },
+    ];
+
+    expect(skillWords({ ...live, blocks })).toBe("Ask for the claim number.\nThen read the status.");
+    expect(skillWords(live)).toBeUndefined();
   });
 
   it("names the built-in tools the agent has now in a few words", () => {
