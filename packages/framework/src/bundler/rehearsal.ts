@@ -39,6 +39,8 @@ const PRACTICE_CALLS = 3;
 /** A practice call takes about half a second, nearly all of it LiveKit's fixed wait at a call's end.
  * One that hangs must not keep the runner from saying ready. */
 const PRACTICE_TIMEOUT_MS = 20_000;
+/** How long a call that was given up may take to hang up, so that it is not saved with the runner. */
+const HANG_UP_MS = 2_000;
 const LINE = "Hello, how can I help you today?";
 const FRAME_MS = 20;
 
@@ -144,37 +146,48 @@ class PracticeEars extends stt.STT {
   }
 }
 
-async function practiceCall(vad: VAD): Promise<void> {
+/** Rejects once the practice is given up. */
+function givenUp(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+async function practiceCall(vad: VAD, signal: AbortSignal): Promise<void> {
   const socket = new PracticeSocket();
   const relay = await openRelayCall("curb-relay+ws://practice", "practice", {
     connect: () => socket as unknown as WebSocket,
   });
-  const runtime = new AgentSiteRuntime(createElement(Agent, null, createElement(SystemPrompt, null, "Greet the caller.")));
-  const answer = { text: LINE, toolCalls: [] };
-  const session = new AgentSession(runtime, async () => answer, {
-    streamLlm: async function* () {
-      yield { delta: LINE, text: LINE };
-      return answer;
-    },
-  });
-  const call = await startVoiceAgent({
-    room: relay.room,
-    roomName: relay.name,
-    bundle: { runtime, session },
-    client: { bind: () => {}, detach: () => {} },
-    firstTurn: "agent",
-    providers: {
-      stt: new PracticeEars(),
-      tts: new tts.StreamAdapter(new PracticeVoice(), new tokenize.basic.SentenceTokenizer()),
-      descriptors: runtime.settings.current(),
-    },
-    vad,
-  });
   try {
-    socket.microphone(100);
-    await socket.lineSaid;
+    const runtime = new AgentSiteRuntime(createElement(Agent, null, createElement(SystemPrompt, null, "Greet the caller.")));
+    const answer = { text: LINE, toolCalls: [] };
+    const session = new AgentSession(runtime, async () => answer, {
+      streamLlm: async function* () {
+        yield { delta: LINE, text: LINE };
+        return answer;
+      },
+    });
+    const call = await startVoiceAgent({
+      room: relay.room,
+      roomName: relay.name,
+      bundle: { runtime, session },
+      client: { bind: () => {}, detach: () => {} },
+      firstTurn: "agent",
+      providers: {
+        stt: new PracticeEars(),
+        tts: new tts.StreamAdapter(new PracticeVoice(), new tokenize.basic.SentenceTokenizer()),
+        descriptors: runtime.settings.current(),
+      },
+      vad,
+    });
+    try {
+      socket.microphone(100);
+      await Promise.race([socket.lineSaid, givenUp(signal)]);
+    } finally {
+      await call.close();
+    }
   } finally {
-    await call.close();
     await relay.disconnect();
   }
 }
@@ -188,27 +201,30 @@ export const SNAPSHOT_SAVE_VAR = "CURB_RUNTIME_SNAPSHOT_SAVE";
  */
 export async function rehearse(
   warm: Pick<WarmVoiceRunner, "vad" | "settings">,
-  options: { call?: (vad: VAD) => Promise<void>; timeoutMs?: number } = {},
+  options: { call?: (vad: VAD, signal: AbortSignal) => Promise<void>; timeoutMs?: number } = {},
 ): Promise<void> {
   // An `<Agent s2s>` call takes another path, which needs its provider.
   if (warm.settings === null) return;
   const call = options.call ?? practiceCall;
   const timeoutMs = options.timeoutMs ?? PRACTICE_TIMEOUT_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`not done after ${timeoutMs} ms`)), timeoutMs);
-  });
-  const practise = async () => {
-    for (let done = 0; done < PRACTICE_CALLS; done += 1) await call(warm.vad);
-  };
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(new Error(`not done after ${timeoutMs} ms`)), timeoutMs);
+  let hangUpTimer: ReturnType<typeof setTimeout> | undefined;
   const unmute = muteInfoLogs();
   const traceAgain = silenceLiveKitTracer();
+  const practice = context.with(context.active().setValue(SUPPRESS_TRACING, true), async () => {
+    for (let done = 0; done < PRACTICE_CALLS && !giveUp.signal.aborted; done += 1) await call(warm.vad, giveUp.signal);
+  });
   try {
-    await Promise.race([context.with(context.active().setValue(SUPPRESS_TRACING, true), practise), timedOut]);
+    await Promise.race([practice, givenUp(giveUp.signal)]);
   } catch (error) {
     logError("voice", `the practice call before ready failed: ${error instanceof Error ? error.message : String(error)}`);
+    // The memory is saved at `ready`: a call still up then would be in every restored runner.
+    const waited = new Promise<void>((resolve) => (hangUpTimer = setTimeout(resolve, HANG_UP_MS)));
+    await Promise.race([practice.catch(() => {}), waited]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(hangUpTimer);
     traceAgain();
     unmute();
   }

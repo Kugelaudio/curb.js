@@ -1,4 +1,4 @@
-import { initializeLogger, telemetry } from "@livekit/agents";
+import { initializeLogger, telemetry, voice } from "@livekit/agents";
 import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -47,6 +47,33 @@ describe("rehearse", () => {
       expect.stringContaining("no voice"),
       expect.stringContaining("not done after 10 ms"),
     ]);
+  });
+
+  it("hangs up a call it gives up before the runner becomes ready, and starts no other", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    let hungUp = false;
+    const call = vi.fn(async (_vad: unknown, signal: AbortSignal) => {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      hungUp = true;
+      throw new Error("late");
+    });
+    await rehearse(warm(), { call, timeoutMs: 10 });
+    expect(hungUp).toBe(true);
+    expect(call).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("unhandledRejection", unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("closes the real call when it runs out of time in the middle of one", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const close = vi.spyOn(voice.AgentSession.prototype, "close");
+    await rehearse(warm(), { timeoutMs: 60 });
+    expect(error.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining("not done after 60 ms")]);
+    expect(close).toHaveBeenCalled();
   });
 
   it("does not practise for a speech-to-speech agent, whose calls take another path", async () => {
