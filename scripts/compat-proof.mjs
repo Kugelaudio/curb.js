@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// The key of one compat job (compat-nightly.yml and publish.yml run the same three), and whether it
-// is already green: `node scripts/compat-proof.mjs linux|macos|windows` writes `key` and `proven`.
+// The key of one compat-nightly.yml job, and whether it is already green:
+// `node scripts/compat-proof.mjs linux|macos|windows` writes `key` and `proven`.
 // The key is a hash of the files the job's suites read, the Node version and the runner's image, so
 // the job runs again when any of them changes. A green job uploads an artifact `pass-<key>`, as
 // test.yml's checks do (ci-key.mjs). Only the scheduled nightly skips on one (CURB_PROOFS=off
-// otherwise): the release and a dispatch always run.
+// otherwise): a dispatch always runs.
 
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -24,7 +24,6 @@ export const COMPAT_SUITES = {
 /** What decides how the jobs run, whatever their suites read. */
 export const COMPAT_FILES = [
   ".github/workflows/compat-nightly.yml",
-  ".github/workflows/publish.yml",
   "scripts/compat-proof.mjs",
   "scripts/install-tested-packages.mjs",
 ];

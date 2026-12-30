@@ -47,6 +47,7 @@ import { pathToFileURL } from "node:url";
 import { initializeLogger, voice, type VAD } from "@livekit/agents";
 import { ParticipantKind } from "@livekit/rtc-node";
 import * as silero from "@livekit/agents-plugin-silero";
+import { openingLineAhead } from "../../../config.js";
 import type { AgentSessionBundle } from "../../connection.js";
 import type { VoiceCallRoom } from "../call-room.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
@@ -62,6 +63,7 @@ import { isPhoneCall } from "../../../phone-call.js";
 import { AGENT_FIRST_TURN_PROMPT, createCallOpening, runOpeningStep } from "./call-opening.js";
 import { EMPTY_ROOM_GRACE_MS, createCallerWatchdog } from "./caller-watchdog.js";
 import { createEchoGuard, VAD_INTERRUPTION_MS } from "./echo-guard.js";
+import { createGuardTrace } from "../guard-trace.js";
 import { bothGuards, createNoiseGuard, type NoiseGuardOptions } from "./noise-guard.js";
 import { createSilenceFollowup, skipFollowupDelayMs } from "./silence-followup.js";
 import type {
@@ -81,6 +83,7 @@ import { traceCall } from "../call-tracing.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
 import { tellCallerCallFailed, watchFailedCall } from "./failed-call.js";
+import { KugelTTS } from "./kugel-tts-plugin.js";
 import { createTransferAudio, synthesizedFrames } from "./transfer-audio.js";
 import { reportVoiceLatencies } from "./latency.js";
 import { watchFirstAgentAudio, type StartedReply } from "./first-audio.js";
@@ -279,6 +282,9 @@ async function startCascadedCall(
   const pendingTyped: string[] = [];
 
   const { stt, tts } = initialProviders;
+  // Words known already, so their audio can be ready before the caller is.
+  const lineAhead = tts instanceof KugelTTS ? openingLineAhead(options.firstTurn) : null;
+  if (lineAhead !== null && bundle.session.messages.length === 0) (tts as KugelTTS).prepare(lineAhead);
   const vad = options.vad ?? (await loadSileroVad());
 
   const room = options.room;
@@ -412,6 +418,8 @@ async function startCascadedCall(
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
+        // Joins the call's other timing records: same call id and clock (guard-trace.ts).
+        ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
       });
     } finally {
@@ -425,7 +433,11 @@ async function startCascadedCall(
   // A browser that changes its audio route lets pieces of the agent's own voice through for a
   // moment; they are not the caller. See echo-guard.ts.
   const noiseGuard = options.noiseGuard ?? env.VOICE_NOISE_GUARD === "1";
+  const guardTrace = createGuardTrace();
+  room.setGuardTrace?.(guardTrace);
+  guardTrace?.("call_start", { room: room.name });
   const echoGuard = createEchoGuard({
+    trace: guardTrace,
     playout: {
       // Not what may not be interrupted, the greeting above all.
       hold: () => currentSpeech()?.allowInterruptions === true && room.holdReply?.() === true,
@@ -439,7 +451,7 @@ async function startCascadedCall(
   // (noise-guard.ts).
   // What it hears over a reply goes on that reply's audio, for the call's record.
   const noise = noiseGuard
-    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words))
+    ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words), guardTrace)
     : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 

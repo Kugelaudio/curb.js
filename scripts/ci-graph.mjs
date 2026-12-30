@@ -259,17 +259,35 @@ export function testFiles(tracked = trackedFiles()) {
  * tar to set up its fixture is still a unit test. */
 const STARTS_NODE = /process\.execPath|\bfork\(|worker_threads|new Worker\(|bin\/curb/;
 /** ...with a call that starts it, not only a mention. */
-const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|new Worker\(/;
+const STARTS_PROCESS = /\b(spawn|spawnSync|execFile|execFileSync|fork)\(|promisify\(execFile\)|new Worker\(/;
 
 /** Tests that run in the release only, by decision, for what they run. */
 export const RELEASE_ONLY_TESTS = {
   [`${PACKAGE}src/server/voice/s2s/s2s-call.test.tsx`]: "the real voice host over sockets and timers (about 45 s); back-office, call-record, instructions and unavailable-line test its logic on pull requests",
   [`${PACKAGE}src/cli/test-host.test.ts`]: "curb test on the project's real host",
   [`${PACKAGE}src/bundler/declarations.test.ts`]: "its helper starts the CLI",
+  [`${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`]: "calls played in real time (about 20 s); echo-guard, echo-matcher and echo-canceller test the echo logic on every pull request",
+  [`${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`]: "calls played in real time (about 19 s); noise-guard, echo-guard and reply-cut test the logic on every pull request",
+  [`${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`]: "calls played in real time (about 14 s); noise-guard, echo-guard and reply-cut test the logic on every pull request",
+};
+
+const VOICE = `${PACKAGE}src/server/voice/livekit-host/`;
+// Every call hears both guards: the guards, what they import, and where they are wired into the call.
+const GUARDS = `${VOICE}(echo-(guard|matcher|canceller)|turn-boundary|noise-guard|reply-audio|reply-cut|host)\\.ts$`;
+const RELAY_ROOM = `${PACKAGE}src/server/voice/relay-host/relay-call-room\\.ts$`;
+const AUDIO_FIXTURES = `${PACKAGE}src/test-fixtures/(relay-voice|synthetic-voice)`;
+const ECHO_CALLS = [GUARDS, RELAY_ROOM, AUDIO_FIXTURES, `${VOICE}echo-session\\.test`];
+const NOISY_CALLS = [GUARDS, RELAY_ROOM, AUDIO_FIXTURES, `${PACKAGE}src/test-fixtures/noisy-`, `${VOICE}noisy-microphone`];
+/** Release-only tests a pull request runs all the same when it changes what they are about: the code
+ * under test, the sounds they are made of, or the test itself. Any other change waits for the release. */
+export const RUNS_ON_CHANGE = {
+  [`${VOICE}echo-session.test.tsx`]: new RegExp(`^(${ECHO_CALLS.join("|")})`),
+  [`${VOICE}noisy-microphone-browser.test.tsx`]: new RegExp(`^(${NOISY_CALLS.join("|")})`),
+  [`${VOICE}noisy-microphone-phone.test.tsx`]: new RegExp(`^(${NOISY_CALLS.join("|")})`),
 };
 
 /** Tests whose answer is the same on every system and Node version, and that take seconds each: CI
- * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's suites job).
+ * runs them once, on Linux with the Node floor (test.yml's Linux job and publish.yml's verify job).
  * macOS and Windows also leave out the unit tests that use no system API (usesSystem below). So list a
  * file here only when that rule misses it, and nothing it tests touches paths, processes, signals or
  * native code, or the test named beside it covers that part. */
@@ -282,8 +300,11 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-browser.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/noisy-microphone-phone.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/echo-guard.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-canceller.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/echo-matcher.test.ts`,
   `${PACKAGE}src/server/voice/livekit-host/echo-session.test.tsx`,
   // Wire protocols and retry timers against fake services in the test's own process.
+  `${PACKAGE}src/server/voice/livekit-host/failed-call-session.test.tsx`,
   `${PACKAGE}src/server/voice/s2s/s2s-call.test.tsx`,
   `${PACKAGE}src/server/voice/livekit-host/kugel-stt-plugin.test.ts`,
   `${PACKAGE}src/server/voice/kugel-tts.test.ts`,
@@ -295,6 +316,20 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/cli/build-your-own.test.ts`,
   // The exported names, read from the sources by TypeScript.
   `${PACKAGE}src/public-api.test.ts`,
+  // Repository layout and React SSR preview checks that import preview UI packages (lucide-react);
+  // OS-independent, so CI runs them once on Linux while Windows/macOS trim preview-only packages.
+  `${PACKAGE}src/blocks/blocks.test.ts`,
+  `${PACKAGE}src/preview/problems.test.tsx`,
+  // In-memory voice/session state machines, MCP snapshot/fake-server tests, and esbuild plugin
+  // source transforms that exercise no OS-specific behavior.
+  `${PACKAGE}src/bundler/merge-frames-plugin.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/leave-call-session.test.tsx`,
+  `${PACKAGE}src/server/voice/livekit-host/transfer-audio.test.ts`,
+  `${PACKAGE}src/server/voice/livekit-host/warm-consult-session.test.ts`,
+  `${PACKAGE}src/agent-session-resilience.test.tsx`,
+  `${PACKAGE}src/testing/mcp-snapshot-hermetic.test.tsx`,
+  `${PACKAGE}src/testing/project-host-mcp.test.ts`,
+  `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
 ];
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the
@@ -330,7 +365,7 @@ const NOT_ON_MACOS = `${PACKAGE}src/bundler/layered-build.test.ts`;
 
 /** The tests a CI run leaves to another one, so each runs where it can fail and not on every machine.
  * Linux with the Node floor runs every unit test, and leaves the integration tests to Linux on Node 24
- * and to macOS and Windows on the floor: a release and the nightly run all four. The others leave it
+ * and to macOS and Windows on the floor (compat-nightly.yml runs all three). The others leave it
  * LINUX_TESTS, macOS and Windows also every unit test that uses no system API, and macOS NOT_ON_MACOS. Outside CI a run
  * is somebody's own and leaves out nothing. */
 export function leftToOthers({ ci = Boolean(process.env.GITHUB_ACTIONS), platform = process.platform, node = process.versions.node } = {}) {

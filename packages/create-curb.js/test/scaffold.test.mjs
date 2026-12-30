@@ -2,7 +2,8 @@
 // generated tree. A hosted deploy refuses any symbolic link in the source, so the tree
 // an unchanged project starts from must contain none.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   cpSync,
   existsSync,
@@ -19,8 +20,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { after } from "node:test";
 import { textTest } from "./linux-only.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
 const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
@@ -29,12 +32,24 @@ const template = join(templates, "default");
 const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena", nova: "Nova", milo: "Milo", lane: "Lane" };
 const ALL_TEMPLATES = ["default", ...Object.keys(BUSINESS_TEMPLATES)].map((name) => join(templates, name));
 
+const sharedRoots = [];
+const sharedProjects = new Map();
+after(() => {
+  for (const root of sharedRoots) rmSync(root, { recursive: true, force: true });
+});
+
 function scaffold(t, flags = []) {
+  // The tests of a template, or of no flags, only read the tree: each is scaffolded once and shared.
+  const shared = flags.length === 0 || (flags.length === 2 && flags[0] === "--template");
+  const key = flags.join(" ");
+  if (shared && sharedProjects.has(key)) return sharedProjects.get(key);
   const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  if (shared) sharedRoots.push(root);
+  else t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, "app");
   const result = run(root, [project, ...flags]);
   assert.equal(result.status, 0, result.stderr);
+  if (shared) sharedProjects.set(key, project);
   return project;
 }
 
@@ -518,48 +533,55 @@ textTest("a project pinned by file: to a curb.js other than the one beside this 
   assert.doesNotMatch(readFileSync(join(project, "AGENTS.md"), "utf8"), /model: "auto"/);
 });
 
-test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", (t) => {
+test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-relative-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const model = (cwd, project, spec) => {
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+  const model = async (cwd, project, spec) => {
+    await execFileAsync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd,
       env: { PATH: process.env.PATH, HOME: root },
       encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
     return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
   };
   // From the framework's parent directory "file:framework" is the framework beside this copy;
   // from the new project it is a path that holds no curb.js.
   const parent = dirname(localFramework);
-  assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
   const project = join(root, "near");
   const linkedFramework = join(root, "linked-curb");
   symlinkSync(localFramework, linkedFramework, "junction");
-  assert.equal(model(root, project, `file:${relative(project, linkedFramework)}`), "auto");
+  const [awayModel, nearModel] = await Promise.all([
+    model(parent, join(root, "away"), "file:framework"),
+    model(root, project, `file:${relative(project, linkedFramework)}`),
+  ]);
+  assert.equal(awayModel, "qwen3.8-27b");
+  assert.equal(nearModel, "auto");
 });
 
-test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
+test("a file:~/ pin is read from the home directory, as npm reads it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   symlinkSync(localFramework, join(home, "curb"), "junction");
-  const model = (spec) => {
+  // npm drops the dot segments first, which here leaves a directory beside the new project.
+  mkdirSync(join(home, "projects"), { recursive: true });
+  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
+  const model = async (spec) => {
     const project = join(home, "projects", spec.replace(/\W/g, "-"));
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+    await execFileAsync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd: home,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
     return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
   };
-  assert.equal(model("file:~/curb"), "auto");
-  assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
-  // npm drops the dot segments first, which here leaves a directory beside the new project.
-  mkdirSync(join(home, "projects"), { recursive: true });
-  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
-  assert.equal(model("file:~/../../curb"), "auto");
+  const [curb, older, dotted] = await Promise.all([
+    model("file:~/curb"),
+    model("file:~/older-curb"),
+    model("file:~/../../curb"),
+  ]);
+  assert.equal(curb, "auto");
+  assert.equal(older, "qwen3.8-27b");
+  assert.equal(dotted, "auto");
 });
 
 textTest("--model auto with another curb.js version is refused, naming the models it can take", () => {
@@ -762,6 +784,15 @@ textTest("Milo and Lane open every call by saying they are an AI and their devic
     const opening = agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "";
     assert.match(opening, /\bAI\b/, name);
     assert.match(opening, /pretend until real ones are connected/, name);
+  }
+});
+
+// A greeting the model writes makes every call wait for a model reply before the first word.
+textTest("every starter opens with a fixed line that says it is an AI", () => {
+  for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
+    const agent = readFileSync(join(templates, name, "src/agent/agent.tsx"), "utf8");
+    assert.match(agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "", /\bAI\b/, name);
+    assert.doesNotMatch(agent, /Greet the (user|caller)/, name);
   }
 });
 

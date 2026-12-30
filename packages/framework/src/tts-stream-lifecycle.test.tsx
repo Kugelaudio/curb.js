@@ -314,4 +314,128 @@ describe("TTS stream lifecycle", () => {
       await session.close();
     }
   });
+
+  describe("the opening line made ahead", () => {
+    /** A voice service that answers every text with one 40 ms chunk, or refuses the first text. */
+    async function service(options: { refuseFirst?: boolean } = {}) {
+      const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await once(wss, "listening");
+      const texts: string[] = [];
+      const cancelled: unknown[] = [];
+      let refused = false;
+      wss.on("connection", (socket) => {
+        socket.on("message", (data) => {
+          const frame = JSON.parse(data.toString()) as Record<string, unknown>;
+          if (typeof frame.text === "string" && frame.text.length > 0) {
+            texts.push(frame.text);
+            if (options.refuseFirst && !refused) {
+              refused = true;
+              socket.send(JSON.stringify({ context_id: frame.context_id, error: "Voice unavailable" }));
+              return;
+            }
+            socket.send(JSON.stringify({
+              context_id: frame.context_id,
+              audio: Buffer.alloc(24000 * 2 * 0.04).toString("base64"),
+              word_timestamps: [{ word: "Hello", start_ms: 0, end_ms: 40 }],
+            }));
+          }
+          if (frame.immediate) cancelled.push(frame.context_id);
+          else if (frame.close_context) socket.send(JSON.stringify({ context_id: frame.context_id, context_closed: true }));
+        });
+      });
+      const engine = new KugelTTS(config((wss.address() as { port: number }).port));
+      const close = async () => {
+        await engine.close();
+        await new Promise<void>((resolve) => wss.close(() => resolve()));
+      };
+      return { engine, texts, cancelled, close };
+    }
+
+    async function say(engine: KugelTTS, ...chunks: string[]) {
+      const stream = engine.stream();
+      for (const chunk of chunks) stream.pushText(chunk);
+      stream.endInput();
+      let frames = 0;
+      let words = 0;
+      for await (const audio of stream) {
+        if (audio === tts.SynthesizeStream.END_OF_STREAM) break;
+        frames += 1;
+        words += audio.timedTranscripts?.length ?? 0;
+      }
+      return { frames, words, error: stream.error };
+    }
+
+    it("is asked for before a reply says it, and that reply plays it", async () => {
+      const { engine, texts, close } = await service();
+      try {
+        engine.prepare("Hello caller. How can I help?");
+        await vi.waitFor(() => expect(texts).toEqual(["Hello caller. How can I help?"]));
+        expect(await say(engine, "Hello caller. ", "How can I help?")).toEqual({ frames: 2, words: 1, error: undefined });
+        expect(texts).toHaveLength(1);
+        // Once only: the same words later are a new reply.
+        expect((await say(engine, "Hello caller. How can I help?")).frames).toBe(2);
+        expect(texts).toHaveLength(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it("plays a line taken over before any of its audio arrived", async () => {
+      const { engine, texts, close } = await service();
+      try {
+        engine.prepare("Hello caller.");
+        expect((await say(engine, "Hello caller.")).frames).toBe(2);
+        expect(texts).toEqual(["Hello caller."]);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each([
+      { name: "other words", chunks: ["Good ", "evening."], sent: ["Good ", "evening."] },
+      { name: "the same start", chunks: ["Hello ", "there."], sent: ["Hello there."] },
+      { name: "only its start", chunks: ["Hello "], sent: ["Hello "] },
+    ])("is dropped when the first reply says $name", async ({ chunks, sent }) => {
+      const { engine, texts, cancelled, close } = await service();
+      try {
+        engine.prepare("Hello caller.");
+        await vi.waitFor(() => expect(texts).toHaveLength(1));
+        expect((await say(engine, ...chunks)).frames).toBeGreaterThan(0);
+        expect(texts).toEqual(["Hello caller.", ...sent]);
+        expect(engine.preparedLine).toBeNull();
+        expect(cancelled.length).toBeLessThanOrEqual(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it("is synthesized when it is said if making it ahead failed", async () => {
+      const { engine, texts, close } = await service({ refuseFirst: true });
+      const onError = vi.fn();
+      engine.on("error", onError);
+      try {
+        engine.prepare("Hello caller.");
+        await vi.waitFor(() => expect(engine.preparedLine).toBeNull());
+        expect(await say(engine, "Hello caller.")).toEqual({ frames: 2, words: 1, error: undefined });
+        expect(texts).toEqual(["Hello caller.", "Hello caller."]);
+        expect(onError).not.toHaveBeenCalled();
+      } finally {
+        await close();
+      }
+    });
+
+    it("is not taken by an announcement beside the call", async () => {
+      const { engine, texts, close } = await service();
+      try {
+        engine.prepare("Hello caller.");
+        for await (const _ of engine.synthesizeForPlayback("Hello caller.")) {
+          // Drain.
+        }
+        expect(texts).toHaveLength(2);
+        expect(engine.preparedLine).not.toBeNull();
+      } finally {
+        await close();
+      }
+    });
+  });
 });

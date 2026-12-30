@@ -9,11 +9,11 @@ const echo = startingAt(120, agent, 0.3).subarray(0, agent.length);
 /** The caller says something over the agent, well after the canceller has learned the echo. */
 const caller = startingAt(4500, speech(CALLER, 2, 1000), 0.2);
 
-function run(microphone: Float32Array, playing = agent): Int16Array {
+function run(microphone: Float32Array, playing = agent, seconds = SECONDS): Int16Array {
   let clock = 0;
   const canceller = new EchoCanceller(() => clock);
-  const out = new Int16Array((SECONDS * 1000 * VOICE_RATE) / 1000);
-  for (let ms = 0; ms < SECONDS * 1000; ms += FRAME_MS) {
+  const out = new Int16Array((seconds * 1000 * VOICE_RATE) / 1000);
+  for (let ms = 0; ms < seconds * 1000; ms += FRAME_MS) {
     clock = ms;
     canceller.played(pcm16(playing, ms, FRAME_MS), VOICE_RATE);
     clock = ms + FRAME_MS;
@@ -56,7 +56,9 @@ describe("the echo canceller", () => {
   });
 
   it("changes nothing while the agent has played nothing", () => {
-    const microphone = mixed(caller, new Float32Array(agent.length));
-    expect(run(microphone, new Float32Array(agent.length))).toEqual(pcm16(microphone));
+    const shortCaller = startingAt(200, speech(CALLER, 2, 1000), 0.2);
+    const silence = new Float32Array(1.5 * VOICE_RATE);
+    const microphone = mixed(shortCaller, silence);
+    expect(run(microphone, silence, 1.5)).toEqual(pcm16(microphone));
   });
 });

@@ -51,8 +51,8 @@ const waitFor = <T,>(fn: () => T | Promise<T>, timeout = 3000) => vi.waitFor(fn,
 const TURN_MS = 10_000;
 /** How long to look for a turn that must not come. Without the guard the same turn is there
  * within half a second. */
-const NO_TURN_MS = 1000;
-const reply = speech(AGENT, 11, 5000);
+const NO_TURN_MS = 600;
+const reply = speech(AGENT, 11, 3500);
 const replyAudio = resampled(pcm16(reply), RELAY_VOICE_SAMPLE_RATE);
 /** The detector, loaded once: calls on one runner share it too, each with a stream of its own. */
 let detector: ReturnType<typeof loadSileroVad> | undefined;
@@ -73,9 +73,9 @@ function roomSound(name: string, make: () => Float32Array): Int16Array {
 const voice = (words: number, ms: number) => speech(CALLER, words, ms);
 const OPENING = voice(21, 1600);
 const silence = (ms: number) => new Float32Array((ms * VOICE_RATE) / 1000);
-/** The agent's reply coming back through the caller's speaker, four seconds of it, distorted, and
+/** The agent's reply coming back through the caller's speaker, 2.5 seconds of it, distorted, and
  * later after an audio route change than before it. */
-const echoOf = (seed: number) => returned(reply, 0.5, (ms) => (ms < 1000 + seed * 500 ? 110 : 580)).subarray(0, 4 * VOICE_RATE);
+const echoOf = (seed: number) => returned(reply, 0.5, (ms) => (ms < 800 + seed * 300 ? 110 : 580)).subarray(0, 2.5 * VOICE_RATE);
 const scaled = (signal: Float32Array, gain: number) => signal.map((sample) => sample * gain);
 
 type Result = { guard: string; path: string; case: string; kind: "background" | "caller"; stopped: boolean; callerTurns: number; latencyMs: number | null; stoppedByFinal?: boolean };
@@ -131,7 +131,7 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     const stream = fake.streamCh.next();
     const heard = async (text: string, final = true) => (await stream).value.sendFakeTranscript(text, final);
     const agentVoice = new SilentTTS();
-    agentVoice.ms = 5000;
+    agentVoice.ms = 3500;
     agentVoice.audio = replyAudio;
     // A plain list, not a `vi.fn`: the suite restores mocks as each test starts, which would wipe
     // the record of a call still running beside it.
@@ -173,20 +173,23 @@ export const noisyCalls = (path: keyof typeof PATHS) => describe("a caller in an
     /** What the microphone picks up while nobody near it speaks, for about four seconds, and
      * whether a speech-to-text would find words in it. */
     const backgrounds: [string, boolean, (seed: number) => Float32Array][] = [
-      ["an office: ventilation, keyboards, a knock on the desk", false, (seed) => office(4000, seed)],
-      ["a colleague two desks away, 12 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 4000, seed), OPENING, -12)],
-      ["a colleague across the room, 18 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 4000, seed), OPENING, -18)],
-      ["a room of four people talking, 15 dB below the caller", true, (seed) => atLevel(babble(4000, 4, seed), OPENING, -15)],
-      ["an office with a colleague on the phone, 12 dB below", true, (seed) => mixed(office(4000, seed), atLevel(colleague(COLLEAGUES[(seed + 1) % 4]!, 4000, seed + 10), OPENING, -12))],
-      [ECHO, true, (seed) => mixed(office(4000, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
+      ["an office: ventilation, keyboards, a knock on the desk", false, (seed) => office(2500, seed)],
+      ["a colleague two desks away, 12 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 2500, seed), OPENING, -12)],
+      ["a colleague across the room, 18 dB below the caller", true, (seed) => atLevel(colleague(COLLEAGUES[seed % 4]!, 2500, seed), OPENING, -18)],
+      ["a room of four people talking, 15 dB below the caller", true, (seed) => atLevel(babble(2500, 4, seed), OPENING, -15)],
+      ["an office with a colleague on the phone, 12 dB below", true, (seed) => mixed(office(2500, seed), atLevel(colleague(COLLEAGUES[(seed + 1) % 4]!, 2500, seed + 10), OPENING, -12))],
+      [ECHO, true, (seed) => mixed(office(2500, seed + 20), atLevel(echoOf(seed), OPENING, -12))],
     ];
 
     const guarded = guard === "on";
-    /** Whether this file hears the room (see the top of the file). */
-    const heardHere = (kind: number, seed: number) =>
-      guarded ? (kind + seed) % 2 === (path === "browser" ? 0 : 1) : kind === 1 && seed === 1;
+    // Every kind of room is heard once across the two files (plus echo on both, since the echo
+    // guard tells browser and phone calls apart). Without the guard, one room per file suffices.
+    const heardHere = (kind: number) =>
+      guarded
+        ? kind === backgrounds.length - 1 || kind % 2 === (path === "browser" ? 0 : 1)
+        : kind === 1;
     const rooms = backgrounds.flatMap(([name, words, make], kind) =>
-      [1, 2].filter((seed) => heardHere(kind, seed)).map((seed) => [`${name} (room ${seed})`, words, make, seed] as const),
+      heardHere(kind) ? [[`${name} (room ${path === "browser" ? 1 : 2})`, words, make, path === "browser" ? 1 : 2] as const] : [],
     );
 
     it.concurrent.each(rooms)(

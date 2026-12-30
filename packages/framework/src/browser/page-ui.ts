@@ -1,8 +1,10 @@
 /**
- * The two things the browser dev page shows of its own, outside the preview: whether Claude
- * is connected to this tab (`relay.ts`), and the prompt for a secret Claude asked for
+ * The two things the browser dev page shows of its own, outside the preview: whether the person's
+ * assistant is connected to this tab (`relay.ts`), and the prompt for a secret it asked for
  * (`request_secret`), whose value goes into the project's `.env` in this browser and nowhere
  * else. Plain DOM, styled inline: the preview app's styles are not loaded for these.
+ *
+ * Any coding assistant can hold the link and the page is not told which, so no text names one.
  */
 
 import type { RelayState } from "./relay.js";
@@ -17,17 +19,17 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, style: string, t
 }
 
 const LABELS: Record<RelayState["kind"], string> = {
-  connecting: "Connecting to Claude…",
-  connected: "Claude is connected",
-  refused: "This link expired: ask Claude for a new one",
-  replaced: "Claude now works in another tab",
-  retrying: "Reconnecting to Claude…",
+  connecting: "Connecting to your assistant…",
+  connected: "Your assistant is connected",
+  refused: "This link expired: ask your assistant for a new one",
+  replaced: "Your assistant now works in another tab",
+  retrying: "Reconnecting to your assistant…",
 };
 
 /** What a session page (`session.ts`) says when it cannot get a link. */
 const SESSION_LABELS = {
   signInFailed: "Signing in did not open this project: reload the page to try again",
-  noLink: "Open this page from the link Claude gave you",
+  noLink: "Open this page from the link your assistant gave you",
 };
 
 const CONNECTED = "#7ee2a8";
@@ -37,8 +39,8 @@ let badge: HTMLElement | null = null;
 
 /**
  * The relay's state, or a session page's reason for having none, in a badge at the top centre.
- * While Claude is connected a soft border runs around the whole page as well, so this window
- * reads as the one Claude works in at a glance. Neither takes a click from the page under it.
+ * While the assistant is connected a soft border runs around the whole page as well, so this
+ * window reads as the one it works in at a glance. Neither takes a click from the page under it.
  */
 export function showRelayState(state: RelayState, session?: keyof typeof SESSION_LABELS): void {
   frame ??= document.body.appendChild(
@@ -84,11 +86,11 @@ function openPrompt(name: string): Promise<string | null> {
     );
     const form = element("form", "display:grid;gap:12px;margin:0");
     form.method = "dialog";
-    const title = element("strong", "font-size:15px", `Claude asks for ${name}`);
+    const title = element("strong", "font-size:15px", `Your assistant asks for ${name}`);
     const note = element(
       "p",
       "margin:0;color:#555",
-      "The value is saved in this browser's .env for this project and reaches only the agent running here. Claude never sees it.",
+      "The value is saved in this browser's .env for this project and reaches only the agent running here. Your assistant never sees it.",
     );
     const input = element("input", "font:inherit;padding:8px 10px;border:1px solid #bbb;border-radius:8px");
     input.type = "password";

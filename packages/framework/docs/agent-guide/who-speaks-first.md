@@ -39,6 +39,10 @@ firstTurn: {
 },
 ```
 
+With a KugelAudio voice, a line that needs no session info (fixed words, or a function that takes
+no argument) is synthesized before the caller has joined, so it can play as soon as they have. A
+function that takes the session info is synthesized once the caller is there.
+
 `client.*` is what the web page the agent is embedded in says about itself
 (the event it advertises, the campaign it came from). It is untrusted input
 from that page, like a form field: use it to choose words, never to decide

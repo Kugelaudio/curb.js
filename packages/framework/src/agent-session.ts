@@ -54,7 +54,7 @@ import { closeAbandonedStream, llmTimeoutFromEnv, LlmTimeoutError, untilAborted 
 import { isProviderRefusal } from "./llm/resilience.js";
 import { LlmTrace } from "./llm/trace.js";
 import { TurnQueue } from "./llm/turn-queue.js";
-import { TurnSpeech } from "./llm/turn-speech.js";
+import { type SpeechTrace, TurnSpeech } from "./llm/turn-speech.js";
 import { callStaysOpenAfter, namedToolNote } from "./llm/follow-through.js";
 import {
   END_CALL_TOOL_NAME,
@@ -151,6 +151,9 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
+  /** Records when each model request of this turn was sent, answered and said, without
+   * any words. Off by default. */
+  voiceTrace?: SpeechTrace;
 };
 
 const DEFAULT_MAX_STEPS = 8;
@@ -165,6 +168,11 @@ type TurnOutcome = { reply: string; error?: AgentTurnError };
 /** A tool call that ran, as a turn reports it: whether it succeeded, what the model was answered,
  * how long it took, and the skill it opened or left. */
 type ExecutedCall = { toolCall: AgentToolCallRecord; ok: boolean; result: ToolResult; durationMs?: number; skill?: SkillChange };
+
+/** `trace` with the turn and the model request its records belong to. */
+function stepTrace(trace: SpeechTrace | undefined, turn: number, step: number): SpeechTrace | undefined {
+  return trace && ((event, fields) => trace(event, { turn, step, ...fields }));
+}
 
 /**
  * Surface-agnostic agent turn loop. Owns the conversation transcript and the
@@ -641,6 +649,7 @@ export class AgentSession {
       let steps = 0;
       let retriedEmpty = false;
       let retriedLeak = false;
+      let requests = 0;
       while (true) {
         controller.signal.throwIfAborted();
         // The agent left the call (a warm transfer put the caller through): the conversation
@@ -658,11 +667,14 @@ export class AgentSession {
         const signal = controller.signal;
         const request: AgentRunRequest = { ...built, signal };
         stepCall = this.llmLog.sent(request);
+        requests += 1;
+        const trace = stepTrace(options.voiceTrace, arrival, requests);
         // Only speech is kept from saying tool names: a typed reply may write one.
-        speech.startStep(options.spoken === true ? request.tools.map((tool) => tool.name) : []);
+        speech.startStep(options.spoken === true ? request.tools.map((tool) => tool.name) : [], trace);
+        trace?.("llm_request", { toolsOffered: request.tools.length });
         unrecorded = true;
         const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
-        let response: AgentRunResponse;
+        let response: AgentRunResponse | undefined;
         const early = steps === 0 && streaming ? this.takeEarly(request) : null;
         try {
           response =
@@ -675,6 +687,7 @@ export class AgentSession {
               : await untilAborted(this.llm(request), signal);
         } finally {
           clearTimeout(timer);
+          trace?.("llm_step_end", { completed: response !== undefined, toolCalls: response?.toolCalls.length ?? null });
         }
 
         if (!response.text.trim() && response.toolCalls.length === 0 && !speech.stepText) {

@@ -147,7 +147,7 @@ export function App() {
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
-        You are Lena, the booking agent of Birch Street Studio, a hair and beauty studio.
+        You are Lena, the AI booking agent of Birch Street Studio, a hair and beauty studio.
 
         You can:
         - book an appointment for a haircut, coloring, styling or a manicure,
@@ -156,8 +156,7 @@ export function App() {
 
         Slots exist only in list_free_slots, and a booking exists only after book_appointment answered: never name a free time you did not get from the tool, and never say something is booked before it answered. Before booking, read service, day, time and name back and wait for a yes.
 
-        Greet the caller as Lena from Birch Street Studio and tell them you are an AI assistant.
-        Ask what they would like to book. Be warm and brief: one or two sentences per reply, because the caller listens.
+        Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       {/* Each link's routing description is the target skill's meta.description. */}
       <Skills>
@@ -170,8 +169,8 @@ export function App() {
 
 export const agent = defineAgent({
   app: App,
-  // Voice calls open with Lena's greeting; "user" waits for the caller instead.
-  firstTurn: "agent",
+  // The exact opening line; no model call. "agent" would let the model word it, "user" waits for the caller.
+  firstTurn: { say: () => "Birch Street Studio, this is Lena, the AI assistant. What would you like to book?" },
   // The calendar works in UTC dates. Set the zone your studio is in, so "today" matches the caller.
   // timeZone: "Europe/Berlin",
   preview: {

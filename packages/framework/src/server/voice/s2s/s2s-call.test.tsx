@@ -407,13 +407,16 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   });
 
   callIt("keeps one caller line, and one in the record, when the model sends the line again as it grows", async () => {
-    const { model, said, record } = await call();
+    const { model, said, record, mic } = await call();
+    mic.speaking = true;
     model.callerSays("A table for four");
     await until(() => said("user").includes("A table for four"), "the first part was recorded", 8_000);
-    model.callerSays("A table for four at eight");
+    model.callerSays("A table for four at eight", { gapMs: 0 });
     await until(() => said("user").includes("A table for four at eight"), "the second part was recorded", 8_000);
-    model.callerSays("A table for four at eight thirty");
+    model.callerSays("A table for four at eight thirty", { gapMs: 0 });
     await until(() => said("user").includes("A table for four at eight thirty"), "the third part was recorded", 8_000);
+    mic.speaking = false;
+    await mic.waitQuiet();
     await model.say("Thanks, one moment.");
     await until(() => said("assistant").includes("Thanks, one moment."), "the model answered");
     expect(said("user")).toEqual(["A table for four at eight thirty"]);
@@ -424,12 +427,15 @@ describe.concurrent("a call on <Agent s2s>", { timeout: 12_000 }, () => {
   });
 
   callIt("reports a caller's turn the model heard in parts as one line, once the turn is over", async () => {
-    const { model, said, record } = await call();
+    const { model, said, record, mic } = await call();
+    mic.speaking = true;
     model.callerSays("A table for four");
     await until(() => said("user").includes("A table for four"), "the first part was recorded", 8_000);
-    model.callerSays("at eight thirty.");
+    model.callerSays("at eight thirty.", { gapMs: 0 });
     await until(() => said("user").includes("A table for four at eight thirty."), "the second part was recorded", 8_000);
     expect(record.turns).toEqual([]);
+    mic.speaking = false;
+    await mic.waitQuiet();
     await model.say("Thanks.");
     await until(() => said("assistant").includes("Thanks."), "the model answered");
     expect(record.turns.map((turn) => turn.text)).toEqual(["A table for four at eight thirty.", "Thanks."]);

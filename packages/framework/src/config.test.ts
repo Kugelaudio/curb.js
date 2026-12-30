@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineAgent, openingLineOf, type AgentDefinition } from "./config.js";
+import { defineAgent, openingLineAhead, openingLineOf, type AgentDefinition } from "./config.js";
 import { AgentAuthoringError, AUTHORING_DIAGNOSTIC_CODES } from "./authoring.js";
 import { kugelaudio } from "./providers.js";
 
@@ -177,5 +177,22 @@ describe("openingLineOf", () => {
     const { diagnostic } = thrown as AgentAuthoringError;
     expect(diagnostic.message).toBe("defineAgent({ firstTurn: { say } }) returned undefined instead of the opening line.");
     expect(diagnostic.fix).toContain("a page that sent no client.* info");
+  });
+});
+
+describe("openingLineAhead", () => {
+  it("knows fixed words and a function that takes no info", () => {
+    expect(openingLineAhead({ say: "Hello." })).toBe("Hello.");
+    expect(openingLineAhead({ say: () => "Hello." })).toBe("Hello.");
+  });
+
+  it("knows no line that reads the session info, fails, or is not there", () => {
+    expect(openingLineAhead({ say: (info) => `Hello ${String(info["caller.identity"])}.` })).toBeNull();
+    expect(openingLineAhead({ say: ({ "client.event": event }) => `Hello ${String(event)}.` })).toBeNull();
+    expect(openingLineAhead({ say: () => { throw new Error("no line"); } })).toBeNull();
+    expect(openingLineAhead({ say: () => " " })).toBeNull();
+    expect(openingLineAhead("agent")).toBeNull();
+    expect(openingLineAhead("user")).toBeNull();
+    expect(openingLineAhead(undefined)).toBeNull();
   });
 });
