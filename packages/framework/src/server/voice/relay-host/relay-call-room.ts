@@ -366,6 +366,7 @@ export async function openRelayCall(
     },
     holdReply: () => output?.hold() ?? false,
     releaseReply: () => output?.release(),
+    playAside: (frames) => output?.aside(frames) ?? { done: Promise.resolve(), cut: () => {} },
     // The relay publishes the track before it says it joined, so its name never comes later.
     agentAudioTrackSid: () => voiceTrackSid,
     agentAudioTrackPublished: async () => voiceTrackSid,

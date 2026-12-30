@@ -22,6 +22,7 @@ import type { AudioFrame } from "@livekit/rtc-node";
 import type { CallParticipant } from "./livekit-host/call-opening.js";
 import type { TransferAudioSink } from "./livekit-host/transfer-audio.js";
 import type { GuardTrace } from "./guard-trace.js";
+import type { Aside } from "./livekit-host/waiting-line.js";
 
 /** How a call opens its session: the agent, and what to do with a message typed into it. */
 export type CallSessionStart = {
@@ -75,5 +76,8 @@ export interface VoiceCallRoom {
   agentAudioTrackPublished?(): Promise<string | undefined>;
   /** The track a phone caller hears a transfer's announcement and ringback on. */
   publishTransferTrack(): Promise<TransferAudioSink>;
+  /** Plays `frames` on the agent's own voice, outside the reply the session is sending: a waiting
+   * line (`livekit-host/waiting-line.ts`). A room without it says none. */
+  playAside?(frames: AudioFrame[]): Aside;
   disconnect(): Promise<void>;
 }

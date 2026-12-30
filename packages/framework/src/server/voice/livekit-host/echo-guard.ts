@@ -108,6 +108,10 @@ export function createEchoGuard(options: {
   /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
    * frame the session hears must come through here once this is used. */
   microphone(frame: AudioFrame): AudioFrame;
+  /** `frame` is being played to the caller beside `output`, and may come back as it does. */
+  played(frame: AudioFrame): void;
+  /** What `played` was given and has not played yet will not. */
+  cutPlayed(): void;
 } {
   const now = options.now ?? (() => performance.now());
   const matcher = new EchoMatcher(now);
@@ -374,6 +378,15 @@ export function createEchoGuard(options: {
     },
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
+    played(frame) {
+      if (options.onPhone()) return;
+      matcher.played(frame.data, frame.sampleRate, frame.channels);
+      canceller?.played(frame.data, frame.sampleRate, frame.channels);
+    },
+    cutPlayed() {
+      matcher.cut();
+      canceller?.cut();
+    },
     transcript(event) {
       const final = event.type === stt.SpeechEventType.FINAL_TRANSCRIPT;
       const interim = event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT;

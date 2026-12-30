@@ -132,6 +132,13 @@ export type AgentProps = SiteElementProps &
      * Paths: `"tts.voice"`, `"tts.model"`, `"stt.language"`, `"llm"`.
      */
     adjustable?: Adjustable;
+    /**
+     * A short line while a spoken reply takes long, so the caller does not sit in silence. Off by
+     * default. `true` waits 1.5 s after the caller's last word, and 4 s of silence before each
+     * further line. Two lines, then one apology for the delay. No model request; the lines are not
+     * part of the conversation the model reads.
+     */
+    waitingLine?: boolean | { afterMs?: number; againAfterMs?: number };
   };
 
 export type SkillsProps = SiteElementProps;

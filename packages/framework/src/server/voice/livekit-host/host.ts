@@ -45,7 +45,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { initializeLogger, voice, type VAD } from "@livekit/agents";
-import { ParticipantKind } from "@livekit/rtc-node";
+import { ParticipantKind, type AudioFrame } from "@livekit/rtc-node";
 import * as silero from "@livekit/agents-plugin-silero";
 import type { AgentSessionBundle } from "../../connection.js";
 import type { VoiceCallRoom } from "../call-room.js";
@@ -73,6 +73,8 @@ import { createEndCallHangup, type SpokenReply } from "../end-call.js";
 import { ConversationClips } from "./clip-store.js";
 import { CurbLLMStub, CurbVoiceAgent, noPreemptiveGeneration } from "./curb-agent.js";
 import { voiceAgentClass, voiceSessionOptions } from "./pipeline.js";
+import { createWaitingLine } from "./waiting-line.js";
+import { waitingWording } from "./waiting-lines.js";
 import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
 import { attachWarmTransferHost } from "../../../blocks/transfer-call/warm.js";
@@ -309,6 +311,7 @@ async function startCascadedCall(
     participants: () => room.participants(),
     pause: () => {
       silence.cancel();
+      waitingLine?.hush();
       // The target is on the line: the ringback is over even before the outcome arrives.
       transferAudio.stop();
       const active = session;
@@ -404,13 +407,16 @@ async function startCascadedCall(
     const to = finalsSeen - 1;
     if (!typed && !synthetic) finalsConsumed = finalsSeen;
     try {
-      yield* bundle.session.runTurnStream(userText, {
+      const events = bundle.session.runTurnStream(userText, {
         spoken: true,
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
         ...(synthetic ? { kind: "synthetic" as const } : {}),
       });
+      // Only a caller who just spoke is waiting.
+      if (typed || synthetic) waitingLine?.hush();
+      yield* waitingLine && !typed && !synthetic ? waitingLine.watch(events, signal) : events;
     } finally {
       if (!typed && !synthetic && to >= from) {
         const ordinals = Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -443,6 +449,37 @@ async function startCascadedCall(
     ? createNoiseGuard(noiseGuard === true ? {} : noiseGuard, (level) => replyAudio.heard(level), (words) => echoGuard.heardWords(words), guardTrace)
     : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
+
+  // `<Agent waitingLine>`: a short line while a reply takes long (waiting-line.ts). Off, the
+  // default, there is none, and nothing of the call differs.
+  const waitingTimes = bundle.runtime.waitingLine();
+  const waitingLine = waitingTimes && room.playAside
+    ? createWaitingLine({
+        times: waitingTimes,
+        wording: () => waitingWording(bundle.runtime.settings.view()),
+        voice: () => providerSwitch.current().tts,
+        synthesize: async (text) => {
+          const frames: AudioFrame[] = [];
+          for await (const frame of synthesizedFrames(providerSwitch.current().tts, text)) frames.push(frame);
+          return frames;
+        },
+        play: (frames) => {
+          for (const frame of frames) echoGuard.played(frame);
+          const aside = room.playAside!(frames);
+          const cut = () => {
+            aside.cut();
+            echoGuard.cutPlayed();
+          };
+          return { done: aside.done, cut };
+        },
+        // Not to a transfer target, over a transfer's announcement or ringback, or to nobody.
+        blocked: () =>
+          handoff.handedOff() || transferAudio.busy() || session?.output.audioEnabled === false ||
+          callerSide(room.participants()).length === 0,
+        report: ({ name, data }) => options.reporter?.event(name, data),
+        log: (message) => logError("voice", `${options.roomName}: ${message}`),
+      })
+    : null;
 
   // Every agent of this call is built here: the first one, and one per provider swap.
   const VoiceAgent = voiceAgentClass(options.pipeline);
@@ -533,8 +570,15 @@ async function startCascadedCall(
     }
   });
   session.on(voice.AgentSessionEventTypes.UserStateChanged, (event) => {
-    if (event.newState === "speaking") silence.cancel();
+    if (event.newState === "speaking") {
+      silence.cancel();
+      waitingLine?.callerSpeaking();
+    } else if (event.oldState === "speaking") {
+      // When the caller's last word was, not when the pause after it was noticed.
+      waitingLine?.callerStopped(event.speechTimestamp ?? event.createdAt);
+    }
   });
+  session.on(voice.AgentSessionEventTypes.Close, () => waitingLine?.stop());
   // The opening line's reply, so the first-audio record can say whether the greeting was heard.
   let openingReply: StartedReply | null = null;
   watchFirstAgentAudio(session, {
@@ -728,7 +772,11 @@ async function startCascadedCall(
     },
   });
   // The room set its output above, and nothing has been said yet.
-  if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
+  if (session.output.audio) {
+    const output = replyAudio.output(echo.output(session.output.audio));
+    // Outermost: the reply waits for a line that is playing before anything else sees its audio.
+    session.output.audio = waitingLine ? waitingLine.output(output) : output;
+  }
   room.filterMicrophone?.((frame) => echoGuard.microphone(frame));
   // From here on the caller's voice can stop a reply: the session hears them and its output is
   // wired. The threshold is the session's own, after the project's pipeline had its say.

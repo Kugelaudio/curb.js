@@ -116,7 +116,7 @@ describe("a project's voice pipeline", () => {
       // What a call reads of its bundle before the session is built: its speech settings, and
       // the info, active skill and span attributes its trace starts from.
       bundle: {
-        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), waitingLine: () => null, snapshot: () => ({ context: { path: "", title: "" } }) },
         session: { spanAttributes: () => ({}) },
       },
       client: { bind() {} },
@@ -145,7 +145,7 @@ describe("a project's voice pipeline", () => {
       room: {},
       roomName: "room-1",
       bundle: {
-        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+        runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), waitingLine: () => null, snapshot: () => ({ context: { path: "", title: "" } }) },
         session: { spanAttributes: () => ({}) },
       },
       client: { bind() {} },
@@ -167,7 +167,7 @@ describe("a project's voice pipeline", () => {
         room: {},
         roomName: "room-1",
         bundle: {
-          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), waitingLine: () => null, snapshot: () => ({ context: { path: "", title: "" } }) },
           session: { spanAttributes: () => ({}) },
         },
         client: { bind() {} },
@@ -204,7 +204,7 @@ describe("a project's voice pipeline", () => {
         room: {},
         roomName: "room-1",
         bundle: {
-          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), snapshot: () => ({ context: { path: "", title: "" } }) },
+          runtime: { settings: { s2s: () => undefined }, info: new AgentInfoStore(), waitingLine: () => null, snapshot: () => ({ context: { path: "", title: "" } }) },
           session: { spanAttributes: () => ({}) },
         },
         client: { bind() {} },

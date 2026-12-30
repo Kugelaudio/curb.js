@@ -39,7 +39,50 @@ it starts.
 | Skills open at once | `defineAgent({ maxLoadedSkills })` |
 | When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn's level, `endOfTurn: kugelaudio.turn({ level })` ([Turn-taking](./voice.md#turn-taking)) |
 | The silence check-in | `VOICE_SILENCE_FOLLOWUP_MS` in `.env` |
+| A short line while a reply takes long | `<Agent waitingLine>` (off by default, [Waiting lines](#waiting-lines)) |
 | Keeping background speech from interrupting | `VOICE_NOISE_GUARD=1` in `.env` (off by default; while it is on, a much quieter caller is heard only when they say a stop word such as "stop" or "Stopp") |
+
+## Waiting lines
+
+A slow model or a slow tool leaves the caller in silence. `<Agent waitingLine>` makes Curb say a
+short line of its own meanwhile, such as "One moment, please." It is off by default, and with it
+off a call runs as it did before.
+
+```tsx
+<Agent waitingLine>...</Agent>
+<Agent waitingLine={{ afterMs: 1500, againAfterMs: 4000 }}>...</Agent>
+```
+
+**When.** The first line starts `afterMs` after the caller's last word, if none of the reply has
+played by then. If the wait goes on, a second, different line starts `againAfterMs` after the
+first one ended, then one apology that says there is no answer yet, and after that nothing more
+for this turn. The same clock runs after part of a reply, such as the words a model says before it
+calls a slow tool. A quick reply gets no line: audio that is ready before a line starts replaces it.
+
+**What it says.** Fixed lines, made with the call's voice and without a model request, in the
+language of `tts` (else of `stt`, else English): English, German, French, Italian, Spanish,
+Portuguese, Dutch, Polish and Romanian. A call in another language gets no line. No line says
+that anything worked or failed, and the same one is never said twice in a row.
+
+**What it does not change.** A line is not a reply. It calls no tool, and it is in neither the
+transcript the model reads nor the recorded turns: the record has it as
+[`curb.voice_waiting_line`](./host-protocol.md#event-stream) and `curb.voice_waiting_ended`, so
+the first line and the first audio of the answer are timed apart. Latency figures, read-back
+confirmation, `skip_turn`, `end_call` and the silence check-in go on as without it.
+
+**Interrupting.** The caller's voice stops a line, as it stops a reply, and a tool that is running
+keeps running. A line that is playing when the answer is ready is heard to its end, and the answer
+follows it.
+
+**When there is none.**
+
+- The model calls `skip_turn` or `end_call`, for example for a caller who asked for a moment.
+- The turn was typed, or started by the framework, not by the caller speaking.
+- A transfer is being announced or ringing, or the target has the call.
+- A speech-to-speech call (`s2s`).
+
+A model that takes longer than `afterMs` to call `skip_turn` can let a line start first; the call
+to `skip_turn` then stops it. Raise `afterMs` for a slow model that skips often.
 
 ## How a call opens
 
