@@ -49,6 +49,7 @@ import {
 } from "./llm/localized.js";
 import { toolMessage } from "./llm/tool-messages.js";
 import { capTranscript, contextEvent, interruptedReply, withAudio, withToolCallRecord } from "./llm/transcript.js";
+import { EarlyStep, type EarlyDropReason, type EarlyOutcome } from "./llm/early-step.js";
 import { closeAbandonedStream, llmTimeoutFromEnv, LlmTimeoutError, untilAborted } from "./llm/deadline.js";
 import { isProviderRefusal } from "./llm/resilience.js";
 import { LlmTrace } from "./llm/trace.js";
@@ -222,6 +223,8 @@ export class AgentSession {
   /** The caller spoke over a read-back before the host reported it: the host's cut report
    * for it is still to come, and it is about a reply the conversation moved past. */
   private lateCutReport = false;
+  /** The request sent for a turn that may still go on ({@link AgentSession.prefetch}). */
+  private early: EarlyStep | null = null;
 
   constructor(runtime: AgentSiteRuntime, llm: AgentLlmClient, options: AgentSessionOptions = {}) {
     this.runtime = runtime;
@@ -312,6 +315,7 @@ export class AgentSession {
     this.conversation = [];
     this.runtime.ui.show(null);
     this.llmLog.clear();
+    this.dropPrefetch("not-taken");
     this.toolCallCounter = 0;
     this.endedOnFallbackLine = false;
     this.pending = null;
@@ -467,6 +471,40 @@ export class AgentSession {
     return stream;
   }
 
+  /**
+   * Send the first model request of a spoken turn before the turn is over, so the turn finds
+   * the answer on its way. Nothing is said, recorded or run. The turn takes the answer only if
+   * its own request is the same, and drops it otherwise. A later call replaces it: at most one
+   * is open. Not sent while a turn runs or an action waits for the caller's yes, and only with
+   * a streaming transport.
+   */
+  prefetch(userText: string, onSettle?: (outcome: EarlyOutcome) => void): void {
+    this.dropPrefetch("replaced");
+    const content = userText.trim();
+    if (!content || !this.streamLlm || this.turns.running || this.pending || this.runtime.leftCall) return;
+    const request = this.buildRequest([...this.conversation, { role: "user", content, at: Date.now() }], true);
+    this.early = new EarlyStep(request, this.streamLlm, { timeoutMs: this.llmTimeoutMs, ...(onSettle ? { onSettle } : {}) });
+  }
+
+  /** Cancel the early request, if one is open. */
+  dropPrefetch(reason: EarlyDropReason): void {
+    this.early?.drop(reason);
+    this.early = null;
+  }
+
+  /** The early request, when it answers this one; dropped when it does not. */
+  private takeEarly(request: AgentRunRequest): EarlyStep | null {
+    const step = this.early;
+    if (!step) return null;
+    const mismatch = step.mismatch(request);
+    if (mismatch) {
+      this.dropPrefetch(mismatch);
+      return null;
+    }
+    this.early = null;
+    return step;
+  }
+
   private async *turn(
     userText: string,
     options: AgentTurnOptions,
@@ -528,6 +566,8 @@ export class AgentSession {
         // that as the end of the turn (`say` closes its socket then).
         if (outcome.error) yield { type: "error", error: outcome.error };
       } finally {
+        // An early request no step of this turn took is for words that are answered now.
+        this.dropPrefetch("not-taken");
         this.activeTurn = null;
         this.turns.leave();
       }
@@ -623,10 +663,15 @@ export class AgentSession {
         unrecorded = true;
         const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
         let response: AgentRunResponse;
+        const early = steps === 0 && streaming ? this.takeEarly(request) : null;
         try {
           response =
             streaming && this.streamLlm
-              ? yield* this.streamStep(this.streamLlm(request), speech, signal)
+              ? yield* this.streamStep(
+                  early ? early.take(signal, () => this.streamLlm!(request)) : this.streamLlm(request),
+                  speech,
+                  signal,
+                )
               : await untilAborted(this.llm(request), signal);
         } finally {
           clearTimeout(timer);

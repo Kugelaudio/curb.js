@@ -4,9 +4,13 @@ import { resolveTurnTaking, turnTakingIssue } from "./turn-taking.js";
 
 describe("resolveTurnTaking", () => {
   it("leaves the turn's end to the speech-to-text and waits 300 ms of pause, unless told otherwise", () => {
-    expect(resolveTurnTaking(undefined, {})).toEqual({ endOfTurn: "auto", pauseMs: 300 });
-    expect(resolveTurnTaking({}, {})).toEqual({ endOfTurn: "auto", pauseMs: 300 });
-    expect(resolveTurnTaking({ endOfTurn: "pause" }, {})).toEqual({ endOfTurn: "pause", pauseMs: 300 });
+    expect(resolveTurnTaking(undefined, {})).toEqual({ endOfTurn: "auto", pauseMs: 300, earlyRequest: false });
+    expect(resolveTurnTaking({}, {})).toEqual({ endOfTurn: "auto", pauseMs: 300, earlyRequest: false });
+    expect(resolveTurnTaking({ endOfTurn: "pause" }, {})).toEqual({ endOfTurn: "pause", pauseMs: 300, earlyRequest: false });
+  });
+
+  it("sends the request early only when the agent asks for it", () => {
+    expect(resolveTurnTaking({ earlyRequest: true }, {}).earlyRequest).toBe(true);
   });
 
   it("takes the pause from the agent first, then from VOICE_ENDPOINTING_MIN_MS", () => {
@@ -31,7 +35,7 @@ describe("turnTakingIssue", () => {
 
   it("keeps the resolved turn-taking's KugelTurn as the agent wrote it", () => {
     const endOfTurn = kugelaudio.turn({ level: "conservative" });
-    expect(resolveTurnTaking({ endOfTurn }, {})).toEqual({ endOfTurn, pauseMs: 300 });
+    expect(resolveTurnTaking({ endOfTurn }, {})).toEqual({ endOfTurn, pauseMs: 300, earlyRequest: false });
   });
 
   it("says KugelTurn needs Kugel's speech-to-text, and names the way to a pause with the other one", () => {
