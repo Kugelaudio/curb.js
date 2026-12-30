@@ -73,6 +73,8 @@ type TurnContext = {
   text: string;
   /** `endInput` ran: a replay ends with flush + close as well. */
   inputEnded: boolean;
+  /** `flushInput` ran and no text followed: a replay flushes as well. */
+  flushed: boolean;
   /** Refused by the concurrency limit and waiting to replay; deltas collect
    * in `text` instead of going out. */
   awaitingRetry: boolean;
@@ -181,6 +183,7 @@ export class KugelTtsSession {
       if (current?.inputEnded) return;
       if (current) {
         current.text += text;
+        current.flushed = false;
         if (!current.awaitingRetry) {
           this.sendJson(current.socket, { context_id: current.contextId, text });
         }
@@ -206,6 +209,7 @@ export class KugelTtsSession {
         bytesByChunk: new Map(),
         text,
         inputEnded: false,
+        flushed: false,
         awaitingRetry: false,
         retryAttempts: 0,
         retryWaitedMs: 0,
@@ -239,6 +243,18 @@ export class KugelTtsSession {
         ? { dictionary_ids: this.config.dictionaryIds }
         : {}),
     };
+  }
+
+  /** Synthesize all text sent so far; the turn stays open for more. */
+  flushInput(turnId: number): Promise<void> {
+    return this.enqueue(async () => {
+      const context = this.turns.get(turnId);
+      if (!context || context.inputEnded) return;
+      context.flushed = true;
+      // A replay sends the flush itself.
+      if (context.awaitingRetry) return;
+      this.sendJson(context.socket, { context_id: context.contextId, text: "", flush: true });
+    });
   }
 
   /** Flush the turn's sentence buffer and let its audio drain. */
@@ -484,8 +500,10 @@ export class KugelTtsSession {
       context.awaitingRetry = false;
       context.bytesByChunk.clear();
       this.sendJson(ws, this.openFrame(context.contextId, context.text));
-      if (context.inputEnded) {
+      if (context.inputEnded || context.flushed) {
         this.sendJson(ws, { context_id: context.contextId, text: "", flush: true });
+      }
+      if (context.inputEnded) {
         this.sendJson(ws, { close_context: true, context_id: context.contextId });
       }
     });

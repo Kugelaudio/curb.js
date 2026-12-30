@@ -1,7 +1,9 @@
 /**
- * A line whose audio is made before the call speaks it: the agent's fixed opening line
- * (`firstTurn: { say }`), which is known when the voice session is built, while the reply that
- * speaks it waits for the caller to be in the room.
+ * A line whose audio is made before the call speaks it. Two kinds: the agent's fixed opening line
+ * (`firstTurn: { say }`), known when the voice session is built, while the reply that speaks it
+ * waits for the caller to be in the room; and the answer of an early request
+ * (`turnTaking.earlySpeech`), made while the caller's turn is still ending, whose reply may say
+ * more than was made ahead.
  *
  * It keeps what the voice service sends for the line, in order, until a reply takes it over
  * (`KugelSynthesizeStream`), so that reply's audio, word times, captions and records are the
@@ -21,13 +23,28 @@ export type TurnReceiver = {
 
 export class PreparedLine implements TurnReceiver {
   private readonly received: Array<(receiver: TurnReceiver) => void> = [];
+  private said: string;
 
   constructor(
-    readonly text: string,
+    text: string,
     readonly turnId: number,
     /** The line failed before a reply took it over: that reply is synthesized as usual. */
     private readonly onFailed: (message: string) => void,
-  ) {}
+    /** The reply may go on after the line: its context is still open for the rest. */
+    readonly mayGoOn = false,
+  ) {
+    this.said = text;
+  }
+
+  /** The words the line was made from so far. */
+  get text(): string {
+    return this.said;
+  }
+
+  /** More words of the line, for one that may go on. */
+  add(delta: string): void {
+    this.said += delta;
+  }
 
   handleAudio(b64: string): void {
     this.received.push((receiver) => receiver.handleAudio(b64));
@@ -38,6 +55,8 @@ export class PreparedLine implements TurnReceiver {
   }
 
   handleDone(): void {
+    // A line that may go on is never closed before a reply has it: this one has lost its context.
+    if (this.mayGoOn) return this.onFailed("its context closed before the reply");
     this.received.push((receiver) => receiver.handleDone());
   }
 

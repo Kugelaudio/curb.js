@@ -111,6 +111,7 @@ export const agent = defineAgent({
 | `endOfTurn` | `"auto"`, `"pause"`, `kugelaudio.turn()` | `"auto"` | Who decides that the caller has finished. `auto`: the speech-to-text, the way it does best. `pause`: a pause of `pauseMs`, with any speech-to-text. `kugelaudio.turn()`: KugelTurn, with its options |
 | `pauseMs` | milliseconds | `300` | How long the caller must be silent before the turn can end. Curb's voice detector (Silero VAD) needs 200 ms to hear a pause, so a lower value acts as 200 |
 | `earlyRequest` | `true`, `false` | `false` | Send the model request before the turn is over ([Starting the reply early](#starting-the-reply-early)) |
+| `earlySpeech` | `true`, `false` | `false` | With `earlyRequest`, also make the speech of its answer before the turn is over, with Kugel TTS ([Making the speech early](#making-the-speech-early)) |
 
 What each value does with each speech-to-text:
 
@@ -149,6 +150,29 @@ sound, nothing enters the transcript and no tool runs.
 
 The speech-to-text has to send its partial text with punctuation, or nothing is sent early. A
 thrown-away request is cancelled, but the model provider may still bill it.
+
+#### Making the speech early
+
+```ts
+export default defineAgent({
+  turnTaking: { earlyRequest: true, earlySpeech: true },
+});
+```
+
+With `earlySpeech`, Curb also sends the words of the held answer to the speech service as they
+arrive, so their audio is ready or on its way when the turn is over. The caller hears none of it
+before then, and nothing of it enters the transcript. When the turn takes the answer, the reply
+plays that audio and goes on in the same voice; the words are not synthesized a second time, and a
+reply the caller talks over is cut to the words they heard, as always.
+
+Curb throws the speech away when it throws the answer away: the caller went on, the request is no
+longer the same, or the answer calls a tool. A tool call can show after the first sentences, so
+some of them may have been synthesized for nothing. **The speech service may bill speech that is
+thrown away**, and each early answer uses a generation of your Kugel account beside the calls'
+own, which counts towards its concurrency limit.
+
+It works with Kugel TTS (`kugelaudio.tts()`, the default) only. With another voice, `earlyRequest`
+works as before and the speech is made when the turn is over.
 
 ### KugelTurn
 

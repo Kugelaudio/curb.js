@@ -3,7 +3,20 @@
 // answer only when its own request turns out to be the same, and drops it otherwise.
 import type { AgentLlmStreamStep } from "../agent-session.js";
 import { closeAbandonedStream, LlmTimeoutError, untilAborted } from "./deadline.js";
-import type { AgentChatMessage, AgentRunRequest, AgentRunResponse, AgentStreamPart } from "./types.js";
+import { TurnSpeech } from "./turn-speech.js";
+import { type AgentChatMessage, type AgentRunRequest, type AgentRunResponse, type AgentStreamPart, isToolInputStart } from "./types.js";
+
+/** Speech made for an early answer before a turn takes it (`turnTaking.earlySpeech`), in the
+ * words the turn will say. None of it is played before `claim`. */
+export type EarlySpeech = {
+  say(delta: string): void;
+  /** The answer is complete: no words follow. */
+  end(): void;
+  /** A turn took the answer: its reply may play what was made. */
+  claim(): void;
+  /** The answer is not the reply. Does nothing once a reply has started to play it. */
+  discard(): void;
+};
 
 /** Why an early request was thrown away. `case-or-punctuation`: nothing else differs from the
  * turn's request. `context`: something other than the newest words differs. */
@@ -45,12 +58,18 @@ export class EarlyStep {
   private settled = false;
   private wake: Array<() => void> = [];
   private readonly sentAt = performance.now();
+  /** Words the answer so far lets the turn say, for the speech made ahead. */
+  private readonly speech = new TurnSpeech(true);
+  /** The speech still being fed: until a turn takes the answer, or it is discarded. */
+  private feeding: EarlySpeech | undefined;
 
   constructor(
     private readonly request: AgentRunRequest,
     streamLlm: AgentLlmStreamStep,
-    private readonly options: { timeoutMs: number; onSettle?: (outcome: EarlyOutcome) => void },
+    private readonly options: { timeoutMs: number; onSettle?: (outcome: EarlyOutcome) => void; speech?: EarlySpeech },
   ) {
+    this.feeding = options.speech;
+    this.speech.startStep(request.tools.map((tool) => tool.name));
     void this.read(streamLlm);
   }
 
@@ -66,18 +85,43 @@ export class EarlyStep {
         if (next.done) {
           drained = true;
           this.response = next.value;
+          this.finishSpeech(next.value);
           return;
         }
         this.parts.push(next.value);
         this.notify();
+        this.speak(next.value);
       }
     } catch (error) {
       this.failure = { error };
+      if (this.feeding) this.discardSpeech();
     } finally {
       clearTimeout(timer);
       if (stream && !drained) closeAbandonedStream(stream);
       this.notify();
     }
+  }
+
+  private speak(part: AgentStreamPart): void {
+    if (!this.feeding) return;
+    // A step that calls a tool may say something else by the time it ran: make no more speech.
+    if (isToolInputStart(part)) return this.discardSpeech();
+    const said = this.speech.text(part.delta);
+    if (said) this.feeding.say(said);
+  }
+
+  private finishSpeech(response: AgentRunResponse): void {
+    if (!this.feeding) return;
+    if (response.toolCalls.length > 0) return this.discardSpeech();
+    const rest = this.speech.endStep(true);
+    if (rest) this.feeding.say(rest);
+    this.feeding.end();
+  }
+
+  /** Throw away the speech made ahead, unless a reply already plays it. */
+  discardSpeech(): void {
+    this.feeding = undefined;
+    this.options.speech?.discard();
   }
 
   private notify(): void {
@@ -99,6 +143,9 @@ export class EarlyStep {
    * arrived gives way to `fresh`, the turn's own, so the turn runs as without it. */
   async *take(signal: AbortSignal, fresh: () => ReturnType<AgentLlmStreamStep>): AsyncGenerator<AgentStreamPart, AgentRunResponse> {
     this.settle({ used: true, aheadMs: Math.round(performance.now() - this.sentAt), words: this.words() });
+    // From here the turn says the words itself.
+    this.feeding?.claim();
+    this.feeding = undefined;
     const onAbort = () => this.controller.abort(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) onAbort();
@@ -122,6 +169,7 @@ export class EarlyStep {
     const requestChars = JSON.stringify({ ...this.request, signal: undefined }).length;
     this.settle({ used: false, reason, words: this.words(), requestChars });
     this.controller.abort();
+    this.discardSpeech();
   }
 
   private words(): number {

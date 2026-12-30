@@ -47,6 +47,10 @@ export type AgentTurnTaking = {
    * Default off. Nothing is said, recorded or run until the turn is over; the answer is used only
    * if the turn's request is the same. */
   earlyRequest?: boolean;
+  /** With `earlyRequest`, also make the speech of the held answer before the turn is over, so
+   * the reply starts sooner. Default off. Kugel TTS only. Nothing is played or recorded before
+   * the turn is over; speech of a dropped answer is discarded, and the service may bill it. */
+  earlySpeech?: boolean;
 };
 
 /**
@@ -235,18 +239,26 @@ function assertTurnTaking(definition: AgentDefinition): void {
       severity: "error",
       message,
       location: { source: "src/agent/agent.tsx", component: "defineAgent" },
-      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds>, earlyRequest: <boolean> }; all are optional.',
+      fix: 'Use turnTaking: { endOfTurn: "auto" | "pause" | kugelaudio.turn(), pauseMs: <milliseconds>, earlyRequest: <boolean>, earlySpeech: <boolean> }; all are optional.',
     });
   if (typeof turnTaking !== "object" || turnTaking === null || Array.isArray(turnTaking)) {
     throw fail(`defineAgent({ turnTaking: ${JSON.stringify(turnTaking)} }) is not an object of turn-taking options.`);
   }
-  const extra = Object.keys(turnTaking).filter((key) => key !== "endOfTurn" && key !== "pauseMs" && key !== "earlyRequest");
+  const extra = Object.keys(turnTaking).filter((key) => key !== "endOfTurn" && key !== "pauseMs" && key !== "earlyRequest" && key !== "earlySpeech");
   if (extra.length > 0) {
-    throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn, pauseMs and earlyRequest.`);
+    throw fail(`defineAgent({ turnTaking: { ${extra.join(", ")} } }) is not a turnTaking option: it takes endOfTurn, pauseMs, earlyRequest and earlySpeech.`);
   }
-  const { endOfTurn, pauseMs, earlyRequest } = turnTaking as { endOfTurn?: unknown; pauseMs?: unknown; earlyRequest?: unknown };
+  const { endOfTurn, pauseMs, earlyRequest, earlySpeech } = turnTaking as Partial<Record<keyof AgentTurnTaking, unknown>>;
   if (earlyRequest !== undefined && typeof earlyRequest !== "boolean") {
     throw fail(`defineAgent({ turnTaking: { earlyRequest: ${JSON.stringify(earlyRequest)} } }) is not true or false.`);
+  }
+  if (earlySpeech !== undefined && typeof earlySpeech !== "boolean") {
+    throw fail(`defineAgent({ turnTaking: { earlySpeech: ${JSON.stringify(earlySpeech)} } }) is not true or false.`);
+  }
+  if (earlySpeech && !earlyRequest) {
+    throw fail(
+      "defineAgent({ turnTaking: { earlySpeech: true } }) makes the speech of the early request's answer, so it needs earlyRequest: true.",
+    );
   }
   if (isTurnDescriptor(endOfTurn)) {
     const issue = turnDescriptorIssue(endOfTurn);

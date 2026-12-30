@@ -457,10 +457,15 @@ async function startCascadedCall(
 
   const early = turnTaking.earlyRequest
     ? createEarlyRequest({
-        send: (text) =>
-          bundle.session.prefetch(text, (outcome) =>
-            logInfo("voice", `${options.roomName}: early request ${JSON.stringify(outcome)}`),
-          ),
+        send: (text) => {
+          // Only Kugel TTS can make speech ahead. The voice may have changed since the call began.
+          const speaker = turnTaking.earlySpeech ? providerSwitch.current().tts : null;
+          bundle.session.prefetch(
+            text,
+            (outcome) => logInfo("voice", `${options.roomName}: early request ${JSON.stringify(outcome)}`),
+            speaker instanceof KugelTTS ? speaker.prepareEarly() : undefined,
+          );
+        },
         drop: () => bundle.session.dropPrefetch("caller-went-on"),
       })
     : undefined;
