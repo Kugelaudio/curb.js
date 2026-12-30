@@ -48,13 +48,10 @@ export function freeTimes(bookings: Booking[], date: string, players: number, no
   return START_TIMES.filter((time) => isAhead(date, time, now) && freeArena(bookings, date, time, players));
 }
 
-/** Words about the occasion, the cake itself or politeness, none of which is a flavour. */
-const NOT_A_FLAVOUR = new Set(["a", "an", "the", "some", "any", "one", "birthday", "birthdays", "s", "cake", "cakes", "yes", "please", "thank", "thanks", "you"]);
-
-/** Whether `cake` names a flavour, not just the occasion or the thing ordered. */
-export function isFlavour(cake: string): boolean {
-  return (cake.toLowerCase().match(/\p{L}+/gu) ?? []).some((word) => !NOT_A_FLAVOUR.has(word));
-}
+/** The cakes the arena has. */
+export const CAKE_FLAVOURS = ["chocolate", "vanilla", "strawberry"] as const;
+/** What a caller said about a cake: a flavour, that they want one of no named flavour, or that they want none. */
+export const CAKE_CHOICES = [...CAKE_FLAVOURS, "wanted", "none"] as const;
 
 /** The booking for a request made at `now`, or why there is none. */
 export function bookArena(
@@ -116,28 +113,31 @@ function group(players: number): string {
   return `${players} ${players === 1 ? "player" : "players"}`;
 }
 
-/**
- * What Nova says once a game is booked or its cake ordered: the booking as it now stands. The
- * flavour is the caller's own words, so it is said on its own, where any wording fits.
- */
-export function bookedLine(booking: Booking, now: Date, offerCake = false): string {
+/** What Nova says once a game is booked or its cake ordered: the booking as it now stands. */
+export function bookedLine(booking: Booking, now: Date): string {
   const { date, time, players, name, cake } = booking;
   const game = `${spokenDay(date, now)} at ${spokenTime(time)}, ${group(players)}, under ${name}`;
-  if (cake) return `${game}: you're booked, and your cake is ordered. Flavour: ${cake.trim().replace(/[\s.,;:!?]+$/, "")}.`;
-  return `${game}: you're booked.${offerCake ? " Would you like a birthday cake, and which flavour?" : ""}`;
+  return cake ? `${game}: you're booked, and your cake is ordered. Flavour: ${cake}.` : `${game}: you're booked.`;
 }
 
 /**
  * The answer of a booking that went through, naming the cake ordered with it. Its line only reports,
- * so another booking or a cake order the model asked for in the same step still runs.
+ * so another booking or a cake order the model asked for in the same step still runs. A booking that
+ * still has a cake to ask about gets no line: the model asks, once it has seen every call of its step.
  */
-export function bookedReply(booking: Booking, { birthday, cake = "" }: { birthday: boolean; cake?: string }, now: Date) {
-  const ordered = isFlavour(cake) ? cake : undefined;
+export function bookedReply(booking: Booking, { birthday, cake }: { birthday: boolean; cake?: unknown }, now: Date) {
+  const flavour = CAKE_FLAVOURS.find((known) => known === cake);
+  const booked = `Booked as ${booking.id} in the ${booking.arena} arena.`;
+  if (!flavour && cake !== "none" && (birthday || cake === "wanted")) {
+    return {
+      ok: true as const,
+      message: `${booked} Confirm it to the caller, and unless a cake is already ordered for it, ask which flavour they would like: ${CAKE_FLAVOURS.join(", ")}.`,
+    };
+  }
   return {
     ok: true as const,
-    message: `Booked as ${booking.id} in the ${booking.arena} arena.${ordered ? ` Ordered with it: one ${ordered} cake.` : ""}`,
-    // Cake words that name no flavour ("a birthday cake") get the question too.
-    say: bookedLine(ordered ? { ...booking, cake: ordered } : booking, now, birthday || cake !== ""),
+    message: flavour ? `${booked} Ordered with it: one ${flavour} cake.` : booked,
+    say: bookedLine(flavour ? { ...booking, cake: flavour } : booking, now),
     continueStep: true,
   };
 }

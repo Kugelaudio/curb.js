@@ -801,7 +801,7 @@ textTest("every starter opens with a fixed line that says it is an AI", () => {
 textTest("Nova's arena offers and books only times still ahead", () => {
   const module = new URL("../templates/nova/src/agent/arena.ts", import.meta.url).href;
   const script = `
-    import { bookArena, freeTimes, isFlavour, pastDate } from ${JSON.stringify(module)};
+    import { bookArena, freeTimes, pastDate } from ${JSON.stringify(module)};
     const at = new Date("2026-12-27T17:00:00Z"); // 18:00 in Berlin
     const request = (date, time) => bookArena([], { date, time, players: 8, name: "Ben" }, at).ok;
     console.log(JSON.stringify({
@@ -810,8 +810,6 @@ textTest("Nova's arena offers and books only times still ahead", () => {
       yesterday: freeTimes([], "2026-12-26", 8, at),
       lateNight: freeTimes([], "2026-12-27", 8, new Date("2026-12-27T23:30:00Z")),
       lastYear: [pastDate("2026-01-02", at), bookArena([], { date: "2026-01-02", time: "15:00", players: 8, name: "Ben" }, at).message],
-      noFlavour: ["", "birthday cake", "a cake", "Birthday cake.", "birthday-cake", "a cake, please", "An  birthday's cake!", "Some CAKES, thank you."].filter(isFlavour),
-      flavour: ["chocolate", "Chocolate birthday cake.", "red velvet"].map(isFlavour),
       stillAhead: [pastDate("2026-12-27", at) ?? null, pastDate("2027-01-02", at) ?? null],
       summer: freeTimes([], "2026-07-01", 8, new Date("2026-07-01T17:30:00Z")),
       book: [request("2026-12-27", "17:00"), request("2026-12-27", "18:00"), request("2026-12-27", "19:00"), request("2026-12-26", "20:00"), request("2026-12-28", "14:00")],
@@ -825,8 +823,6 @@ textTest("Nova's arena offers and books only times still ahead", () => {
     yesterday: [],
     lateNight: [],
     lastYear: Array(2).fill("2026-01-02 is in the past: today is 2026-12-27. Call again with the day the caller means, from today on, checking the year."),
-    noFlavour: [],
-    flavour: [true, true, true],
     stillAhead: [null, null],
     summer: ["20:00", "21:00"],
     book: [false, false, true, false, true],

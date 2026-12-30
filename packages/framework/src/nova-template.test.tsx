@@ -50,20 +50,36 @@ describe("Nova's confirmations", () => {
 
   it.each([
     ["it is someone's birthday", book({ birthday: true })],
-    ["the caller named a cake but no flavour", book({ cake: "a birthday cake" })],
-  ])("asks for the cake's flavour when %s", async (_why, booking) => {
-    const { session, asked } = await afterTheOffer(step(booking));
+    ["the caller wants a cake but named no flavour", book({ cake: "wanted" })],
+  ])("leaves the question about the cake to the model when %s", async (_why, booking) => {
+    const { session, asked } = await afterTheOffer(step(booking), { text: "Booked. Which flavour?", toolCalls: [] });
 
-    expect(await session.runTurn("Yes, under Ben.")).toBe(`${BOOKED}. Would you like a birthday cake, and which flavour?`);
+    expect(await session.runTurn("Yes, under Ben.")).toBe("Booked. Which flavour?");
+    expect(asked()).toBe(2);
+  });
+
+  it("asks about no cake the caller turned down", async () => {
+    const { session, asked } = await afterTheOffer(step(book({ birthday: true, cake: "none" })));
+
+    expect(await session.runTurn("Yes, under Ben, no cake.")).toBe(`${BOOKED}.`);
     expect(asked()).toBe(1);
   });
 
+  it.each(["no", "no cake", "no thanks", "null", "unknown", "n/a", ""])("orders no cake for %j", async (value) => {
+    const spoken = { text: "Which flavour?", toolCalls: [] };
+    const { session } = await afterTheOffer(step(book({ cake: value })), spoken, step(book()), step(cake(value)), spoken);
+    for (const words of ["Yes, under Ben.", "Book it.", "And the cake."]) await session.runTurn(words);
+
+    // The offer, the booking with that cake, the plain booking, the order of that cake.
+    expect(results(session)).toEqual([true, false, true, false]);
+  });
+
   it("says a cake order with its booking, after one model request", async () => {
-    const { session, asked } = await afterTheOffer(step(book({ birthday: true })), step(cake("Chocolate")));
+    const { session, asked } = await afterTheOffer(step(book({ birthday: true })), { text: "Which flavour?", toolCalls: [] }, step(cake("chocolate")));
     await session.runTurn("Yes, under Ben.");
 
-    expect(await session.runTurn("Chocolate.")).toBe(`${CAKE} Chocolate.`);
-    expect(asked()).toBe(2);
+    expect(await session.runTurn("Chocolate.")).toBe(`${CAKE} chocolate.`);
+    expect(asked()).toBe(3);
   });
 
   it("books and orders a cake named with the yes, in one call and one line", async () => {
@@ -71,18 +87,6 @@ describe("Nova's confirmations", () => {
 
     expect(await session.runTurn("Yes, under Ben, with a chocolate cake.")).toBe(`${CAKE} chocolate.`);
     expect(asked()).toBe(1);
-  });
-
-  // The flavour is the caller's own words, whatever the model hands over.
-  it.each([
-    ["chocolate, please", "chocolate, please"],
-    ["chocolate cake please", "chocolate cake please"],
-    ["a chocolate one.", "a chocolate one"],
-    ["cake with strawberries!", "cake with strawberries"],
-  ])("says the flavour %j in a whole sentence", async (flavour, said) => {
-    const { session } = await afterTheOffer(step(book({ cake: flavour })));
-
-    expect(await session.runTurn("Yes, under Ben.")).toBe(`${CAKE} ${said}.`);
   });
 
   it("runs a cake order the model asks for beside the booking", async () => {
@@ -104,6 +108,21 @@ describe("Nova's confirmations", () => {
     expect(results(session)).toEqual([true, true, true]);
   });
 
+  it.each([
+    ["a birthday booking beside a cake order", [book({ birthday: true }), cake("chocolate")]],
+    ["two bookings, the first with a birthday", [book({ birthday: true }), book({ time: "20:00", name: "Ada" })]],
+    ["a booking with a cake, ordered a second time", [book({ cake: "chocolate" }), cake("chocolate")]],
+  ])("leaves %s to the model, after running both", async (_what, calls) => {
+    const two = call("offer_times", { date: DATE, players: 8, times: ["19:00", "20:00"] });
+    const { llm, requests } = scripted([step(two), step(...calls), { text: "All done.", toolCalls: [] }]);
+    const session = new AgentSession(new AgentSiteRuntime(<App />), llm);
+    await session.runTurn("Eight of us tomorrow evening.");
+
+    expect(await session.runTurn("Yes, under Ben.")).toBe("All done.");
+    expect(requests).toHaveLength(3);
+    expect(results(session)).toEqual([true, true, true]);
+  });
+
   it("leaves a step with a question beside the booking to the model", async () => {
     const question = call("check_free_times", { date: "2031-03-20", players: 8 });
     const { session, asked } = await afterTheOffer(step(book(), question), { text: "Booked. That day is free too.", toolCalls: [] });
@@ -114,8 +133,8 @@ describe("Nova's confirmations", () => {
 
   it.each([
     ["a booking with no number of players", [book({ players: 0 })]],
-    ["a cake with no flavour", [cake("birthday cake")]],
-    ["a booking beside a cake with no flavour", [book(), cake("birthday cake")]],
+    ["a cake with no flavour", [cake("wanted")]],
+    ["a booking beside a cake with no flavour", [book(), cake("wanted")]],
   ])("leaves %s to the model", async (_what, calls) => {
     const { session, asked } = await afterTheOffer(step(...calls), { text: "Which was it?", toolCalls: [] });
 
