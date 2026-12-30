@@ -187,8 +187,6 @@ export class EchoMatcher {
   private referenceEnd = 0;
   /** While the speaker is paused, the audio queued from the pause on; a resume plays it. */
   private held: Float32Array[] | null = null;
-  /** Audio sent just before a hold that can still be in flight when playout resumes. */
-  private inFlight: { from: number; samples: Float32Array } | null = null;
   private readonly referenceFine = new Float32Array(REFERENCE_FRAMES * BINS);
   private readonly referenceShape = new Float32Array(REFERENCE_FRAMES * BANDS);
   /** Which frame a slot of `referenceFine` holds, and whether it has sound. */
@@ -253,8 +251,6 @@ export class EchoMatcher {
     if (this.held) return;
     const from = Math.round(this.now() * (RATE / 1000));
     const size = this.reference.length;
-    const flightEnd = Math.min(this.referenceEnd, from + (IN_FLIGHT_MS * RATE) / 1000);
-    this.inFlight = { from, samples: Float32Array.from({ length: Math.max(0, flightEnd - from) }, (_, i) => this.reference[modulo(from + i, size)]!) };
     this.held = [Float32Array.from({ length: Math.max(0, this.referenceEnd - from) }, (_, i) => this.reference[modulo(from + i, size)]!)];
     // Only what is in flight can still be heard from here, and stays where its echo is due.
     this.forget(from + (IN_FLIGHT_MS * RATE) / 1000);
@@ -273,25 +269,6 @@ export class EchoMatcher {
     this.held = null;
     // What was compared during the pause did not see the audio that plays from here.
     for (let frame = Math.floor((to - FFT_SIZE) / HOP); frame * HOP <= to; frame++) {
-      const slot = modulo(frame, REFERENCE_FRAMES);
-      if (this.referenceFrame[slot] === frame) this.referenceFrame[slot] = -1;
-    }
-  }
-
-  /** Replace the estimated continuation with the audio the listener actually resumes. */
-  replayed(data: Int16Array, sampleRate: number, channels = 1): void {
-    const from = Math.round(this.now() * (RATE / 1000));
-    const oldEnd = this.referenceEnd;
-    this.forget(from);
-    this.write(toMono16k(data, sampleRate, channels), from);
-    if (this.inFlight) {
-      const offset = Math.max(0, from - this.inFlight.from);
-      if (offset < this.inFlight.samples.length) this.write(this.inFlight.samples.subarray(offset), from);
-      this.inFlight = null;
-    }
-    // A cached spectrum can straddle the replaced boundary or contain the old continuation.
-    const end = Math.max(oldEnd, this.referenceEnd);
-    for (let frame = Math.floor((from - FFT_SIZE) / HOP); frame * HOP < end; frame++) {
       const slot = modulo(frame, REFERENCE_FRAMES);
       if (this.referenceFrame[slot] === frame) this.referenceFrame[slot] = -1;
     }
