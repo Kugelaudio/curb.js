@@ -13,6 +13,10 @@ const SENTENCE_BREAK = /(?:[.!?…]+["'”’»)\]]*\s+|\n\s*)(?=\S)/g;
 const LOOKS_FINISHED = /(?:[.!?…]+["'”’»)\]]*\s*|\S[ \t]*\n\s*)$/;
 /** A period after a digit may be the middle of a number ("3." then "14"). */
 const MAY_GO_ON = /\d\.\s*$/;
+/** Text that stops right at its punctuation, and a delta that carries on the same number or
+ * word ("3." then "14"): no sentence ended there. */
+const ENDS_AT_PERIOD = /[.!?…]["'”’»)\]]*$/;
+const CARRIES_ON = /^[\p{L}\p{N}]/u;
 
 /**
  * Stage directions at the start of a step: narration in brackets or parentheses
@@ -136,6 +140,7 @@ export class TurnSpeech {
 
   /** One streamed text delta. Returns what to say now: every complete sentence but the newest. */
   text(delta: string): string {
+    if (ENDS_AT_PERIOD.test(this.held) && CARRIES_ON.test(delta)) this.forgetHeld();
     this.held += delta;
     if (!this.traced.firstText && delta.trim()) {
       this.traced.firstText = true;
@@ -145,7 +150,10 @@ export class TurnSpeech {
     if (!this.step.trim() && OPEN_STAGE_DIRECTION.test(this.held)) return "";
     let cut = 0;
     for (const match of this.held.matchAll(SENTENCE_BREAK)) cut = match.index + match[0].length;
-    if (cut > 0) this.sentenceCompleted();
+    if (cut > 0) {
+      this.sentenceHeld();
+      this.sentenceCompleted();
+    }
     const said = cut === 0 ? "" : this.release(cut, "next_sentence");
     this.noteHeld();
     return said;
@@ -165,13 +173,14 @@ export class TurnSpeech {
   /** The step's response is complete. `speaks`: it ended without a tool call. Returns the
    * held rest when it speaks; drops it otherwise. */
   endStep(speaks: boolean): string {
+    this.sentenceHeld();
     if (speaks && !this.leaks()) return this.release(this.held.length, "step_end");
     if (!speaks) this.toolSign("step_end");
     if (this.held.trim()) {
       this.trace?.("sentence_dropped", { reason: this.leaked ? "tool_name" : "tool_call", heldMs: this.heldMs() });
     }
     this.held = "";
-    this.heldAt = null;
+    this.forgetHeld();
     return "";
   }
 
@@ -228,22 +237,35 @@ export class TurnSpeech {
 
   /** Notes for the trace since when the held text has read as a finished sentence. */
   private noteHeld(): void {
-    if (!LOOKS_FINISHED.test(this.held)) {
-      this.heldAt = null;
-      this.heldTraced = false;
-      return;
-    }
+    if (!LOOKS_FINISHED.test(this.held)) return this.forgetHeld();
     this.heldAt ??= performance.now();
-    if (this.heldTraced || MAY_GO_ON.test(this.held)) return;
+    if (!MAY_GO_ON.test(this.held)) this.sentenceHeld();
+  }
+
+  private forgetHeld(): void {
+    this.heldAt = null;
+    this.heldTraced = false;
+  }
+
+  /** Records the held sentence, once. A sentence ending in a number is recorded only when
+   * what follows, or the step's end, shows that it was one. */
+  private sentenceHeld(): void {
+    if (this.heldAt === null || this.heldTraced) return;
     this.heldTraced = true;
     this.sentenceCompleted();
-    this.trace?.("sentence_held");
+    this.trace?.("sentence_held", this.ago());
   }
 
   private sentenceCompleted(): void {
     if (this.traced.firstSentence) return;
     this.traced.firstSentence = true;
-    this.trace?.("llm_first_sentence");
+    this.trace?.("llm_first_sentence", this.ago());
+  }
+
+  /** How long before its record the held sentence ended; nothing when it just did. */
+  private ago(): { agoMs?: number } {
+    const agoMs = this.heldMs();
+    return agoMs ? { agoMs } : {};
   }
 
   /** How long the finished sentence now held has waited; null when none is held. */
@@ -259,8 +281,7 @@ export class TurnSpeech {
       const heldMs = this.heldMs() ?? (reason === "step_end" ? null : 0);
       this.trace?.("sentence_released", { reason, heldMs });
     }
-    this.heldAt = null;
-    this.heldTraced = false;
+    this.forgetHeld();
     return this.say(piece);
   }
 

@@ -299,9 +299,37 @@ describe("TurnSpeech timing records", () => {
     at(40, " See you.");
     expect(records).toEqual([
       { event: "llm_first_text" },
-      { event: "llm_first_sentence" },
+      { event: "llm_first_sentence", agoMs: 30 },
+      { event: "sentence_held", agoMs: 30 },
       { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
       { event: "sentence_held" },
+    ]);
+  });
+
+  it.each([
+    ["says it", true, { event: "sentence_released", reason: "step_end", heldMs: 240 }],
+    ["drops it", false, { event: "sentence_dropped", reason: "tool_call", heldMs: 240 }],
+  ])("records a sentence ending in a number when the step %s", (_name, speaks, outcome) => {
+    const { speech, records, at } = traced();
+    at(10, "Come at 5.");
+    vi.mocked(performance.now).mockReturnValue(250);
+    speech.endStep(speaks);
+    expect(records.filter(({ event }) => event !== "llm_tool_sign")).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence", agoMs: 240 },
+      { event: "sentence_held", agoMs: 240 },
+      outcome,
+    ]);
+  });
+
+  it("does not time a sentence from a period inside a number", () => {
+    const { records, at } = traced();
+    at(10, "It costs 3.");
+    at(500, "14 euros. Anything else");
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence" },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
     ]);
   });
 
