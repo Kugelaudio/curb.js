@@ -18,6 +18,7 @@ import {
 } from "@livekit/agents";
 import { createTimedString, type TimedString } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
+import type { EarlySpeech } from "../../../llm/early-step.js";
 import { logError, logInfo } from "../../log.js";
 import {
   KugelTtsSession,
@@ -32,6 +33,8 @@ export class KugelTTS extends tts.TTS {
   private readonly streams = new Map<number, TurnReceiver>();
   /** The line made ahead, until the first reply takes it over or says something else. */
   private prepared: PreparedLine | null = null;
+  /** The speech of an early answer no turn has taken: no reply sees it. */
+  private unclaimed: PreparedLine | null = null;
   private turnCounter = 0;
   private closing = false;
 
@@ -67,22 +70,78 @@ export class KugelTTS extends tts.TTS {
    */
   prepare(text: string): void {
     if (this.closing || this.prepared || !text.trim()) return;
-    const turnId = ++this.turnCounter;
-    const line = new PreparedLine(text, turnId, (message) => {
-      if (this.prepared === line) this.prepared = null;
-      this.releaseStream(turnId);
-      logError("voice", `opening line not made ahead, it is synthesized when it is said: ${message}`);
-    });
+    const line = this.createLine(text, "opening line");
     this.prepared = line;
-    this.streams.set(turnId, line);
     logInfo("voice", `tts opening line asked ahead @${Math.round(performance.now())}`);
-    void this.session
-      .streamInput(turnId, text)
-      .then(() => this.session.endInput(turnId))
-      // To whoever holds the turn by now: the line, or the reply that took it over.
-      .catch((error: unknown) =>
-        this.streams.get(turnId)?.handleError(error instanceof Error ? error.message : String(error)),
-      );
+    this.send(line.turnId, this.session.streamInput(line.turnId, text).then(() => this.session.endInput(line.turnId)));
+  }
+
+  /**
+   * Make the speech of an early answer as its words come (`turnTaking.earlySpeech`). No reply sees
+   * it until it is claimed; then the next reply plays it when it starts with those words, and
+   * goes on in the same context. Nothing is asked of the service until the first words.
+   * `onDiscard` hears of speech that was asked for and thrown away, once.
+   */
+  prepareEarly(onDiscard?: (chars: number) => void): EarlySpeech {
+    let line: PreparedLine | null = null;
+    return {
+      say: (delta) => {
+        if (!line) {
+          // The opening line comes first: it is what the first reply says.
+          if (this.closing || (this.prepared && !this.prepared.mayGoOn)) return;
+          this.discardLine(this.unclaimed);
+          this.discardLine(this.prepared);
+          line = this.createLine("", "early speech", true, onDiscard);
+          this.unclaimed = line;
+          logInfo("voice", `tts early speech asked ahead @${Math.round(performance.now())}`);
+        } else if (this.unclaimed !== line) return;
+        line.add(delta);
+        this.send(line.turnId, this.session.streamInput(line.turnId, delta));
+      },
+      end: () => {
+        if (line && this.unclaimed === line) this.send(line.turnId, this.session.flushInput(line.turnId));
+      },
+      claim: () => {
+        if (!line || this.unclaimed !== line) return;
+        this.unclaimed = null;
+        this.prepared = line;
+      },
+      discard: () => this.discardLine(line),
+    };
+  }
+
+  private createLine(text: string, what: string, mayGoOn = false, onDiscard?: (chars: number) => void): PreparedLine {
+    const turnId = ++this.turnCounter;
+    const line: PreparedLine = new PreparedLine(
+      text,
+      turnId,
+      (message) => {
+        this.forget(line);
+        this.releaseStream(turnId);
+        line.onDiscard?.(line.text.length);
+        logError("voice", `${what} not made ahead, it is synthesized when it is said: ${message}`);
+        // One that may go on was never closed: end its context.
+        if (mayGoOn) this.send(turnId, this.session.flush(turnId));
+      },
+      mayGoOn,
+      onDiscard,
+    );
+    this.streams.set(turnId, line);
+    return line;
+  }
+
+  /** Report a failed send to whoever holds the turn by now: the line, or the reply that took it over. */
+  private send(turnId: number, sent: Promise<void>): void {
+    void sent.catch((error: unknown) => this.streams.get(turnId)?.handleError(error instanceof Error ? error.message : String(error)));
+  }
+
+  private forget(line: PreparedLine): void {
+    if (this.prepared === line) this.prepared = null;
+    if (this.unclaimed === line) this.unclaimed = null;
+  }
+
+  private discardLine(line: PreparedLine | null): void {
+    if (line && (this.prepared === line || this.unclaimed === line)) this.dropPrepared(line);
   }
 
   /** The line made ahead, while no reply has spoken. */
@@ -92,15 +151,16 @@ export class KugelTTS extends tts.TTS {
 
   /** `stream` says the prepared line: it receives that turn from here on. */
   takePrepared(line: PreparedLine, stream: KugelSynthesizeStream): void {
-    this.prepared = null;
+    this.forget(line);
     this.streams.set(line.turnId, stream);
     line.replayTo(stream);
   }
 
-  /** The first reply says something else. */
+  /** The reply says something else, or the line is of no use any more. */
   dropPrepared(line: PreparedLine): void {
-    this.prepared = null;
+    this.forget(line);
     this.releaseStream(line.turnId);
+    line.onDiscard?.(line.text.length);
     void this.session.flush(line.turnId).catch(() => {
       // KEEP-JUSTIFIED: cancelling audio nobody will hear; the reply reports its own failures.
     });
@@ -275,17 +335,21 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
   private takeOver(line: PreparedLine): void {
     this.kugel.releaseStream(this.turnId);
     this.turnId = line.turnId;
-    logInfo("voice", `tts opening line taken over @${Math.round(performance.now())}`);
+    logInfo("voice", `tts ${line.mayGoOn ? "early speech" : "opening line"} taken over @${Math.round(performance.now())}`);
     this.kugel.takePrepared(line, this);
   }
 
   protected async run(): Promise<void> {
+    // What the reply has said while it can still be the line made ahead.
+    let held = "";
+    let line: PreparedLine | null | undefined;
     try {
       let sawText = false;
-      // What the reply has said while it can still be the line made ahead.
-      let held = "";
-      // Only a reply of the call (it reports its errors), not an announcement beside it.
-      let line = this.reportErrors ? this.kugel.preparedLine : null;
+      // The line taken over ended in a space, which the reply says again with its next words.
+      let spaceSent = false;
+      // Only a reply of the call (it reports its errors), not an announcement beside it. Looked
+      // up at the first words: the turn claims an early answer's speech just before it says them.
+      line = this.reportErrors ? undefined : null;
       for await (const data of this.input) {
         if (this.failure || this.closed) break;
         if (data === tts.SynthesizeStream.FLUSH_SENTINEL) continue;
@@ -294,14 +358,28 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
         this.chunksIn += 1;
         this.firstTextAt ??= performance.now();
         this.markStarted();
+        if (line === undefined) line = this.kugel.preparedLine;
         // Another reply may have spoken first, or the line may have failed, since the last chunk.
         if (line && line !== this.kugel.preparedLine) line = null;
         held += data;
-        if (line?.mayBecome(held)) continue;
-        if (line) this.kugel.dropPrepared(line);
+        let text = held;
+        // LiveKit's text filters keep a reply's trailing space back until more words follow.
+        const made = line?.mayGoOn ? line.text.trimEnd() : null;
+        if (line && made !== null && held.startsWith(made)) {
+          // The reply says all that was made ahead: what follows goes on in its context.
+          text = held.slice(made.length);
+          spaceSent = made !== line.text;
+          this.takeOver(line);
+        } else if (line) {
+          if (line.mayBecome(held)) continue;
+          this.kugel.dropPrepared(line);
+        }
         line = null;
-        const text = held;
         held = "";
+        if (spaceSent) {
+          text = text.trimStart();
+          spaceSent = !text;
+        }
         await this.kugel.session.streamInput(this.turnId, text);
       }
       this.inputDoneAt = performance.now();
@@ -312,8 +390,9 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
           } else {
             if (line && line === this.kugel.preparedLine) this.kugel.dropPrepared(line);
             if (held) await this.kugel.session.streamInput(this.turnId, held);
-            await this.kugel.session.endInput(this.turnId);
           }
+          // Nothing to do for the opening line, which was made whole.
+          await this.kugel.session.endInput(this.turnId);
           await this.doneFut; // audio keeps arriving until context_closed
         } else {
           this.handleDone();
@@ -322,6 +401,8 @@ export class KugelSynthesizeStream extends tts.SynthesizeStream implements TurnR
     } catch (error) {
       this.handleError(error instanceof Error ? error.message : String(error));
     } finally {
+      // Speech made ahead is for this reply alone; the opening line waits for the next one.
+      if (line?.mayGoOn && line === this.kugel.preparedLine) this.kugel.dropPrepared(line);
       if (!this.done || this.failure) {
         // Cancel only this turn so another stream can keep playing.
         this.done = true;

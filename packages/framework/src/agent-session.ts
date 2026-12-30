@@ -49,7 +49,7 @@ import {
 } from "./llm/localized.js";
 import { toolMessage } from "./llm/tool-messages.js";
 import { capTranscript, contextEvent, interruptedReply, withAudio, withToolCallRecord } from "./llm/transcript.js";
-import { EarlyStep, type EarlyDropReason, type EarlyOutcome } from "./llm/early-step.js";
+import { EarlyStep, type EarlyDropReason, type EarlyOutcome, type EarlySpeech } from "./llm/early-step.js";
 import { closeAbandonedStream, llmTimeoutFromEnv, LlmTimeoutError, untilAborted } from "./llm/deadline.js";
 import { isProviderRefusal } from "./llm/resilience.js";
 import { LlmTrace } from "./llm/trace.js";
@@ -484,14 +484,19 @@ export class AgentSession {
    * the answer on its way. Nothing is said, recorded or run. The turn takes the answer only if
    * its own request is the same, and drops it otherwise. A later call replaces it: at most one
    * is open. Not sent while a turn runs or an action waits for the caller's yes, and only with
-   * a streaming transport.
+   * a streaming transport. `speech` gets the words of the answer as they come, to make their
+   * audio ahead.
    */
-  prefetch(userText: string, onSettle?: (outcome: EarlyOutcome) => void): void {
+  prefetch(userText: string, onSettle?: (outcome: EarlyOutcome) => void, speech?: EarlySpeech): void {
     this.dropPrefetch("replaced");
     const content = userText.trim();
     if (!content || !this.streamLlm || this.turns.running || this.pending || this.runtime.leftCall) return;
     const request = this.buildRequest([...this.conversation, { role: "user", content, at: Date.now() }], true);
-    this.early = new EarlyStep(request, this.streamLlm, { timeoutMs: this.llmTimeoutMs, ...(onSettle ? { onSettle } : {}) });
+    this.early = new EarlyStep(request, this.streamLlm, {
+      timeoutMs: this.llmTimeoutMs,
+      ...(onSettle ? { onSettle } : {}),
+      ...(speech ? { speech } : {}),
+    });
   }
 
   /** Cancel the early request, if one is open. */
@@ -631,6 +636,8 @@ export class AgentSession {
     let stepCall: number | null = null;
     let settled = false;
     let failure: { error: unknown } | null = null;
+    // The early request whose answer this turn took.
+    let taken: EarlyStep | null = null;
     // Why a turn that ran to its end has no reply.
     let unanswered: AgentTurnError | undefined;
     try {
@@ -676,6 +683,7 @@ export class AgentSession {
         const timer = setTimeout(() => controller.abort(new LlmTimeoutError(this.llmTimeoutMs)), this.llmTimeoutMs);
         let response: AgentRunResponse | undefined;
         const early = steps === 0 && streaming ? this.takeEarly(request) : null;
+        taken ??= early;
         try {
           response =
             streaming && this.streamLlm
@@ -793,6 +801,7 @@ export class AgentSession {
         // and keep what was already said in the transcript, where an
         // interrupted-reply reconcile can find it.
         controller.abort();
+        taken?.discardSpeech();
         if (unrecorded) messages = this.keepSpokenText(messages, speech.stepText);
       }
       // Whatever this turn said so far is in the transcript.

@@ -455,12 +455,25 @@ async function startCascadedCall(
     : null;
   const echo = noise ? bothGuards(echoGuard, noise) : echoGuard;
 
+  // Speech made ahead that nobody hears, which the service may bill: counts only, never words.
+  const discarded = { contexts: 0, chars: 0 };
+  const speechDiscarded = (chars: number) => {
+    discarded.contexts += 1;
+    discarded.chars += chars;
+    const counts = { chars, callContexts: discarded.contexts, callChars: discarded.chars };
+    logInfo("voice", `${options.roomName}: early speech discarded ${JSON.stringify(counts)}`);
+  };
   const early = turnTaking.earlyRequest
     ? createEarlyRequest({
-        send: (text) =>
-          bundle.session.prefetch(text, (outcome) =>
-            logInfo("voice", `${options.roomName}: early request ${JSON.stringify(outcome)}`),
-          ),
+        send: (text) => {
+          // Only Kugel TTS can make speech ahead. The voice may have changed since the call began.
+          const speaker = turnTaking.earlySpeech ? providerSwitch.current().tts : null;
+          bundle.session.prefetch(
+            text,
+            (outcome) => logInfo("voice", `${options.roomName}: early request ${JSON.stringify(outcome)}`),
+            speaker instanceof KugelTTS ? speaker.prepareEarly(speechDiscarded) : undefined,
+          );
+        },
         drop: () => bundle.session.dropPrefetch("caller-went-on"),
       })
     : undefined;

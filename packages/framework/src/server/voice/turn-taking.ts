@@ -9,7 +9,7 @@ export const DEFAULT_TURN_PAUSE_MS = 300;
 export type EndOfTurn = "auto" | "pause" | TurnDescriptor;
 
 /** One call's turn-taking: `defineAgent({ turnTaking })` with its defaults filled in. */
-export type TurnTaking = { endOfTurn: EndOfTurn; pauseMs: number; earlyRequest: boolean };
+export type TurnTaking = { endOfTurn: EndOfTurn; pauseMs: number; earlyRequest: boolean; earlySpeech: boolean };
 
 /**
  * The agent's `turnTaking` for a call. `pauseMs` falls back to `VOICE_ENDPOINTING_MIN_MS`,
@@ -23,6 +23,7 @@ export function resolveTurnTaking(
     endOfTurn: turnTaking?.endOfTurn ?? "auto",
     pauseMs: turnTaking?.pauseMs ?? Number(env.VOICE_ENDPOINTING_MIN_MS ?? DEFAULT_TURN_PAUSE_MS),
     earlyRequest: turnTaking?.earlyRequest ?? false,
+    earlySpeech: turnTaking?.earlySpeech ?? false,
   };
 }
 

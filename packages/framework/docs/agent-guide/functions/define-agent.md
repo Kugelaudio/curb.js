@@ -18,7 +18,7 @@ function defineAgent(definition: AgentDefinition): AgentDefinition;
 | `maxTranscriptMessages` | `number` | `60` | Messages sent to the model per step. The full transcript is kept |
 | `timeZone` | `string` | `"UTC"` | An IANA time zone. Every request carries today's date and time in it |
 | `firstTurn` | `"user"`, `"agent"`, `{ say }` | `"user"` | Who opens the call ([Who speaks first](../who-speaks-first.md)) |
-| `turnTaking` | `{ endOfTurn?, pauseMs?, earlyRequest? }` | `{ endOfTurn: "auto", pauseMs: 300 }` | When a caller's turn is over in a voice call. `endOfTurn` is `"auto"`, `"pause"` (a pause of `pauseMs`, with any speech-to-text) or `kugelaudio.turn()` (KugelTurn and its level, with `kugelaudio.stt()`). `earlyRequest: true` sends the model request before the turn is over ([Starting the reply early](../voice.md#starting-the-reply-early)) |
+| `turnTaking` | `{ endOfTurn?, pauseMs?, earlyRequest?, earlySpeech? }` | `{ endOfTurn: "auto", pauseMs: 300 }` | When a caller's turn is over in a voice call. `endOfTurn` is `"auto"`, `"pause"` (a pause of `pauseMs`, with any speech-to-text) or `kugelaudio.turn()` (KugelTurn and its level, with `kugelaudio.stt()`). `earlyRequest: true` sends the model request before the turn is over ([Starting the reply early](../voice.md#starting-the-reply-early)), and `earlySpeech: true` with it also makes the speech of the answer then ([Making the speech early](../voice.md#making-the-speech-early)) |
 | `mcpServers` | array | | Remote MCP servers ([MCP servers](../mcp.md)) |
 | `goals` | object | | What counts as a successful call ([Goals and experiments](../goals-and-experiments.md)) |
 | `experiments` | object | | A/B experiments, by name |
@@ -45,6 +45,7 @@ export const agent = defineAgent({ app: App, timeZone: "Europe/Berlin", firstTur
 
 | Version | Changes |
 |---|---|
+| Unreleased | `turnTaking.earlySpeech` added |
 | Unreleased | `turnTaking` added |
 | v1.25.0 | With `firstTurn: "agent"`, the greeting of an inbound call cannot hang up: its `end_call` is refused |
 | v1.15.0 | `afterCall`, `afterEvaluation` and `pipeline` added |

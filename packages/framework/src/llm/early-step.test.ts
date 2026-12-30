@@ -6,7 +6,7 @@ import { Agent, Text, Tool, type ToolConfirmProps } from "../components.js";
 import { AgentSiteRuntime } from "../runtime.js";
 import type { ToolPropsWithSchema } from "../types.js";
 import type { AgentRunRequest, AgentToolCall, AgentTurnStreamEvent } from "./types.js";
-import { spokenWords, type EarlyOutcome } from "./early-step.js";
+import { spokenWords, type EarlyOutcome, type EarlySpeech } from "./early-step.js";
 
 const schema = z.object({ day: z.string() });
 const tool = (def: ToolPropsWithSchema<typeof schema> & ToolConfirmProps<z.infer<typeof schema>>) => createElement(Tool<typeof schema>, { def });
@@ -227,6 +227,97 @@ describe("the early request, at the edges", () => {
 
     expect(t.cancel).not.toHaveBeenCalled();
     expect(t.requests).toHaveLength(1);
+  });
+});
+
+describe("the speech made ahead of the early answer", () => {
+  /** Speech that records what it is told, in order. */
+  function recorder() {
+    const told: string[] = [];
+    const speech: EarlySpeech = {
+      say: (delta) => void told.push(`say ${delta}`),
+      end: () => void told.push("end"),
+      claim: () => void told.push("claim"),
+      discard: () => void told.push("discard"),
+    };
+    return { speech, told };
+  }
+
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  function held(streamLlm: AgentLlmStreamStep) {
+    const session = new AgentSession(clinic().runtime, async () => ({ text: "", toolCalls: [] }), { streamLlm });
+    const { speech, told } = recorder();
+    session.prefetch("Hello.", undefined, speech);
+    return { session, told };
+  }
+
+  it("gets the words of the held answer before the turn, and is claimed by the turn that takes it", async () => {
+    const t = held(provider([{ text: "Sure, which day?" }]).streamLlm);
+    await tick();
+    expect(t.told).toEqual(["say Sure, which day?", "end"]);
+    expect(t.session.messages).toEqual([]);
+
+    expect(await say(t.session, "Hello.")).toBe("Sure, which day?");
+    expect(t.told).toEqual(["say Sure, which day?", "end", "claim"]);
+  });
+
+  it("is discarded with a request that changed, was dropped or was replaced", async () => {
+    const changed = held(provider([{ text: "early" }, { text: "on time" }]).streamLlm);
+    await tick();
+    await say(changed.session, "Hello, one more thing.");
+    expect(changed.told).toEqual(["say early", "end", "discard"]);
+
+    const dropped = held(provider([{ text: "early" }]).streamLlm);
+    await tick();
+    dropped.session.dropPrefetch("caller-went-on");
+    expect(dropped.told).toEqual(["say early", "end", "discard"]);
+
+    const replaced = held(provider([{ text: "early" }, { text: "later" }]).streamLlm);
+    await tick();
+    replaced.session.prefetch("Hello there.");
+    expect(replaced.told).toEqual(["say early", "end", "discard"]);
+  });
+
+  it("is discarded when the answer calls a tool, and gets no more words", async () => {
+    const announced = held(async function* () {
+      yield { delta: "Sure. Let me ", text: "Sure. Let me " };
+      yield { type: "tool-input-start", toolName: "find_slot" };
+      yield { delta: "look. More.", text: "Sure. Let me look. More." };
+      return { text: "Sure. Let me look. More.", toolCalls: [call("find_slot")] };
+    });
+    await tick();
+    expect(announced.told).toEqual(["say Sure. ", "discard"]);
+
+    // The newest sentence is held until the answer shows that it calls no tool.
+    const unannounced = held(async function* () {
+      yield { delta: "Let me look.", text: "Let me look." };
+      return { text: "Let me look.", toolCalls: [call("find_slot")] };
+    });
+    await tick();
+    expect(unannounced.told).toEqual(["discard"]);
+  });
+
+  it("is discarded when the request fails", async () => {
+    const t = held(async function* () {
+      yield { delta: "One. Two", text: "One. Two" };
+      throw new Error("provider down");
+    });
+    await tick();
+    expect(t.told).toEqual(["say One. ", "discard"]);
+  });
+
+  it("is discarded when the turn that claimed it is stopped", async () => {
+    const t = held(async function* () {
+      yield { delta: "One. Two", text: "One. Two" };
+      await new Promise(() => {});
+      return { text: "", toolCalls: [] };
+    });
+    await tick();
+    const turn = t.session.runTurnStream("Hello.", { spoken: true });
+    await turn.next();
+    await turn.return(undefined);
+    expect(t.told).toEqual(["say One. ", "claim", "discard"]);
   });
 });
 
