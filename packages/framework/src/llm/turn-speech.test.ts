@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TurnSpeech } from "./turn-speech.js";
 
 /** Feed `deltas` to a fresh step; returns what was said after each one. */
@@ -231,5 +231,112 @@ describe("spoken classification labels", () => {
     expect(new TurnSpeech(true).line(text)).toBe(text);
     const reply = "What is a transactional question? 好的。";
     expect(new TurnSpeech(true).wholeStep(reply, true)).toBe(reply);
+  });
+});
+
+describe("TurnSpeech releasing at sentence end (a request that offers no tool)", () => {
+  /** What a spoken step says after each delta, and at its end. */
+  function play(deltas: string[], releaseAtSentenceEnd: boolean) {
+    const speech = new TurnSpeech(true);
+    speech.startStep([], { releaseAtSentenceEnd });
+    const during = deltas.map((delta) => speech.text(delta));
+    return { during, atEnd: speech.endStep(true), stepText: speech.stepText };
+  }
+
+  it("says a sentence as soon as it ends", () => {
+    expect(play(["Your claim ", "is open.", " An adjuster", " calls tomorrow."], true)).toMatchObject({
+      during: ["", "Your claim is open.", "", " An adjuster calls tomorrow."],
+      atEnd: "",
+    });
+  });
+
+  it.each([
+    ["a leading stage direction", ["[assistant ", "nods.]", " Sure.", " Anything else?"]],
+    ["a stage direction and nothing else", ["(waits.)"]],
+    ["a spoken label first", ["Transactional Question.", " Does Tuesday work?"]],
+    ["a spoken label after a sentence", ["Sure.", " Transactional Question.", " Does Tuesday work?"]],
+    ["a label on its own line", ["Sure.", "\n", "Transactional Question:", " Does Tuesday work?"]],
+    ["exclamation marks", ["Great!", " See you!"]],
+    ["a number split at its period", ["It costs 3.", "14 euros."]],
+    ["an ellipsis and a closing quote", ["He said \"wait...", "\" and left."]],
+    ["a break inside a delta", ["One. Two", ". Three."]],
+  ])("says the same words as holding the newest sentence: %s", (_name, deltas) => {
+    const held = play(deltas, false);
+    const early = play(deltas, true);
+    expect(early.stepText).toBe(held.stepText);
+    expect([...early.during, early.atEnd].join("")).toBe(early.stepText);
+  });
+
+  it("does not take a period after a digit for the end of a sentence", () => {
+    expect(play(["It costs 3.", "14 euros."], true).during).toEqual(["", "It costs 3.14 euros."]);
+  });
+});
+
+describe("TurnSpeech timing records", () => {
+  /** A traced step and what it recorded, on a clock the test moves. */
+  function traced(releaseAtSentenceEnd = false) {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const records: Array<Record<string, unknown>> = [];
+    const speech = new TurnSpeech(true);
+    speech.startStep(["save_note"], {
+      releaseAtSentenceEnd,
+      trace: (event, fields = {}) => records.push({ event, ...fields }),
+    });
+    const at = (ms: number, delta: string) => {
+      now = ms;
+      return speech.text(delta);
+    };
+    return { speech, records, at, clock: (ms: number) => (now = ms) };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("times how long a finished sentence was held, and why it was said, without any words", () => {
+    const { speech, records, at, clock } = traced();
+    at(10, "Secret one");
+    at(20, ".");
+    at(50, " Secret two.");
+    clock(80);
+    speech.endStep(true);
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence" },
+      { event: "sentence_held" },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
+      { event: "sentence_held" },
+      { event: "sentence_released", reason: "step_end", heldMs: 30 },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("Secret");
+  });
+
+  it("records a release without a held sentence: none waited, or it never ended", () => {
+    const { speech, records, at } = traced();
+    at(10, "One. Two");
+    speech.endStep(true);
+    expect(records.filter((record) => record.event === "sentence_released")).toEqual([
+      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
+      { event: "sentence_released", reason: "step_end", heldMs: null },
+    ]);
+  });
+
+  it("records the first sign of a tool call and the sentence it drops", () => {
+    const { speech, records, at, clock } = traced();
+    at(10, "Let me check.");
+    speech.toolInputStart();
+    clock(40);
+    speech.endStep(false);
+    expect(records.slice(-2)).toEqual([
+      { event: "llm_tool_sign", source: "tool_input_start" },
+      { event: "sentence_dropped", reason: "tool_call", heldMs: 30 },
+    ]);
+  });
+
+  it("records a release for a request that offers no tool", () => {
+    const { records, at } = traced(true);
+    at(10, "One.");
+    expect(records.at(-1)).toEqual({ event: "sentence_released", reason: "no_tools", heldMs: 0 });
   });
 });

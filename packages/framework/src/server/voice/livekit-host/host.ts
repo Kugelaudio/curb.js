@@ -409,6 +409,9 @@ async function startCascadedCall(
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
+        ...(env.CURB_VOICE_EARLY_RELEASE === "1" ? { earlyRelease: true } : {}),
+        // Joins the call's other timing records: same call id and clock (guard-trace.ts).
+        ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
       });
     } finally {

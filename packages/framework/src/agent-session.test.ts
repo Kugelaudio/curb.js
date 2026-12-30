@@ -11,7 +11,7 @@ import { Agent, Text } from "./components.js";
 import { callStaysOpenAfter, namedToolNote } from "./llm/follow-through.js";
 import { fallbackReplies } from "./llm/localized.js";
 import type { AgentRunRequest, AgentRunResponse, AgentToolCall, AgentTurnStreamEvent } from "./llm/types.js";
-import { kugelaudio } from "./providers.js";
+import { kugelaudio, openai } from "./providers.js";
 import { END_CALL_TOOL_NAME, SKIP_TURN_TOOL_NAME } from "./types.js";
 import { AgentSiteRuntime } from "./runtime.js";
 import { FixtureApp } from "./test-fixtures/fixture-agent.js";
@@ -1215,5 +1215,62 @@ describe("a call the agent has left", () => {
 
     expect(runtime.leftCall).toBe(true);
     expect(runtime.toolDefinition(END_CALL_TOOL_NAME)).toBeUndefined();
+  });
+});
+
+describe("early release of a finished sentence", () => {
+  /** One spoken turn with early release asked for; `order` shows whether words came before the step ended. */
+  async function play(runtime: AgentSiteRuntime, steps: Array<{ text?: string; toolCalls?: AgentToolCall[] }>) {
+    const order: string[] = [];
+    const records: Array<Record<string, unknown>> = [];
+    const scripted = scriptedStream(steps);
+    const session = new AgentSession(runtime, idleLlm, {
+      streamLlm: async function* (request) {
+        const response = yield* scripted.streamLlm(request);
+        order.push("step ended");
+        return response;
+      },
+    });
+    const turn = session.runTurnStream("What is secret?", {
+      spoken: true,
+      earlyRelease: true,
+      voiceTrace: (event, fields = {}) => records.push({ event, ...fields }),
+    });
+    for await (const event of turn) if (event.type === "delta") order.push(event.delta.trim());
+    return { order, records, requests: scripted.requests };
+  }
+
+  it("never says the newest sentence early on a request that offers tools, a later tool call included", async () => {
+    const { order, records, requests } = await play(createInsuranceDemoRuntime(), [
+      { text: "Let me check that.", toolCalls: [{ name: "read_skill", input: { skill: "/policy-questions" } }] },
+      { text: "It is open." },
+    ]);
+    expect(order).toEqual(["step ended", "step ended", "It is open."]);
+    expect(requests[0]!.tools.length).toBeGreaterThan(0);
+    expect(records.filter((record) => record.event === "llm_request").map((record) => record.earlyRelease)).toEqual([false, false]);
+  });
+
+  it("does not apply to an agent with no tools of its own: skip_turn is offered all the same", async () => {
+    const runtime = new AgentSiteRuntime(createElement(Agent, null, createElement(Text, null, "Answer briefly.")));
+    const { order, requests } = await play(runtime, [{ text: "It is open." }]);
+    expect(requests[0]!.tools.map((tool) => tool.name)).toEqual([SKIP_TURN_TOOL_NAME]);
+    expect(order).toEqual(["step ended", "It is open."]);
+  });
+
+  it("says the sentence before the step ends on a request that offers none, and records the steps", async () => {
+    // Speech-to-speech agents are not offered skip_turn: with no call attached, nothing is.
+    const runtime = new AgentSiteRuntime(createElement(Agent, { s2s: openai.live() }, createElement(Text, null, "Answer briefly.")));
+    const { order, records } = await play(runtime, [{ text: "It is open." }]);
+    expect(order).toEqual(["It is open.", "step ended"]);
+    expect(records.map((record) => record.event)).toEqual([
+      "llm_request",
+      "llm_first_text",
+      "llm_first_sentence",
+      "sentence_released",
+      "llm_step_end",
+    ]);
+    expect(records.every((record) => record.turn === 1 && record.step === 1)).toBe(true);
+    expect(records[0]).toMatchObject({ toolsOffered: 0, earlyRelease: true });
+    expect(JSON.stringify(records)).not.toMatch(/open|secret/i);
   });
 });
