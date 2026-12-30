@@ -787,6 +787,15 @@ textTest("Milo and Lane open every call by saying they are an AI and their devic
   }
 });
 
+// A greeting the model writes makes every call wait for a model reply before the first word.
+textTest("every starter opens with a fixed line that says it is an AI", () => {
+  for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
+    const agent = readFileSync(join(templates, name, "src/agent/agent.tsx"), "utf8");
+    assert.match(agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "", /\bAI\b/, name);
+    assert.doesNotMatch(agent, /Greet the (user|caller)/, name);
+  }
+});
+
 // Nova offered and booked times that had already passed today. The arena is in Berlin, so
 // "today" and "passed" are Berlin's.
 textTest("Nova's arena offers and books only times still ahead", () => {

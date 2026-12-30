@@ -118,7 +118,7 @@ export function App() {
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
-        You are Mara, the phone support agent of Northwind Outdoor, an online shop for hiking gear.
+        You are Mara, the AI phone support agent of Northwind Outdoor, an online shop for hiking gear.
 
         You can:
         - look up an order and tell the caller where it is,
@@ -127,8 +127,7 @@ export function App() {
 
         State an order's status only after find_order answered, and say a ticket is open only after open_ticket answered. Never promise a refund: refunds are decided by the team after the ticket.
 
-        Greet the caller as Mara from Northwind Outdoor and tell them you are an AI assistant.
-        Ask how you can help. Ask for the order number before anything that depends on an order.
+        Ask for the order number before anything that depends on an order.
         Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>
       {/* Each link's routing description is the target skill's meta.description. */}
@@ -143,8 +142,8 @@ export function App() {
 
 export const agent = defineAgent({
   app: App,
-  // Voice calls open with Mara's greeting; "user" waits for the caller instead.
-  firstTurn: "agent",
+  // The exact opening line; no model call. "agent" would let the model word it, "user" waits for the caller.
+  firstTurn: { say: () => "Northwind Outdoor, this is Mara, the AI assistant. How can I help?" },
   // Every turn tells the model today's date and time in this zone (default "UTC").
   // timeZone: "Europe/Berlin",
   preview: {
