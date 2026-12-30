@@ -80,8 +80,9 @@ export class KugelTTS extends tts.TTS {
    * Make the speech of an early answer as its words come (`turnTaking.earlySpeech`). No reply sees
    * it until it is claimed; then the next reply plays it when it starts with those words, and
    * goes on in the same context. Nothing is asked of the service until the first words.
+   * `onDiscard` hears of speech that was asked for and thrown away, once.
    */
-  prepareEarly(): EarlySpeech {
+  prepareEarly(onDiscard?: (chars: number) => void): EarlySpeech {
     let line: PreparedLine | null = null;
     return {
       say: (delta) => {
@@ -90,7 +91,7 @@ export class KugelTTS extends tts.TTS {
           if (this.closing || (this.prepared && !this.prepared.mayGoOn)) return;
           this.discardLine(this.unclaimed);
           this.discardLine(this.prepared);
-          line = this.createLine("", "early speech", true);
+          line = this.createLine("", "early speech", true, onDiscard);
           this.unclaimed = line;
           logInfo("voice", `tts early speech asked ahead @${Math.round(performance.now())}`);
         } else if (this.unclaimed !== line) return;
@@ -109,7 +110,7 @@ export class KugelTTS extends tts.TTS {
     };
   }
 
-  private createLine(text: string, what: string, mayGoOn = false): PreparedLine {
+  private createLine(text: string, what: string, mayGoOn = false, onDiscard?: (chars: number) => void): PreparedLine {
     const turnId = ++this.turnCounter;
     const line: PreparedLine = new PreparedLine(
       text,
@@ -117,11 +118,13 @@ export class KugelTTS extends tts.TTS {
       (message) => {
         this.forget(line);
         this.releaseStream(turnId);
+        line.onDiscard?.(line.text.length);
         logError("voice", `${what} not made ahead, it is synthesized when it is said: ${message}`);
         // One that may go on was never closed: end its context.
         if (mayGoOn) this.send(turnId, this.session.flush(turnId));
       },
       mayGoOn,
+      onDiscard,
     );
     this.streams.set(turnId, line);
     return line;
@@ -157,6 +160,7 @@ export class KugelTTS extends tts.TTS {
   dropPrepared(line: PreparedLine): void {
     this.forget(line);
     this.releaseStream(line.turnId);
+    line.onDiscard?.(line.text.length);
     void this.session.flush(line.turnId).catch(() => {
       // KEEP-JUSTIFIED: cancelling audio nobody will hear; the reply reports its own failures.
     });

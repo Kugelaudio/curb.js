@@ -103,6 +103,8 @@ function model(held: boolean) {
 const waitFor = <T,>(check: () => T) => vi.waitFor(check, { interval: 5, timeout: 10_000 });
 
 async function call(turnTaking: AgentTurnTaking, { held = false } = {}) {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  log.mockClear();
   const service = await voiceService();
   const relay = new FakeRelay();
   const runtime = new AgentSiteRuntime(
@@ -146,6 +148,13 @@ async function call(turnTaking: AgentTurnTaking, { held = false } = {}) {
     llm,
     heard,
     agentState: () => livekit!.agentState,
+    /** What the logs report as made ahead and thrown away. */
+    discarded() {
+      return log.mock.calls.map((args) => args.join(" "))
+        .filter((line) => line.includes("early speech discarded"))
+        .map((line) => JSON.parse(line.slice(line.indexOf("{"))) as unknown);
+    },
+    hangUp: () => handle.close(),
     /** The caller asks and pauses. The turn is not over: no final transcript yet. */
     async ask(text: string) {
       await relay.audio(300, true);
@@ -169,6 +178,8 @@ async function call(turnTaking: AgentTurnTaking, { held = false } = {}) {
 }
 
 const EARLY = { earlyRequest: true, earlySpeech: true };
+/** The report of a call's first discard, of the whole reply. */
+const DISCARDED = [{ chars: REPLY.length, callContexts: 1, callChars: REPLY.length }];
 
 describe("speech made while the caller's turn is still open", { timeout: 30_000 }, () => {
   beforeAll(() => {
@@ -194,6 +205,7 @@ describe("speech made while the caller's turn is still open", { timeout: 30_000 
       await waitFor(() => expect(t.service.frames.some((frame) => frame.close_context)).toBe(true));
       expect(t.service.contexts()).toEqual([REPLY]);
       expect(t.service.cancelled()).toEqual([]);
+      expect(t.discarded()).toEqual([]);
       expect(t.llm.requests()).toBe(1);
     } finally {
       await t.close();
@@ -229,6 +241,7 @@ describe("speech made while the caller's turn is still open", { timeout: 30_000 
       await waitFor(() => expect(t.service.contexts()).toHaveLength(2));
       await waitFor(() => expect(t.relay.voiceFrames).toBeGreaterThan(0));
       expect(t.service.cancelled()).toEqual([0]);
+      expect(t.discarded()).toEqual(DISCARDED);
       expect(t.llm.requests()).toBe(2);
     } finally {
       await t.close();
@@ -243,6 +256,21 @@ describe("speech made while the caller's turn is still open", { timeout: 30_000 
 
       await t.relay.audio(300, true);
       await waitFor(() => expect(t.service.cancelled()).toEqual([0]));
+      expect(t.discarded()).toEqual(DISCARDED);
+      t.expectSilent();
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("is reported as discarded when the call ends before the turn does", async () => {
+    const t = await call(EARLY);
+    try {
+      await t.ask(QUESTION);
+      await waitFor(() => expect(t.service.contexts()).toEqual([REPLY]));
+
+      await t.hangUp();
+      await waitFor(() => expect(t.discarded()).toEqual(DISCARDED));
       t.expectSilent();
     } finally {
       await t.close();

@@ -32,6 +32,8 @@ export class PreparedLine implements TurnReceiver {
     private readonly onFailed: (message: string) => void,
     /** The reply may go on after the line: its context is still open for the rest. */
     readonly mayGoOn = false,
+    /** The line is thrown away: so many characters were asked of the service for nobody. */
+    readonly onDiscard?: (chars: number) => void,
   ) {
     this.said = text;
   }

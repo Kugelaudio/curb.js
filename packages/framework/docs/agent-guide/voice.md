@@ -169,7 +169,8 @@ Curb throws the speech away when it throws the answer away: the caller went on, 
 longer the same, or the answer calls a tool. A tool call can show after the first sentences, so
 some of them may have been synthesized for nothing. **The speech service may bill speech that is
 thrown away**, and each early answer uses a generation of your Kugel account beside the calls'
-own, which counts towards its concurrency limit.
+own, which counts towards its concurrency limit. Each discard is logged with the call's room, the
+characters asked for and the call's running totals (`early speech discarded`), without the words.
 
 It works with Kugel TTS (`kugelaudio.tts()`, the default) only. With another voice, `earlyRequest`
 works as before and the speech is made when the turn is over.
