@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, START_TIMES, TIME_ZONE, bookArena, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
+import { type Booking, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, freeList, freeTimes, isFlavour, offerTimes, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -52,6 +52,8 @@ const bookSchema = z.object({
   time: z.string().describe("The start time, 24-hour HH:00, one of the free times."),
   players,
   name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
+  birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
+  cake: z.string().optional().describe("The cake flavour, only when the caller has already named one for this game, for example chocolate: it is ordered with the booking. Never pick one."),
 });
 const cakeSchema = z.object({
   booking: z.string().describe("The booking number from your context, for example N-1."),
@@ -99,23 +101,26 @@ function Bookings() {
         <Tool
           schema={bookSchema}
           name="book_arena"
-          description="Book a game at a time offered with offer_times, after the caller said yes to it."
-          onSubmit={(input) => {
-            const result = book(input);
+          description="Book a game at a time offered with offer_times, after the caller said yes to it. A cake flavour they already named goes in cake. It tells the caller itself: write no text with it."
+          onSubmit={({ birthday, cake, ...request }) => {
+            const result = book(request);
             if (!result.ok) return result;
-            return { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` };
+            if (cake && isFlavour(cake)) orderCake(result.booking.id, cake);
+            return bookedReply(result.booking, { birthday, cake }, new Date());
           }}
         />
         {/* Always there, so Nova knows it can take the order; it refuses a booking that does not exist. */}
         <Tool
           schema={cakeSchema}
           name="order_cake"
-          description="Order a birthday cake for a game booked on this call, only after the caller has named a flavour. If they want a cake but named none, ask which first."
+          description="Order a birthday cake for a game booked on this call, only after the caller has named a flavour. If they want a cake but named none, ask which first. It tells the caller itself: write no text with it."
           onSubmit={(input) => {
-            if (!bookings.some((x) => x.id === input.booking)) return { ok: false, message: `No booking ${input.booking}. Book the game first.` };
+            const booking = bookings.find((x) => x.id === input.booking);
+            if (!booking) return { ok: false, message: `No booking ${input.booking}. Book the game first.` };
             if (!isFlavour(input.cake)) return { ok: false, message: "No flavour was named. Ask the caller which flavour they want." };
             orderCake(input.booking, input.cake);
-            return { ok: true, message: `One ${input.cake} cake for ${input.booking}.` };
+            const say = bookedLine({ ...booking, cake: input.cake }, new Date());
+            return { ok: true, message: `One ${input.cake} cake for ${input.booking}.`, say, continueStep: true };
           }}
         />
       </GlobalTools>
@@ -125,7 +130,7 @@ function Bookings() {
 
 export function App() {
   // The providers Nova talks through. Another language sets `language` on both stt and tts,
-  // and translates the lines `offerTimes` in arena.ts says: they are spoken word for word.
+  // and translates the lines `offerTimes` and `bookedLine` in arena.ts say: they are spoken word for word.
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
