@@ -111,6 +111,36 @@ function spokenTimes(times: string[]): string {
   return spoken.length === 1 ? spoken[0]! : `${spoken.slice(0, -1).join(", ")} and ${spoken[spoken.length - 1]}`;
 }
 
+/** "1 player", "8 players". */
+function group(players: number): string {
+  return `${players} ${players === 1 ? "player" : "players"}`;
+}
+
+/** The ordered cake as it is said: "chocolate" and "a chocolate cake" are both "chocolate cake". */
+function spokenCake(cake: string): string {
+  const named = cake.replace(/^\s*(a|an|the|one|some)\s+/i, "").replace(/[\s.,!?]+$/, "");
+  return /cakes?$/i.test(named) ? named : `${named} cake`;
+}
+
+/** What Nova says once a game is booked or its cake ordered: the booking as it now stands. */
+export function bookedLine(booking: Booking, now: Date, offerCake = false): string {
+  const { date, time, players, name, cake } = booking;
+  const game = `${spokenDay(date, now)} at ${spokenTime(time)}, ${group(players)}, under ${name}`;
+  const done = cake ? `you're booked, and the ${spokenCake(cake)} is ordered` : "you're booked";
+  const question = offerCake && !cake ? "Would you like a birthday cake, and which flavour?" : "Anything else?";
+  return `${game}: ${done}. ${question}`;
+}
+
+/**
+ * The answer of a booking that went through. With a cake flavour already named it says nothing
+ * itself: a said line ends the turn, and order_cake still has to run and tells the caller both.
+ */
+export function bookedReply(booking: Booking, extras: { birthday: boolean; flavourNamed: boolean }, now: Date) {
+  const message = `Booked as ${booking.id} in the ${booking.arena} arena.`;
+  if (extras.flavourNamed) return { ok: true as const, message: `${message} Now order the cake for ${booking.id} with order_cake.` };
+  return { ok: true as const, message, say: bookedLine(booking, now, extras.birthday) };
+}
+
 export type Offer = { date: string; players: number; times: string[]; asked?: string; name?: string };
 
 /**
@@ -131,9 +161,8 @@ export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
   }
   const gone = asked && !free.includes(asked) && !times.includes(asked) ? `${spokenTime(asked)} is not free. ` : "";
   const day = spokenDay(date, now);
-  const group = `${players} ${players === 1 ? "player" : "players"}`;
   if (times.length === 0) {
-    return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group}. Which other day would suit you?` };
+    return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group(players)}. Which other day would suit you?` };
   }
   const spoken = spokenTimes(times);
   const question =
@@ -142,6 +171,6 @@ export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
     ok: true as const,
     times,
     message: `Offered on ${date}: ${times.join(", ")}.`,
-    say: `${gone}${day}, ${spoken} ${times.length === 1 || spoken.startsWith("every ") ? "is" : "are"} free for ${group}. ${question}`,
+    say: `${gone}${day}, ${spoken} ${times.length === 1 || spoken.startsWith("every ") ? "is" : "are"} free for ${group(players)}. ${question}`,
   };
 }
