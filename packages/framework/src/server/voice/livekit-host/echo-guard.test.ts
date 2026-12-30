@@ -595,7 +595,8 @@ describe("an echo after an interrupted resumed reply", () => {
         if (ms === cutAt) output.clearBuffer();
         if (ms === resume) {
           output.resume();
-          // Before the rollback the room delivered this acknowledged continuation to the guard.
+          // This optional call reproduces the original failure when the same test is run
+          // against the pre-rollback guard; the rollback no longer exposes `replayed`.
           const replay = (guard as typeof guard & { replayed?: (frame: AudioFrame) => void }).replayed;
           if (replay) {
             const data = pcm16(source, acknowledged);
