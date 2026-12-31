@@ -398,14 +398,14 @@ test("the release runs what a push to main leaves out, and nothing is published 
   const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
   assert.deepEqual(dispatched, SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite)));
-  // examples and smoke run in compat-nightly.yml; the static browser build runs in both verify and compat-nightly.
+  // examples and smoke run in compat-nightly.yml; the static browser build runs in compat-nightly, and in verify unless its inputs are proven.
   const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
   for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
     assert.match(nightlyYml, new RegExp(`npm run ${command}\\b`), command);
   }
   assert.match(publishYml, /run: npm run check:browser\n/);
   // So are the starter templates and the framework's integration tests.
-  for (const suite of ["scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
+  for (const suite of ["scaffolders", "framework", "browser"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.

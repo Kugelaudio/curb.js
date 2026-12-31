@@ -132,46 +132,47 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      - parallel:
-          # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
-          # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
-          - id: node24
-            if: ${{ steps.site.outputs.checks != ' ' }}
-            env:
-              NODE: node-v24.24.0-linux-x64
-              SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
-            run: |
-              if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
-                echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-                exit
-              fi
-              for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
-                if [ -x "$cached/node" ]; then
-                  echo "dir=$cached" >> "$GITHUB_OUTPUT"
-                  exit
-                fi
-              done
-              cd "$RUNNER_TEMP"
-              curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
-              echo "$SHA256  node24.tar.gz" | sha256sum -c -
-              tar -xzf node24.tar.gz
-              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: website-modules
-            if: ${{ steps.site.outputs.checks != ' ' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: website/node_modules
               key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
-          # Only package reads it. publish.yml's verify job saves it.
-          - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-              restore-keys: |
-                release-npm-${{ runner.os }}-node22.12-
+      # Only package reads it. publish.yml's verify job saves it. It is by far the slowest restore,
+      # so it runs on while the checks below already do.
+      - id: release-npm-cache
+        background: true
+        if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb-release-npm
+          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+          restore-keys: |
+            release-npm-${{ runner.os }}-node22.12-
+      # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
+      # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
+      - id: node24
+        if: ${{ steps.site.outputs.checks != ' ' }}
+        env:
+          NODE: node-v24.24.0-linux-x64
+          SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+        run: |
+          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
+            echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
+            exit
+          fi
+          for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
+            if [ -x "$cached/node" ]; then
+              echo "dir=$cached" >> "$GITHUB_OUTPUT"
+              exit
+            fi
+          done
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+          echo "$SHA256  node24.tar.gz" | sha256sum -c -
+          tar -xzf node24.tar.gz
+          echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
       # From here on, node and npm are 22.12's.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
@@ -283,25 +284,35 @@ jobs:
           wait "$test_pid"
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
-      # a preview so that the channel's own paths run.
-      - id: package
-        name: Pack, install and dry-run the tarballs
+      # a preview so that the channel's own paths run. Packing needs no npm cache, so it starts
+      # while that restore still runs.
+      - id: tarballs
+        name: Pack the tarballs
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
+        env:
+          VERSION: 0.0.0-preview.0
+          GOGC: 'off'
+        run: |
+          mkdir out
+          nice -n 19 node scripts/npm-package.mjs "$VERSION" out
+      - wait: [release-npm-cache, tarballs]
+      - id: package
+        name: Install and dry-run the tarballs
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') && steps.tarballs.outcome == 'success' }}
         env:
           VERSION: 0.0.0-preview.0
           CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
           GOGC: 'off'
         run: |
-          mkdir out
-          node scripts/npm-package.mjs "$VERSION" out
-          node scripts/release-install-test.mjs out
           # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
           pids=()
           for name in curb.js create-curb.js create-curb create-kugelaudio; do
             npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
             pids+=($!)
           done
+          node scripts/release-install-test.mjs out
           for pid in "${pids[@]}"; do wait "$pid"; done
       - wait-all:
       # GitHub runs at most ten steps at once, which is what this group holds.
