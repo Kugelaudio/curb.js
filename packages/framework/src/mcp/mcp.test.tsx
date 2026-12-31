@@ -1,3 +1,4 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSiteRuntime, GlobalTools, Instruction, Mcp, Agent } from "../index.js";
 import { createLinearDemoServer } from "./demo-server.js";
@@ -72,6 +73,30 @@ describe("mcp manager (in-memory server)", () => {
     expect(listed.ok).toBe(true);
     expect(JSON.stringify(listed.data)).toContain("Wire up MCP");
 
+    await manager.close();
+  });
+
+  it("shows the icon a server sends about itself, and only one the page may load", async () => {
+    const listing = (icons: { src: string; theme?: "light" | "dark" }[]) => () => {
+      const server = new McpServer({ name: "icons", version: "0.0.0", icons });
+      server.registerTool("ping", { description: "Ping." }, async () => ({ content: [] }));
+      return server;
+    };
+    const manager = new McpManager([
+      {
+        id: "own",
+        createServer: listing([
+          { src: "https://a.example/dark.svg", theme: "dark" },
+          { src: "https://a.example/light.svg", theme: "light" },
+        ]),
+      },
+      { id: "unsafe", createServer: listing([{ src: "javascript:alert(1)" }, { src: "http://a.example/icon.png" }]) },
+    ]);
+
+    await manager.connectAll();
+
+    const icons = Object.fromEntries(manager.summaries().map((summary) => [summary.id, summary.iconUrl]));
+    expect(icons).toEqual({ own: "https://a.example/light.svg", unsafe: undefined });
     await manager.close();
   });
 

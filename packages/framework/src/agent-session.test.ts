@@ -1217,3 +1217,49 @@ describe("a call the agent has left", () => {
     expect(runtime.toolDefinition(END_CALL_TOOL_NAME)).toBeUndefined();
   });
 });
+
+describe("a spoken turn's sentences and their timing records", () => {
+  /** One spoken turn; `order` shows whether words came before their model step ended. */
+  async function play(steps: Array<{ text?: string; toolCalls?: AgentToolCall[] }>) {
+    const order: string[] = [];
+    const records: Array<Record<string, unknown>> = [];
+    const scripted = scriptedStream(steps);
+    const session = new AgentSession(createInsuranceDemoRuntime(), idleLlm, {
+      streamLlm: async function* (request) {
+        const response = yield* scripted.streamLlm(request);
+        order.push("step ended");
+        return response;
+      },
+    });
+    const turn = session.runTurnStream("What is secret?", {
+      spoken: true,
+      voiceTrace: (event, fields = {}) => records.push({ event, ...fields }),
+    });
+    for await (const event of turn) if (event.type === "delta") order.push(event.delta.trim());
+    return { order, records, requests: scripted.requests };
+  }
+
+  it("never says the newest sentence early on a request that offers tools, a later tool call included", async () => {
+    const { order, requests } = await play([
+      { text: "One moment. Let me check that.", toolCalls: [{ name: "read_skill", input: { skill: "/policy-questions" } }] },
+      { text: "It is open." },
+    ]);
+    expect(requests[0]!.tools.length).toBeGreaterThan(0);
+    expect(order).toEqual(["One moment.", "step ended", "step ended", "It is open."]);
+  });
+
+  it("records each model step with the tools it offered, and no words", async () => {
+    const { records, requests } = await play([{ text: "It is open." }]);
+    expect(records.map((record) => record.event)).toEqual([
+      "llm_request",
+      "llm_first_text",
+      "llm_first_sentence",
+      "sentence_held",
+      "llm_step_end",
+      "sentence_released",
+    ]);
+    expect(records.every((record) => record.turn === 1 && record.step === 1)).toBe(true);
+    expect(records[0]).toMatchObject({ toolsOffered: requests[0]!.tools.length });
+    expect(JSON.stringify(records)).not.toMatch(/open|secret/i);
+  });
+});

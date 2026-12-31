@@ -58,7 +58,11 @@ describe("scenario()", () => {
 
   it("takes fakes: a tool result or a function per tool, and names each wrong one", () => {
     const createClaim = async () => ({ ok: true, message: "Claim created." });
-    const fakes = { send_email: { ok: false, message: "The mail server is down.", data: { retry: true } }, create_claim: createClaim };
+    const fakes = {
+      send_email: { ok: false, message: "The mail server is down.", data: { retry: true } },
+      create_claim: createClaim,
+      book_room: { ok: true, say: "Your room is booked.", continueStep: true },
+    };
     expect(scenario({ turns: ["Hi"], fakes }).fakes).toEqual(fakes);
 
     expect(() =>
@@ -67,6 +71,8 @@ describe("scenario()", () => {
         fakes: {
           book_meeting: { ok: "yes" },
           send_email: { ok: true, mesage: "Sent." },
+          book_room: { ok: true, say: 7 },
+          order_food: { ok: true, continueStep: "yes" },
           notify: "done",
           offer_times: { ok: true, say: 4 },
           end_call: { ok: true },
@@ -75,7 +81,9 @@ describe("scenario()", () => {
     ).toThrow(
       [
         'scenario(): fakes.book_meeting: ok must be true or false; got "yes".',
-        'fakes.send_email: unknown field "mesage"; a tool result takes ok, message, data, say.',
+        'fakes.send_email: unknown field "mesage"; a tool result takes ok, message, data, say, continueStep.',
+        "fakes.book_room: say must be a string; got 7.",
+        "fakes.order_food: continueStep must be true or false; got \"yes\".",
         'fakes.notify: give the result its calls get, such as { ok: true, message: "Done." }, or a function of the input that returns one; got "done".',
         "fakes.offer_times: say must be a string; got 4.",
         "fakes.end_call: end_call is the framework's own tool, not one of the agent's, and cannot be faked.",

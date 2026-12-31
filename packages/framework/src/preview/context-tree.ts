@@ -38,6 +38,8 @@ export type SkillNode = {
   state: SkillState;
   /** The agent read it after the caller's last message. */
   isNew: boolean;
+  /** What the skill in use tells the agent right now; absent for every other skill. */
+  words?: string;
   tools: TreeTool[];
   children: SkillNode[];
 };
@@ -168,6 +170,7 @@ export function skillTree(input: ContextTreeInput): SkillNode[] {
         interactive: input.interactivePaths.has(path),
         state: skillState(input, path),
         isNew: input.newSkillPaths.has(path),
+        words: input.live.path === path ? skillWords(input.live) : undefined,
         tools: skillTools(input, path),
         children: [],
       },
@@ -188,8 +191,8 @@ export function skillTree(input: ContextTreeInput): SkillNode[] {
 }
 
 /**
- * Which skills start expanded: the one in use, and every parent that has to be open for a
- * child's state to show. Everything else starts collapsed.
+ * Which skills start with their sub-skills showing: the one in use, and every parent of a
+ * skill in use or read. Locked skills stay folded: a dozen of them would bury the rest.
  */
 export function initiallyExpanded(roots: readonly SkillNode[]): Set<string> {
   const expanded = new Set<string>();
@@ -197,8 +200,8 @@ export function initiallyExpanded(roots: readonly SkillNode[]): Set<string> {
     let showsState = false;
     for (const child of node.children) showsState = visit(child) || showsState;
     if (showsState) expanded.add(node.path);
-    if (node.state === "in-use" && (node.tools.length > 0 || node.children.length > 0)) expanded.add(node.path);
-    return showsState || node.state !== null;
+    if (node.state === "in-use" && node.children.length > 0) expanded.add(node.path);
+    return showsState || node.state === "in-use" || node.state === "read";
   };
   for (const root of roots) visit(root);
   return expanded;
@@ -220,6 +223,16 @@ export function mcpGroups(servers: readonly McpServerSummary[], live: CompiledCo
     });
   }
   return groups;
+}
+
+/** The start of what the skill in use tells the agent: its own words, without tools,
+ * documents or links, long enough to fill the few lines its card shows. */
+export function skillWords(live: CompiledContext): string | undefined {
+  const words = live.blocks
+    .flatMap((block) => (block.type === "instruction" || block.type === "text" ? [block.text.trim()] : []))
+    .filter(Boolean)
+    .join("\n");
+  return words ? words.slice(0, 400) : undefined;
 }
 
 /** What the framework's own tools let the agent do, in a few words each. */

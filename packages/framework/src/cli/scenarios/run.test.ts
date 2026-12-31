@@ -353,7 +353,7 @@ describe("fakes", () => {
     expect(errors).toHaveBeenCalledWith(
       '[curb] tool "book_meeting" threw:',
       new Error(
-        'The fake for book_meeting returned no tool result: a tool result is an object with ok (true or false) and optionally message, data and say; got "booked".',
+        'The fake for book_meeting returned no tool result: a tool result is an object with ok (true or false) and optionally message, data, say and continueStep; got "booked".',
       ),
     );
   });

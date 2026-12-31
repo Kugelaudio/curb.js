@@ -20,8 +20,10 @@ class Detector extends VAD {
 
 describe("guard tracing", () => {
   it("is disabled unless explicitly enabled", () => {
-    vi.stubEnv("CURB_VOICE_GUARD_TRACE", "0");
-    expect(createGuardTrace()).toBeUndefined();
+    for (const value of [undefined, "", "0"]) {
+      vi.stubEnv("CURB_VOICE_GUARD_TRACE", value);
+      expect(createGuardTrace()).toBeUndefined();
+    }
   });
 
   it("reports only the available matcher frames inside the requested range", () => {

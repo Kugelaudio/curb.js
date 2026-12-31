@@ -17,7 +17,7 @@ const calls = (name: string, input: Record<string, unknown>, id: string): AgentR
 const says = (text: string): AgentRunResponse => ({ text, toolCalls: [] });
 const offer = (time: string, asked: string | undefined, id: string) =>
   calls("offer_times", { date: tomorrow, players: 8, times: [time], name: "Carter", ...(asked ? { asked } : {}) }, id);
-const books = (time: string, id: string) => calls("book_arena", { date: tomorrow, time, players: 8, name: "Carter" }, id);
+const books = (time: string, id: string) => calls("book_arena", { date: tomorrow, time, players: 8, name: "Carter", birthday: false }, id);
 
 /** A call of Nova whose model is scripted and whose confirmation check reads anything as a no. */
 async function nova(script: AgentRunResponse[], fakes?: ScenarioFakes, hermetic = false) {
