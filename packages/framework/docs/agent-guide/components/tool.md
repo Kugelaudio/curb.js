@@ -29,7 +29,7 @@ Then one of three ways to take input:
 | Fields | [`<Field>`](./field.md) children, `onSubmit`, `tryWith` | A few flat fields |
 | No input | `onCall` | A tool that takes nothing |
 
-`onSubmit` and `onCall` return a `ToolResult`, `{ ok, message?, data? }`, or a promise of one. With
+`onSubmit` and `onCall` return a `ToolResult`, `{ ok, message?, data?, say?, continueStep? }` ([Tools](../tools.md)), or a promise of one. With
 `schema` or fields, more props apply, and `confirm` holds the tool until the caller agrees:
 
 | Prop | Type | What it does |
