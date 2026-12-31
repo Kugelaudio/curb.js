@@ -122,7 +122,7 @@ describe("Nova's confirmations", () => {
     await session.runTurn("Under Ben.");
     await session.runTurn("Yes.");
 
-    expect(last()).toContain("ask which flavour");
+    expect(last()).toContain("which flavour they would like");
   });
 
   it("asks one question at a time for two bookings of one step", async () => {
