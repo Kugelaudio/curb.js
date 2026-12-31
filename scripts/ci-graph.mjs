@@ -330,6 +330,9 @@ export const LINUX_TESTS = [
   `${PACKAGE}src/testing/mcp-snapshot-hermetic.test.tsx`,
   `${PACKAGE}src/testing/project-host-mcp.test.ts`,
   `${PACKAGE}src/cli/test-mixed-mcp.test.ts`,
+  // A hermetic call offers every MCP server the process knows, so one another file registered
+  // fails it.
+  `${PACKAGE}src/testing/nova-template.test.ts`,
 ];
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the
