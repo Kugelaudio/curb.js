@@ -1,6 +1,6 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, CAKE_CHOICES, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, freeList, freeTimes, offerTimes, pastDate } from "./arena.js";
+import { type Booking, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, freeList, freeTimes, menuFlavour, offerTimes, pastDate } from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -53,11 +53,13 @@ const bookSchema = z.object({
   players,
   name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
   birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
-  cake: z.enum(CAKE_CHOICES).optional().describe("What the caller has already said about a cake for this game. A flavour they named is ordered with the booking; wanted: they want a cake but named no flavour; none: they want no cake. Leave it out when they said nothing about one. Never pick a flavour."),
+  // Free text, checked against the menu in code: offered a list to choose from, a model can send a
+  // flavour of the list that the caller did not say.
+  cake: z.string().optional().describe("What the caller has already said about a cake for this game. A flavour they named, in their word, is ordered with the booking; wanted: they want a cake but named no flavour; none: they want no cake. Leave it out when they said nothing about one. Never pick a flavour."),
 });
 const cakeSchema = z.object({
   booking: z.string().describe("The booking number from your context, for example N-1."),
-  cake: z.enum(CAKE_FLAVOURS).describe("The flavour the caller named. Never pick one."),
+  cake: z.string().describe("The flavour the caller named, in their word. Never pick one."),
 });
 
 /** The bookings of this call, in Nova's context. */
@@ -105,7 +107,7 @@ function Bookings() {
           onSubmit={({ birthday, cake, ...request }) => {
             const result = book(request);
             if (!result.ok) return result;
-            const flavour = CAKE_FLAVOURS.find((known) => known === cake);
+            const flavour = menuFlavour(cake);
             if (flavour) orderCake(result.booking.id, flavour);
             return bookedReply(result.booking, { birthday, cake }, new Date());
           }}
@@ -118,11 +120,13 @@ function Bookings() {
           onSubmit={(input) => {
             const booking = bookings.find((x) => x.id === input.booking);
             if (!booking) return { ok: false, message: `No booking ${input.booking}. Book the game first.` };
-            orderCake(input.booking, input.cake);
-            const message = `One ${input.cake} cake for ${input.booking}.`;
+            const flavour = menuFlavour(input.cake);
+            if (!flavour) return { ok: false, message: `Not ordered. The arena's cakes are ${CAKE_FLAVOURS.join(", ")}: ask the caller which one they want.` };
+            orderCake(input.booking, flavour);
+            const message = `One ${flavour} cake for ${input.booking}.`;
             // A booking that had a cake was already confirmed with one: the model words the change.
             if (booking.cake) return { ok: true, message };
-            return { ok: true, message, say: bookedLine({ ...booking, cake: input.cake }, new Date()), continueStep: true };
+            return { ok: true, message, say: bookedLine({ ...booking, cake: flavour }, new Date()), continueStep: true };
           }}
         />
       </GlobalTools>

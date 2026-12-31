@@ -50,8 +50,12 @@ export function freeTimes(bookings: Booking[], date: string, players: number, no
 
 /** The cakes the arena has. */
 export const CAKE_FLAVOURS = ["chocolate", "vanilla", "strawberry"] as const;
-/** What a caller said about a cake: a flavour, that they want one of no named flavour, or that they want none. */
-export const CAKE_CHOICES = [...CAKE_FLAVOURS, "wanted", "none"] as const;
+
+/** The menu's flavour that `said` names, or undefined. */
+export function menuFlavour(said: unknown) {
+  const word = typeof said === "string" ? said.toLowerCase().replace(/\bcake\b/, "").trim() : "";
+  return CAKE_FLAVOURS.find((known) => known === word);
+}
 
 /** The booking for a request made at `now`, or why there is none. */
 export function bookArena(
@@ -126,9 +130,13 @@ export function bookedLine(booking: Booking, now: Date): string {
  * still has a cake to ask about gets no line: the model asks, once it has seen every call of its step.
  */
 export function bookedReply(booking: Booking, { birthday, cake }: { birthday: boolean; cake?: unknown }, now: Date) {
-  const flavour = CAKE_FLAVOURS.find((known) => known === cake);
+  const flavour = menuFlavour(cake);
+  const said = typeof cake === "string" ? cake.trim() : "";
+  const declined = /^(none|no\b.*)$/i.test(said);
+  // "wanted", or a cake the arena does not sell; not a word the model filled in for nothing.
+  const unnamed = !/^(null|unknown|n\/a)?$/i.test(said);
   const booked = `Booked as ${booking.id} in the ${booking.arena} arena.`;
-  if (!flavour && cake !== "none" && (birthday || cake === "wanted")) {
+  if (!flavour && !declined && (birthday || unnamed)) {
     return {
       ok: true as const,
       message: `${booked} Confirm it to the caller, and unless a cake is already ordered for it, ask which flavour they would like: ${CAKE_FLAVOURS.join(", ")}.`,
