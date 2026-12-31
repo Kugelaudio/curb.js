@@ -4,6 +4,7 @@ import { AgentSession } from "./agent-session.js";
 import { AgentSiteRuntime } from "./index.js";
 import type { AgentRunResponse } from "./llm/types.js";
 import { scripted } from "./test-fixtures/booking.js";
+import { toolResultProblem } from "./testing/scenario.js";
 
 /** The Nova starter's booking tools confirm in words of their own, with no second model request. */
 
@@ -19,6 +20,17 @@ beforeEach(() => {
 });
 
 const DATE = "2031-03-05";
+const FAKES = "../../create-curb.js/templates/nova/src/agent/fakes.ts";
+
+describe("Nova's scenario fakes", () => {
+  it("each give a result `curb test` takes, with the line the caller hears", async () => {
+    const { arenaFakes } = await vi.importActual<{ arenaFakes: Record<string, (input: Record<string, unknown>) => unknown> }>(FAKES);
+    const input = { date: DATE, time: "19:00", times: ["19:00"], players: 8, name: "Ben", birthday: true, cake: "vanilla", booking: "N-1" };
+    for (const [tool, fake] of Object.entries(arenaFakes)) {
+      expect({ tool, problem: toolResultProblem(fake(input)) }).toEqual({ tool, problem: undefined });
+    }
+  });
+});
 const call = (name: string, input: Record<string, unknown>) => ({ id: name, name, input });
 const offer = call("offer_times", { date: DATE, players: 8, times: ["19:00"] });
 const book = (extras: { birthday?: boolean; cake?: string; time?: string; name?: string; players?: number } = {}) =>

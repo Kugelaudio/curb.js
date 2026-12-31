@@ -12,7 +12,11 @@ export const arenaFakes = {
     ok: true,
     message: `Free on ${String(input.date)}: ${freeTimes([], String(input.date), Number(input.players), LONG_AGO).join(", ")}.`,
   }),
-  offer_times: (input: Record<string, unknown>) => offerTimes([], input as Offer, LONG_AGO),
+  // A fake's result holds only a tool result's fields: `times` is for the real tool's store.
+  offer_times: (input: Record<string, unknown>) => {
+    const { times, ...result }: { ok: boolean; message: string; say?: string; times?: string[] } = offerTimes([], input as Offer, LONG_AGO);
+    return result;
+  },
   book_arena: (input: Record<string, unknown>) => {
     const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) }, LONG_AGO);
     return result.ok ? bookedReply(result.booking, { birthday: input.birthday === true, cake: input.cake }, LONG_AGO) : result;

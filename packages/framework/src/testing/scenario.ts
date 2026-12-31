@@ -419,7 +419,7 @@ const FIELDS = [
 ];
 const START_FIELDS = ["skills", "info"];
 const CALLER_FIELDS = ["goal", "knows", "language", "persona", "behaviours"];
-const RESULT_FIELDS = ["ok", "message", "data"];
+const RESULT_FIELDS = ["ok", "message", "data", "say", "continueStep"];
 /** The framework's own tools: they touch nothing outside the call, and the call needs them. */
 const FRAMEWORK_TOOLS = ["read_skill", SKIP_TURN_TOOL_NAME, END_CALL_TOOL_NAME];
 
@@ -728,10 +728,10 @@ export function fakedToolProblem(tool: string): string | undefined {
   return undefined;
 }
 
-/** What is wrong with `value` as a tool result (`{ ok, message?, data? }`), or undefined. */
+/** What is wrong with `value` as a tool result (`ToolResult`), or undefined. */
 export function toolResultProblem(value: unknown): string | undefined {
   if (!isRecord(value)) {
-    return `a tool result is an object with ok (true or false) and optionally message and data; got ${preview(value)}`;
+    return `a tool result is an object with ok (true or false) and optionally message, data, say and continueStep; got ${preview(value)}`;
   }
   const unknown = Object.keys(value).filter((key) => !RESULT_FIELDS.includes(key));
   if (unknown.length > 0) {
@@ -740,6 +740,12 @@ export function toolResultProblem(value: unknown): string | undefined {
   if (typeof value.ok !== "boolean") return `ok must be true or false; got ${preview(value.ok)}`;
   if (value.message !== undefined && typeof value.message !== "string") {
     return `message must be a string; got ${preview(value.message)}`;
+  }
+  if (value.say !== undefined && typeof value.say !== "string") {
+    return `say must be a string; got ${preview(value.say)}`;
+  }
+  if (value.continueStep !== undefined && typeof value.continueStep !== "boolean") {
+    return `continueStep must be true or false; got ${preview(value.continueStep)}`;
   }
   return undefined;
 }
