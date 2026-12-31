@@ -133,9 +133,9 @@ export function bookedLine(booking: Booking, now: Date): string {
 }
 
 /**
- * The answer of a booking that went through, naming the cake ordered with it. Its line only reports,
- * so another booking or a cake order the model asked for in the same step still runs. A booking that
- * still has a cake to ask about gets no line: the model asks, once it has seen every call of its step.
+ * The answer of a booking that went through, naming the cake ordered with it. `book_arena` asks for
+ * the caller's yes first, and the `say` of a confirmed call is not spoken: the model words it from
+ * `message`.
  */
 export function bookedReply(booking: Booking, { birthday, cake }: { birthday: boolean; cake?: unknown }, now: Date) {
   const flavour = menuFlavour(cake);
