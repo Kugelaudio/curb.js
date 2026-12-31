@@ -54,30 +54,48 @@ const reversed = Uint16Array.from({ length: FFT_SIZE }, (_, i) => {
 type Spectrum = { re: Float64Array; im: Float64Array };
 const spectrum = (): Spectrum => ({ re: new Float64Array(FFT_SIZE), im: new Float64Array(FFT_SIZE) });
 
-/** In place, radix 2; `inverse` scales by 1/N. */
+/**
+ * In place, radix 2; `inverse` scales by 1/N.
+ *
+ * This and the loops over `BINS` are most of what a call spends here, on the thread that also
+ * carries its audio: they allocate nothing and take their arrays out of the objects first.
+ */
 function fft({ re, im }: Spectrum, inverse = false): void {
   for (let i = 0; i < FFT_SIZE; i++) {
     const j = reversed[i]!;
     if (j <= i) continue;
-    [re[i], re[j]] = [re[j]!, re[i]!];
-    [im[i], im[j]] = [im[j]!, im[i]!];
+    const r = re[i]!;
+    const m = im[i]!;
+    re[i] = re[j]!;
+    im[i] = im[j]!;
+    re[j] = r;
+    im[j] = m;
+  }
+  // The first stage's only twiddle factor is 1.
+  for (let a = 0; a < FFT_SIZE; a += 2) {
+    const tr = re[a + 1]!;
+    const ti = im[a + 1]!;
+    re[a + 1] = re[a]! - tr;
+    im[a + 1] = im[a]! - ti;
+    re[a] = re[a]! + tr;
+    im[a] = im[a]! + ti;
   }
   const sign = inverse ? 1 : -1;
-  for (let size = 2; size <= FFT_SIZE; size *= 2) {
+  for (let size = 4; size <= FFT_SIZE; size *= 2) {
     const half = size / 2;
     const step = FFT_SIZE / size;
-    for (let start = 0; start < FFT_SIZE; start += size) {
-      for (let i = 0; i < half; i++) {
-        const a = start + i;
+    for (let i = 0; i < half; i++) {
+      const c = cosines[i * step]!;
+      const s = sign * sines[i * step]!;
+      for (let a = i; a < FFT_SIZE; a += size) {
         const b = a + half;
-        const c = cosines[i * step]!;
-        const s = sign * sines[i * step]!;
-        const tr = re[b]! * c - im[b]! * s;
-        const ti = re[b]! * s + im[b]! * c;
-        re[b] = re[a]! - tr;
-        im[b] = im[a]! - ti;
-        re[a] = re[a]! + tr;
-        im[a] = im[a]! + ti;
+        const br = re[b]!, bi = im[b]!, ar = re[a]!, ai = im[a]!;
+        const tr = br * c - bi * s;
+        const ti = br * s + bi * c;
+        re[b] = ar - tr;
+        im[b] = ai - ti;
+        re[a] = ar + tr;
+        im[a] = ai + ti;
       }
     }
   }
@@ -99,6 +117,8 @@ export class EchoCanceller {
   private position = -1;
   /** Spectra of the last `PARTITIONS` reference blocks, newest at `head`. */
   private readonly past = Array.from({ length: PARTITIONS }, spectrum);
+  /** |X|² of each of those spectra, which every pass of `adapt` weighs anew. */
+  private readonly pastSpectrum = Array.from({ length: PARTITIONS }, () => new Float64Array(BINS));
   private head = 0;
   /** Power of each of those blocks, to know whether there is anything to cancel. */
   private readonly pastPower = new Float64Array(PARTITIONS);
@@ -113,6 +133,8 @@ export class EchoCanceller {
   private readonly estimate = spectrum();
   private readonly error = spectrum();
   private readonly power = new Float64Array(BINS);
+  private readonly heardResidual = new Float64Array(BLOCK);
+  private readonly adaptedResidual = new Float64Array(BLOCK);
 
   /** @param now The call's clock in milliseconds. */
   constructor(private readonly now: () => number) {}
@@ -164,6 +186,7 @@ export class EchoCanceller {
     if (this.position < 0 || Math.abs(arrived - (this.position + data.length)) > RATE / 4) {
       this.position = arrived - data.length;
       this.past.forEach((block) => (block.re.fill(0), block.im.fill(0)));
+      this.pastSpectrum.forEach((block) => block.fill(0));
       this.pastPower.fill(0);
     }
     const out = new Int16Array(data);
@@ -193,11 +216,13 @@ export class EchoCanceller {
     }
     this.pastPower[this.head] = blockPower;
     fft(newest);
+    const squared = this.pastSpectrum[this.head]!;
+    for (let k = 0; k < BINS; k++) squared[k] = newest.re[k]! ** 2 + newest.im[k]! ** 2;
     // Nothing the agent played can be in this block: it is the caller's as it came.
     if (!this.pastPower.some((value) => value >= QUIET)) return;
 
-    const heard = this.residual(this.heard, mic, offset, length);
-    const adapted = this.residual(this.adapting, mic, offset, length);
+    const heard = this.residual(this.heard, mic, offset, length, this.heardResidual);
+    const adapted = this.residual(this.adapting, mic, offset, length, this.adaptedResidual);
     let micEnergy = 0;
     for (let i = 0; i < length; i++) micEnergy += (mic[offset + i]! / 32768) ** 2;
 
@@ -220,19 +245,21 @@ export class EchoCanceller {
     if (length !== BLOCK) return;
     const passes = this.learned++ < LEARNING_BLOCKS ? PASSES : 1;
     this.adapt(adapted.samples);
-    for (let pass = 1; pass < passes; pass++) this.adapt(this.residual(this.adapting, mic, offset, length).samples);
+    for (let pass = 1; pass < passes; pass++) this.adapt(this.residual(this.adapting, mic, offset, length, this.adaptedResidual).samples);
   }
 
-  private residual(weights: Spectrum[], mic: Int16Array, offset: number, length: number): { samples: Float64Array; energy: number } {
+  /** The microphone block less the echo `weights` predict, written into `into`. */
+  private residual(weights: Spectrum[], mic: Int16Array, offset: number, length: number, into: Float64Array): { samples: Float64Array; energy: number } {
     const { re, im } = this.estimate;
     re.fill(0);
     im.fill(0);
     for (let p = 0; p < PARTITIONS; p++) {
       const x = this.past[modulo(this.head - p, PARTITIONS)]!;
-      const w = weights[p]!;
+      const xr = x.re, xi = x.im, wr = weights[p]!.re, wi = weights[p]!.im;
       for (let k = 0; k < BINS; k++) {
-        re[k]! += x.re[k]! * w.re[k]! - x.im[k]! * w.im[k]!;
-        im[k]! += x.re[k]! * w.im[k]! + x.im[k]! * w.re[k]!;
+        const a = xr[k]!, b = xi[k]!, c = wr[k]!, d = wi[k]!;
+        re[k] = re[k]! + (a * c - b * d);
+        im[k] = im[k]! + (a * d + b * c);
       }
     }
     for (let k = BINS; k < FFT_SIZE; k++) {
@@ -240,11 +267,12 @@ export class EchoCanceller {
       im[k] = -im[FFT_SIZE - k]!;
     }
     fft(this.estimate, true);
-    const samples = new Float64Array(length);
+    const samples = length === BLOCK ? into : into.subarray(0, length);
     let energy = 0;
     for (let i = 0; i < length; i++) {
-      samples[i] = mic[offset + i]! / 32768 - re[FFT_SIZE - length + i]!;
-      energy += samples[i]! ** 2;
+      const sample = mic[offset + i]! / 32768 - re[FFT_SIZE - length + i]!;
+      samples[i] = sample;
+      energy += sample * sample;
     }
     return { samples, energy };
   }
@@ -257,31 +285,35 @@ export class EchoCanceller {
     fft(this.error);
     // Echo sits in a few partitions, around its delay. Those that already hold some of it learn
     // faster than the empty ones, which finds it in a second or two rather than ten.
+    const gains = this.gains, power = this.power;
     let total = 0;
     for (let p = 0; p < PARTITIONS; p++) {
-      const w = this.adapting[p]!;
+      const wr = this.adapting[p]!.re, wi = this.adapting[p]!.im;
       let sum = 0;
-      for (let k = 0; k < BINS; k++) sum += w.re[k]! ** 2 + w.im[k]! ** 2;
-      this.gains[p] = Math.sqrt(sum);
-      total += this.gains[p]!;
+      for (let k = 0; k < BINS; k++) sum += wr[k]! * wr[k]! + wi[k]! * wi[k]!;
+      gains[p] = Math.sqrt(sum);
+      total += gains[p]!;
     }
-    for (let p = 0; p < PARTITIONS; p++) this.gains[p] = total > 0 ? 0.5 + (PARTITIONS * this.gains[p]!) / (2 * total) : 1;
-    this.power.fill(0);
+    for (let p = 0; p < PARTITIONS; p++) gains[p] = total > 0 ? 0.5 + (PARTITIONS * gains[p]!) / (2 * total) : 1;
+    power.fill(0);
     for (let p = 0; p < PARTITIONS; p++) {
-      const x = this.past[modulo(this.head - p, PARTITIONS)]!;
-      for (let k = 0; k < BINS; k++) this.power[k]! += this.gains[p]! * (x.re[k]! ** 2 + x.im[k]! ** 2);
+      const squared = this.pastSpectrum[modulo(this.head - p, PARTITIONS)]!;
+      const gain = gains[p]!;
+      for (let k = 0; k < BINS; k++) power[k] = power[k]! + gain * squared[k]!;
     }
     let mean = 0;
-    for (let k = 0; k < BINS; k++) mean += this.power[k]! / BINS;
+    for (let k = 0; k < BINS; k++) mean += power[k]! / BINS;
     if (mean === 0) return;
     for (let p = 0; p < PARTITIONS; p++) {
       const x = this.past[modulo(this.head - p, PARTITIONS)]!;
-      const w = this.adapting[p]!;
+      const xr = x.re, xi = x.im, wr = this.adapting[p]!.re, wi = this.adapting[p]!.im;
+      const rate = STEP * gains[p]!;
       for (let k = 0; k < BINS; k++) {
         // A bin the agent barely plays would otherwise take its weight from noise.
-        const step = (STEP * this.gains[p]!) / (this.power[k]! + 0.1 * mean);
-        w.re[k]! += step * (x.re[k]! * re[k]! + x.im[k]! * im[k]!);
-        w.im[k]! += step * (x.re[k]! * im[k]! - x.im[k]! * re[k]!);
+        const step = rate / (power[k]! + 0.1 * mean);
+        const a = xr[k]!, b = xi[k]!, c = re[k]!, d = im[k]!;
+        wr[k] = wr[k]! + step * (a * c + b * d);
+        wi[k] = wi[k]! + step * (a * d - b * c);
       }
     }
     for (let n = 0; n < CONSTRAINED; n++) {

@@ -10,17 +10,18 @@
 // projects (examples, smoke, package) it asks for only when it changes what they alone run on, such as
 // an example or the pack script: not for framework source, and not for a change that asks for
 // everything, such as the lockfile. A change inside the framework (not its public surface) does not
-// ask for the browser build either. publish.yml runs every suite on the commit it tags, and
-// compat-nightly.yml runs examples and smoke every night; Node 24 Linux and macOS run in
-// compat-nightly.yml on a nightly schedule and on workflow_dispatch. Windows asks for the same of its
-// two suites, framework and scaffolders, as Linux does: unit tests here, and the integration tests and
-// the scaffolder's in publish.yml's windows job and compat-nightly.yml.
+// ask for the browser build either. publish.yml's verify job runs the Node 22.12 framework,
+// scaffolders, scripts, types, browser and tarball pack/install/dry-run checks before tagging, and
+// compat-nightly.yml runs examples, smoke, browser, Node 24 Linux, macOS and Windows integration
+// tests nightly and on workflow_dispatch. Windows asks for the same of its two suites, framework
+// and scaffolders, as Linux does: unit tests here, and the integration tests and the scaffolder's
+// in compat-nightly.yml.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
 // succeeded. Only runs of this repository count: a fork's pull request cannot write a proof that
 // another run trusts. So a push that leaves a suite's inputs alone reuses the result an earlier push
-// proved, main reuses what the pull request proved for the same inputs, and publish.yml's suites
+// proved, main reuses what the pull request proved for the same inputs, and publish.yml's verify
 // job reuses the full-suite proofs from main before packing and dry-running the release tarballs.
 // Anyone who can push a branch here could write a proof by editing the workflow: the same trust as
 // merging.
@@ -31,7 +32,7 @@ import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -126,9 +127,9 @@ export const PUBLIC_SURFACE = [
 
 /** The suites that build or pack whole projects: beside everything else they take a job past 90 s. A
  * push to main and a dispatch of test.yml do not run them, and a pull request does not ask for them
- * because of framework source or a change that asks for every suite. publish.yml runs each of them on
- * the commit it publishes (examples and smoke in its linux job, package as verify), and a failure
- * blocks the publish; compat-nightly.yml runs examples and smoke every night. */
+ * because of framework source or a change that asks for every suite. publish.yml's verify job runs
+ * package (pack, release-install-test and dry-run) before tagging, and a failure blocks the publish;
+ * compat-nightly.yml runs examples and smoke nightly and on dispatch. */
 export const RELEASE_ONLY = ["examples", "smoke", "package"];
 
 /** The framework files whose changes wait for the release for those suites. What builds the tarball
@@ -179,12 +180,16 @@ export function runsHere(files, { job }) {
 }
 
 /** The framework test files a pull request runs, relative to the package: the unit tests its
- * change reaches, and the CLI smoke test when it changes the CLI, the bundler or the shim. */
+ * change reaches, the release-only tests about what it changes (RUNS_ON_CHANGE), and the CLI smoke
+ * test when it changes the CLI, the bundler or the shim. */
 export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), roots = spawnRoots() } = {}) {
   const reachedFiles = reached(changed, { tracked, roots });
   const unit = reachedFiles.filter((test) => !isIntegration(test, { tracked, roots }));
   const smoke = changed.some((file) => SMOKE_TRIGGER.test(file));
-  const files = [...new Set([...unit, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
+  const about = Object.entries(RUNS_ON_CHANGE)
+    .filter(([, pattern]) => changed.some((file) => pattern.test(file)))
+    .map(([test]) => test);
+  const files = [...new Set([...unit, ...about, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
 }
 

@@ -21,6 +21,7 @@ import type { voice } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { CallParticipant } from "./livekit-host/call-opening.js";
 import type { TransferAudioSink } from "./livekit-host/transfer-audio.js";
+import type { GuardTrace } from "./guard-trace.js";
 
 /** How a call opens its session: the agent, and what to do with a message typed into it. */
 export type CallSessionStart = {
@@ -54,6 +55,8 @@ export interface VoiceCallRoom {
    * once the session has started.
    */
   filterMicrophone?(filter: (frame: AudioFrame) => AudioFrame): void;
+  /** Attach the call's opt-in diagnostic trace to its audio playout. */
+  setGuardTrace?(trace: GuardTrace | undefined): void;
   /** Stops the caller's speaker without ending the reply; `releaseReply` plays on from the same
    * sample. False when nothing is playing. */
   holdReply?(): boolean;

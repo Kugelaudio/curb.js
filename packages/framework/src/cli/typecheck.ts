@@ -67,6 +67,7 @@ const sourceFileCache = new Map<string, { mtimeMs: number; size: number; file: T
 const fileExistsCache = new Map<string, boolean>();
 const directoryExistsCache = new Map<string, boolean>();
 const realpathCache = new Map<string, string>();
+const oldProgramCache = new WeakMap<TypeScriptApi, Map<string, TypeScript.Program>>();
 
 export function cachedCompilerHost(
   ts: Pick<TypeScriptApi, "createCompilerHost">,
@@ -182,12 +183,24 @@ export async function typeCheckProject(
 
   const nodeTypes = (options.resolveNodeTypes ?? resolveNodeTypes)(ts, root, parsed.options);
   const host = cachedCompilerHost(ts, parsed.options, toPosix(root));
+  // Reuse the previous Program across projects checked in the same process (e.g. template and
+  // example checks) so unchanged library/framework files keep their bound symbols and resolutions.
+  let byOptions = oldProgramCache.get(ts);
+  if (!byOptions) {
+    byOptions = new Map();
+    oldProgramCache.set(ts, byOptions);
+  }
+  const { configFilePath: _cfg, pathsBasePath: _base, ...sharedOptions } = parsed.options;
+  const programKey = JSON.stringify([sharedOptions, nodeTypes]);
+  const oldProgram = byOptions.get(programKey);
   const program = ts.createProgram({
     rootNames: nodeTypes ? [...parsed.fileNames, nodeTypes] : parsed.fileNames,
     options: parsed.options,
     host,
+    oldProgram,
     projectReferences: parsed.projectReferences,
   });
+  byOptions.set(programKey, program);
   const ownSource = `${toPosix(root)}/src/`;
   const ignored = IGNORED_SOURCE_DIRS.map((dir) => `${toPosix(root)}/${dir}`);
   const ownFiles = program

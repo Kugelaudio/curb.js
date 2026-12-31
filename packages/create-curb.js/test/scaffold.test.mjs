@@ -2,7 +2,8 @@
 // generated tree. A hosted deploy refuses any symbolic link in the source, so the tree
 // an unchanged project starts from must contain none.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   cpSync,
   existsSync,
@@ -19,8 +20,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { after } from "node:test";
 import { textTest } from "./linux-only.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const bin = fileURLToPath(new URL("../bin/create-curb.js", import.meta.url));
 const localFramework = fileURLToPath(new URL("../../framework", import.meta.url));
@@ -29,12 +32,24 @@ const template = join(templates, "default");
 const BUSINESS_TEMPLATES = { support: "Mara", booking: "Lena", nova: "Nova", milo: "Milo", lane: "Lane" };
 const ALL_TEMPLATES = ["default", ...Object.keys(BUSINESS_TEMPLATES)].map((name) => join(templates, name));
 
+const sharedRoots = [];
+const sharedProjects = new Map();
+after(() => {
+  for (const root of sharedRoots) rmSync(root, { recursive: true, force: true });
+});
+
 function scaffold(t, flags = []) {
+  // The tests of a template, or of no flags, only read the tree: each is scaffolded once and shared.
+  const shared = flags.length === 0 || (flags.length === 2 && flags[0] === "--template");
+  const key = flags.join(" ");
+  if (shared && sharedProjects.has(key)) return sharedProjects.get(key);
   const root = mkdtempSync(join(tmpdir(), "create-curb.js-test-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  if (shared) sharedRoots.push(root);
+  else t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, "app");
   const result = run(root, [project, ...flags]);
   assert.equal(result.status, 0, result.stderr);
+  if (shared) sharedProjects.set(key, project);
   return project;
 }
 
@@ -518,48 +533,55 @@ textTest("a project pinned by file: to a curb.js other than the one beside this 
   assert.doesNotMatch(readFileSync(join(project, "AGENTS.md"), "utf8"), /model: "auto"/);
 });
 
-test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", (t) => {
+test("a relative file: pin is read from the new project, where npm installs it, not from where the command ran", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "create-curb-js-relative-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const model = (cwd, project, spec) => {
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+  const model = async (cwd, project, spec) => {
+    await execFileAsync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd,
       env: { PATH: process.env.PATH, HOME: root },
       encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
     return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
   };
   // From the framework's parent directory "file:framework" is the framework beside this copy;
   // from the new project it is a path that holds no curb.js.
   const parent = dirname(localFramework);
-  assert.equal(model(parent, join(root, "away"), "file:framework"), "qwen3.8-27b");
   const project = join(root, "near");
   const linkedFramework = join(root, "linked-curb");
   symlinkSync(localFramework, linkedFramework, "junction");
-  assert.equal(model(root, project, `file:${relative(project, linkedFramework)}`), "auto");
+  const [awayModel, nearModel] = await Promise.all([
+    model(parent, join(root, "away"), "file:framework"),
+    model(root, project, `file:${relative(project, linkedFramework)}`),
+  ]);
+  assert.equal(awayModel, "qwen3.8-27b");
+  assert.equal(nearModel, "auto");
 });
 
-test("a file:~/ pin is read from the home directory, as npm reads it", (t) => {
+test("a file:~/ pin is read from the home directory, as npm reads it", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "create-curb-js-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   symlinkSync(localFramework, join(home, "curb"), "junction");
-  const model = (spec) => {
+  // npm drops the dot segments first, which here leaves a directory beside the new project.
+  mkdirSync(join(home, "projects"), { recursive: true });
+  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
+  const model = async (spec) => {
     const project = join(home, "projects", spec.replace(/\W/g, "-"));
-    const result = spawnSync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
+    await execFileAsync(process.execPath, [bin, project, "--skip-install", "--skip-git", "--framework", spec], {
       cwd: home,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home },
       encoding: "utf8",
     });
-    assert.equal(result.status, 0, result.stderr);
     return readFileSync(join(project, "src/agent/agent.tsx"), "utf8").match(/kugelaudio\.llm\(\{ model: "([^"]+)" \}\)/)?.[1];
   };
-  assert.equal(model("file:~/curb"), "auto");
-  assert.equal(model("file:~/older-curb"), "qwen3.8-27b");
-  // npm drops the dot segments first, which here leaves a directory beside the new project.
-  mkdirSync(join(home, "projects"), { recursive: true });
-  symlinkSync(localFramework, join(home, "projects", "curb"), "junction");
-  assert.equal(model("file:~/../../curb"), "auto");
+  const [curb, older, dotted] = await Promise.all([
+    model("file:~/curb"),
+    model("file:~/older-curb"),
+    model("file:~/../../curb"),
+  ]);
+  assert.equal(curb, "auto");
+  assert.equal(older, "qwen3.8-27b");
+  assert.equal(dotted, "auto");
 });
 
 textTest("--model auto with another curb.js version is refused, naming the models it can take", () => {
@@ -686,9 +708,58 @@ textTest("Nova's arena gives a group the smallest free arena and never books it 
     const request = { date: "2030-01-02", time: m.START_TIMES[5], players: 8, name: "Ben" };
     const first = m.bookArena([], request);
     return [first.booking.arena, m.bookArena([first.booking], request).ok, m.bookArena([first.booking], { ...request, players: 4 }).booking.arena,
-      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok];
+      m.freeTimes([first.booking], request.date, 8).includes(request.time), m.bookArena([], { ...request, time: "03:00" }).ok,
+      m.bookArena([], { ...request, players: 0 }).ok];
   `);
-  assert.deepEqual(out, ["big", false, "small", false, false]);
+  assert.deepEqual(out, ["big", false, "small", false, false, false]);
+});
+
+// Nova offers from this list without a tool call, so a time can be taken or pass before the booking.
+textTest("Nova's list of free times follows the bookings, and the booking checks again", () => {
+  const out = templateModule("nova/src/agent/arena.ts", `
+    const now = new Date("2026-12-27T15:30:00Z"); // 16:30 in Berlin
+    const request = { date: "2026-12-28", time: "17:00", players: 8, name: "Ben" };
+    const line = (bookings, date) => m.freeList(bookings, now).split("\\n").find((l) => l.includes(date));
+    const taken = m.bookArena([], request, now).booking;
+    return {
+      before: line([], "2026-12-28"),
+      after: line([taken], "2026-12-28"),
+      again: m.bookArena([taken], request, now).ok,
+      passed: m.bookArena([], { ...request, date: "2026-12-27" }, new Date("2026-12-27T16:05:00Z")).ok,
+      nextYear: line([], "2027-01-02") !== undefined,
+    };
+  `);
+  const all = "14:00, 15:00, 16:00, 17:00, 18:00, 19:00, 20:00, 21:00";
+  assert.equal(out.before, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 12 players: ${all}`);
+  assert.equal(out.after, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 6 players: ${all}; 7 to 12 players: 14:00, 15:00, 16:00, 18:00, 19:00, 20:00, 21:00`);
+  assert.deepEqual([out.again, out.passed, out.nextYear], [false, false, true]);
+});
+
+// Nova says an offer in these words with no second model call, so they name only times that are free.
+textTest("Nova's offer names only free times, in words built from the checked values", () => {
+  const out = templateModule("nova/src/agent/arena.ts", `
+    const now = new Date("2026-12-27T15:30:00Z"); // 16:30 in Berlin
+    const offer = { date: "2026-12-28", players: 8, times: ["17:00"] };
+    const taken = m.bookArena([], { ...offer, time: "17:00", name: "Ben" }, now).booking;
+    return [
+      m.offerTimes([], offer, now),
+      m.offerTimes([taken], offer, now).ok,
+      m.offerTimes([taken], { ...offer, times: ["18:00"], asked: "17:00", name: "Ben" }, now).say,
+      m.offerTimes([], { date: "2026-12-27", players: 1, times: ["21:00", "18:00", "19:00", "20:00"] }, now).say,
+      m.offerTimes([], { ...offer, times: [] }, now).ok,
+      m.offerTimes([], { ...offer, date: "2026-12-26" }, now).ok,
+      m.offerTimes([], { ...offer, players: 0 }, now).ok,
+    ];
+  `);
+  assert.deepEqual(out, [
+    { ok: true, times: ["17:00"], message: "Offered on 2026-12-28: 17:00.", say: "Tomorrow, 5 pm is free for 8 players. Shall I book it, and under which name?" },
+    false,
+    "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Shall I book it under Ben?",
+    "Today, every hour from 6 pm to 9 pm is free for 1 player. Which time would you like?",
+    false,
+    false,
+    false,
+  ]);
 });
 
 textTest("Milo's home starts the wake-up ten minutes early and calls itself pretend", () => {
@@ -716,12 +787,21 @@ textTest("Milo and Lane open every call by saying they are an AI and their devic
   }
 });
 
+// A greeting the model writes makes every call wait for a model reply before the first word.
+textTest("every starter opens with a fixed line that says it is an AI", () => {
+  for (const name of ["default", ...Object.keys(BUSINESS_TEMPLATES)]) {
+    const agent = readFileSync(join(templates, name, "src/agent/agent.tsx"), "utf8");
+    assert.match(agent.match(/firstTurn: \{ say: \(\) => "([^"]+)" \}/)?.[1] ?? "", /\bAI\b/, name);
+    assert.doesNotMatch(agent, /Greet the (user|caller)/, name);
+  }
+});
+
 // Nova offered and booked times that had already passed today. The arena is in Berlin, so
 // "today" and "passed" are Berlin's.
 textTest("Nova's arena offers and books only times still ahead", () => {
   const module = new URL("../templates/nova/src/agent/arena.ts", import.meta.url).href;
   const script = `
-    import { bookArena, freeTimes, isFlavour, pastDate } from ${JSON.stringify(module)};
+    import { bookArena, freeTimes, pastDate } from ${JSON.stringify(module)};
     const at = new Date("2026-12-27T17:00:00Z"); // 18:00 in Berlin
     const request = (date, time) => bookArena([], { date, time, players: 8, name: "Ben" }, at).ok;
     console.log(JSON.stringify({
@@ -730,8 +810,6 @@ textTest("Nova's arena offers and books only times still ahead", () => {
       yesterday: freeTimes([], "2026-12-26", 8, at),
       lateNight: freeTimes([], "2026-12-27", 8, new Date("2026-12-27T23:30:00Z")),
       lastYear: [pastDate("2026-01-02", at), bookArena([], { date: "2026-01-02", time: "15:00", players: 8, name: "Ben" }, at).message],
-      noFlavour: ["", "birthday cake", "a cake", "Birthday cake.", "birthday-cake", "a cake, please", "An  birthday's cake!", "Some CAKES, thank you."].filter(isFlavour),
-      flavour: ["chocolate", "Chocolate birthday cake.", "red velvet"].map(isFlavour),
       stillAhead: [pastDate("2026-12-27", at) ?? null, pastDate("2027-01-02", at) ?? null],
       summer: freeTimes([], "2026-07-01", 8, new Date("2026-07-01T17:30:00Z")),
       book: [request("2026-12-27", "17:00"), request("2026-12-27", "18:00"), request("2026-12-27", "19:00"), request("2026-12-26", "20:00"), request("2026-12-28", "14:00")],
@@ -745,8 +823,6 @@ textTest("Nova's arena offers and books only times still ahead", () => {
     yesterday: [],
     lateNight: [],
     lastYear: Array(2).fill("2026-01-02 is in the past: today is 2026-12-27. Call again with the day the caller means, from today on, checking the year."),
-    noFlavour: [],
-    flavour: [true, true, true],
     stillAhead: [null, null],
     summer: ["20:00", "21:00"],
     book: [false, false, true, false, true],

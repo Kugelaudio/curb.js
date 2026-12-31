@@ -248,7 +248,7 @@ async function npmPackAsync(cwd, { ignoreScripts = false } = {}) {
   return join(directory, packed);
 }
 
-async function stampTarballAsync(tarball, outDir, { version, notes, name }) {
+export async function stampTarballAsync(tarball, outDir, { version, notes, name }) {
   const directory = mkdtempSync(join(tmpdir(), "curb-npm-"));
   await execFileAsync("tar", ["-xzf", resolve(tarball), "-C", directory]);
   const source = join(directory, "package");

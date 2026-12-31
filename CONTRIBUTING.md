@@ -128,13 +128,14 @@ failed:
   tag and every package npm already holds. If the publish can never succeed, the tag stays, because
   `v*` tags cannot be deleted: that version is skipped, and the notes of the next stable release
   start after it.
-  npm serves a version minutes after it took it, and can hold one back as a staged version until a
-  maintainer approves it with 2FA on npmjs.com, under the package's Staged Packages. The job sends
-  the scaffolders only once npm serves the `curb.js` they pin, and waits 15 minutes per package.
-  When that wait runs out, approve the version or wait until npm serves it, then re-run: a rerun
-  before that is refused as "previously staged version" and waits again.
+  The job publishes `curb.js` first so a refused `curb.js` publish never sends the scaffolders, then
+  publishes `create-curb.js` and `create-curb` in parallel without blocking the runner on npm's
+  multi-minute async registry processing queue. If npm holds a version back as a staged version
+  until a maintainer approves it with 2FA on npmjs.com (under the package's Staged Packages),
+  approve it there; a rerun skips versions npm already serves or holds as staged.
 - **`release`:** use **Re-run failed jobs**.
-- **`installed`:** the version is out and cannot be taken back, so the fix is a new release.
+- **`published.yml`:** checks `latest` and `preview` from the public registry daily and on dispatch.
+  A version already on npm cannot be taken back, so the fix is a new release.
 
 The version comes from the tags and npm, so nothing in the repository is bumped.
 The notes come from the commit subjects since the last stable tag (`cliff.toml`). They are the

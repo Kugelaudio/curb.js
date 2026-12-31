@@ -173,6 +173,18 @@ describe("buildVoiceStt / buildVoiceTts from descriptors", () => {
     });
   });
 
+  it("boosts Warte on Kugel Ear for a German call with the noise guard on", async () => {
+    const boosted = async (options: Parameters<typeof kugelaudio.stt>[0], guard: string | undefined = "1") => {
+      const stt = await buildVoiceStt({ descriptor: kugelaudio.stt(options), env: { ...ALL_KEYS, VOICE_NOISE_GUARD: guard } });
+      return (stt as KugelSTT).config.boostedPhrases;
+    };
+    expect(await boosted({ language: "de" })).toEqual(["Warte"]);
+    expect(await boosted({ language: "de,en", boostedPhrases: ["Warte", "Modell X7"] })).toEqual(["Warte", "Modell X7"]);
+    expect(await boosted({})).toEqual(["Warte"]);
+    expect(await boosted({ language: "en", boostedPhrases: ["Modell X7"] })).toEqual(["Modell X7"]);
+    expect(await boosted({ language: "de" }, "0")).toBeUndefined();
+  });
+
   it("builds Kugel Ear speech-to-text from the descriptor and the KugelAudio key", async () => {
     const stt = await buildVoiceStt({
       descriptor: kugelaudio.stt({

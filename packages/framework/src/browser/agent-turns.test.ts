@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { AgentSession } from "../agent-session.js";
 import type { AgentChatMessage } from "../llm/types.js";
+import { ConnectionController } from "../server/connection.js";
+import { createInsuranceDemoRuntime } from "../test-fixtures/insurance-runtime.js";
 import { AgentTurns, turnOf, type AgentSocket, type TurnHost } from "./agent-turns.js";
 
 /** A socket to a scripted agent server: `script` answers each frame the turn sends. */
@@ -61,6 +64,30 @@ describe("agent turns", () => {
     await turns.say("book a table", false);
     await turns.say("book a table", true);
     expect(paths).toEqual(["/", "/?resume=4", "/"]);
+  });
+
+  it("fails a turn whose model call fails, with the cause, instead of an empty reply", async () => {
+    // The real server side of the socket, with a model API that cannot be reached.
+    const runtime = createInsuranceDemoRuntime();
+    const session = new AgentSession(runtime, async () => {
+      throw new Error("502 the model API could not be reached");
+    });
+    const host: TurnHost = {
+      openAgentSocket() {
+        let controller: ConnectionController | null = null;
+        const { socket, push } = fakeSocket((frame) => void controller!.handle(frame as { type: "user_text"; text: string }));
+        controller = new ConnectionController(push, { runtime, session });
+        controller.start();
+        return socket;
+      },
+      diagnostics: async () => ({ serving: true, diagnostics: [] }),
+      lastConversationId: () => 0,
+      recordedConversation: async () => null,
+    };
+    await expect(new AgentTurns(host).say("hi", true)).rejects.toMatchObject({
+      code: "turn_failed",
+      message: "502 the model API could not be reached",
+    });
   });
 
   it("answers why the agent is not running instead of waiting", async () => {

@@ -76,13 +76,15 @@ The **Context** tab shows what the model gets from your code, live:
   the agent-wide **Tools**, and the **MCP servers** with their state. A server
   that needs a sign-in shows **Sign in**; one that could not connect says
   **Not connected** and expands to the error.
-- **Skills**, as the folders they live in: each top-level skill folder is a
-  root, with the folders nested in it beneath. A skill's row shows its
-  description and says **In use** (the skill the agent is on), **Read** (in the
-  model's context from earlier), **Locked** (its route waits for a condition),
-  or what it holds, such as **2 skills · 1 tool**. The chevron in front expands
-  it to its own tools, which work only while it is loaded, and its sub-skills;
-  the row opens it. The skill in use starts expanded.
+- **Skills**, as the folders they live in: one card for each top-level skill
+  folder. Pressing the card opens the skill. It shows the skill's description
+  and says **In use** (the skill the agent is on), **Read** (in the model's
+  context from earlier) or **Locked** (its route waits for a condition). The
+  skill in use also shows the start of its text. Under that, in the same card,
+  are the skill's own tools, which work only while it is loaded (press one to
+  read and try it), and a line such as **2 skills inside**, which shows the
+  folders nested in it. The line starts open for the skill in use and where a
+  skill inside was read.
 - **Built in**: what the framework adds on its own, such as ending the call or
   opening a skill.
 

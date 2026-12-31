@@ -181,7 +181,7 @@ export function App() {
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
-        You are Juno, a personal assistant for daily planning and the demo agent of this project.
+        You are Juno, an AI personal assistant for daily planning and the demo agent of this project.
 
         You can:
         - keep the user's task list,
@@ -191,8 +191,7 @@ export function App() {
 
         The task list changes only through its tools: call add_task, complete_task or remove_task first, and say a task is added or done only after the tool answered.
 
-        Greet the user as Juno and tell them that you are an AI assistant.
-        Then help them plan their day: offer to keep their task list.
+        Help the user plan their day: offer to keep their task list.
         Mention once that they can ask "how does this work?" to hear how this demo is built.
         Be warm and brief: one or two sentences per reply.
       `}</SystemPrompt>
@@ -209,8 +208,8 @@ export function App() {
 
 export const agent = defineAgent({
   app: App,
-  // Voice calls open with Juno's greeting; "user" waits for the caller instead.
-  firstTurn: "agent",
+  // The exact opening line; no model call. "agent" would let the model word it, "user" waits for the caller.
+  firstTurn: { say: () => "Hi, I'm Juno, your AI assistant. What's on for today?" },
   // Every turn tells the model today's date and time in this zone (default "UTC").
   // timeZone: "Europe/Berlin",
   preview: {

@@ -202,6 +202,14 @@ function kugelSttLanguages(options: KugelaudioSttOptions): string[] | undefined 
   return codes;
 }
 
+/** The agent's `boostedPhrases`, plus "Warte" for a German call with the noise guard on: a
+ * quiet one comes out as "Valter" without it, and only a stop word gets such a caller through
+ * the guard (noise-guard.ts). Only that word: boosting "Stopp" and "Moment" too added words. */
+function boostedPhrases(own: string[] | undefined, language: string[] | undefined, env: Env): string[] | undefined {
+  if (env.VOICE_NOISE_GUARD !== "1" || (language && !language.includes("de"))) return own;
+  return [...new Set([...(own ?? []), "Warte"])];
+}
+
 export async function buildVoiceStt(options: {
   descriptor: SttDescriptor;
   env?: Env;
@@ -235,7 +243,7 @@ export async function buildVoiceStt(options: {
           turnDetection: kugelTurn ? "kugelturn" : descriptor.options.turnDetection,
           turnDetectionLevel: kugelTurn ? kugelTurn.options.level : descriptor.options.turnDetectionLevel,
           sessionEndsTurn: options.endOfTurn === "pause" ? true : undefined,
-          boostedPhrases: descriptor.options.boostedPhrases,
+          boostedPhrases: boostedPhrases(descriptor.options.boostedPhrases, language, env),
           dictionaryIds: descriptor.options.dictionaryIds,
           projectId: descriptor.options.projectId,
           revisionWaitMs: descriptor.options.revisionWaitMs,

@@ -46,13 +46,15 @@
 // - Stop words are known in English and German only.
 // - Somebody further away who says nothing but a stop word stops the reply too.
 // - Somebody further away talking over the reply, or a babble of voices, pauses it until words are
-//   known, at most 1 s.
+//   known, at most 1 s while the sound goes on and 1.5 s for a short one that has ended.
 // - Distant speech louder than the threshold interrupts and is answered.
 // - Interims are not held back; only finals are.
 
 import { stt, VAD, VADEventType, voice, type metrics, type VADEvent, type VADStream } from "@livekit/agents";
 import type { AudioFrame } from "@livekit/rtc-node";
 import type { EchoGuard } from "./echo-guard.js";
+import type { GuardTrace } from "../guard-trace.js";
+import { stopPhraseDistance } from "./stop-distance.js";
 
 /** How long speech over the agent's voice has to last at `minLevelDb` to interrupt it: four
  * 32 ms detector windows. A keystroke, a knock or one syllable from across the room is shorter. */
@@ -153,6 +155,7 @@ export function createNoiseGuard(
   overReplyLevel?: (level: ReplyLevel) => void,
   /** Told what the words of a transcript mean for a paused reply (echo-guard.ts). */
   heardWords?: (words: HeardWords) => void,
+  trace?: GuardTrace,
 ): NoiseGuard {
   const minSpeechMs = options.minSpeechMs ?? MIN_SPEECH_MS;
   const minLevelDb = options.minLevelDb ?? MIN_LEVEL_DB;
@@ -179,12 +182,17 @@ export function createNoiseGuard(
   let overReply: Window[] = [];
   /** The most words of an interim that only said to stop, in the speech going on; 0 for none. */
   let stopWords = 0;
+  let lastProbability: number | null = null;
+  let lastLevelDbfs: number | null = null;
 
   const threshold = () => (turns.length === 0 ? minLevelDb : Math.min(minLevelDb, turns.reduce((a, b) => a + b, 0) / turns.length - marginDb));
   const check = () => {
     if (current === null || current.loud) return;
     const level = levelOver(current.windows, minSpeechMs);
-    if (level !== null && level >= threshold()) current.loud = true;
+    if (level !== null && level >= threshold()) {
+      current.loud = true;
+      trace?.("noise_decision", { reason: "level_reached", probability: lastProbability, levelDbfs: Number.isFinite(level) ? round(level) : null, thresholdDbfs: round(threshold()) });
+    }
   };
   /** Whether the speech-to-text's final belongs to the caller, by the audio since the last one. */
   const judgeFinal = (): boolean => {
@@ -223,6 +231,10 @@ export function createNoiseGuard(
       return ended;
     }
     const window = windowOf(event.frames);
+    if (trace) {
+      lastProbability = event.probability;
+      lastLevelDbfs = Number.isFinite(window.db) ? round(window.db) : null;
+    }
     recent.push(window);
     if (recent.length > RECENT_WINDOWS) recent = recent.slice(-RECENT_WINDOWS);
     span.push({ ...window, voiced: event.probability > VOICED_PROBABILITY });
@@ -328,12 +340,14 @@ export function createNoiseGuard(
         } else if (event.type === stt.SpeechEventType.START_OF_SPEECH) stopWords = 0;
         return [event];
       }
-      const words = wordsOf(text).length;
+      const finalWords = wordsOf(text);
+      const words = finalWords.length;
       const stop = asksToStop(text) || (words > 0 && words <= stopWords);
       const takenBack = words === 0 && stopWords > 0;
       stopWords = 0;
       // Judge every final, also one that goes through as a stop: the next is judged from here on.
       const passes = judgeFinal() || stop;
+      if (trace) trace("noise_decision", { reason: "final", passes, stop, wordCount: (text.match(/[\p{L}\p{N}]+/gu) ?? []).length, stopPhraseDistance: stopPhraseDistance(finalWords, STOP_WORDS, AROUND_STOP), probability: lastProbability, levelDbfs: lastLevelDbfs, thresholdDbfs: round(threshold()) });
       if (!passes || takenBack) heardWords?.("other");
       return passes ? [event] : [];
     },

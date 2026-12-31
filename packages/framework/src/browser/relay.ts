@@ -194,7 +194,7 @@ export class Relay {
         pending.reject(new ToolError("not_connected", "The connection to the platform closed before it confirmed the change, so this tab did not apply it. The platform's copy is the project; read the file again once the tab reconnects."));
       }
       if (this.stopped) return;
-      if (event.code === 4401) return this.end({ kind: "refused" }, "the platform refused this link; ask Claude for a new one (agent_open)");
+      if (event.code === 4401) return this.end({ kind: "refused" }, "the platform refused this link; ask your assistant for a new one (agent_open)");
       if (event.code === 4409) return this.end({ kind: "replaced" }, "another tab opened this project; this one stopped answering");
       const inMs = this.retryMs;
       this.retryMs = Math.min(this.retryMs * 2, 10_000);

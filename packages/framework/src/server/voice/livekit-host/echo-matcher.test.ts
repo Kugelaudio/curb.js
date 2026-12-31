@@ -71,3 +71,19 @@ describe("the echo matcher around a pause", () => {
     expect(verdict({ ...third, at: third.at + 300, ms: 700 })).toBe("echo");
   });
 });
+
+describe("the opening of a held reply", () => {
+  it.each([60, 900])("recognizes the first resumed audio when the estimate is exact after a %i ms hold", (held) => {
+    const rest: Stretch = { at: PAUSE_MS + held, from: PAUSE_MS, ms: 1500 };
+    const verdict = call([beforePause, rest], [[PAUSE_MS, "pause"], [PAUSE_MS + held, "resume"]]);
+    expect(verdict({ ...rest, ms: 300 })).toBe("echo");
+  });
+
+  // The acknowledgement is not wired to the matcher in this rollback. This known failure
+  // records the opening that needs protection when acknowledged replay is restored.
+  it.fails.each([60, 900])("recognizes the first resumed audio when acknowledgement is 200 ms earlier after a %i ms hold", (held) => {
+    const rest: Stretch = { at: PAUSE_MS + held, from: PAUSE_MS - 200, ms: 1500 };
+    const verdict = call([beforePause, rest], [[PAUSE_MS, "pause"], [PAUSE_MS + held, "resume"]]);
+    expect(verdict({ ...rest, ms: 300 })).toBe("echo");
+  });
+});

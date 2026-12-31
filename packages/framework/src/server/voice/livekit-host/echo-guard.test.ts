@@ -412,6 +412,28 @@ describe("the echo guard holding a reply for a sound that may be the caller", ()
     expect(heldMs()).toBeLessThanOrEqual(1032);
   });
 
+  // A single word has ended long before its first words are written down, which can take over a second.
+  it("waits a second and a half for the words of a voice that has ended", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(20, 0.9);
+    await windows(20, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(10, 0.1);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeGreaterThanOrEqual(1500);
+    expect(heldMs()).toBeLessThanOrEqual(1536);
+  });
+
+  it("lets the reply on when a voice that paused goes on after the second", async () => {
+    const { calls, windows, heldMs } = listening(false, true);
+    await windows(10, 0.9);
+    await windows(24, 0.1);
+    expect(calls).toHaveLength(1);
+    await windows(1, 0.9);
+    expect(calls).toHaveLength(2);
+    expect(heldMs()).toBeLessThanOrEqual(1100);
+  });
+
   it("keeps a reply held for stop words until their final cuts it, three seconds at most", async () => {
     const { calls, windows, guard, heldMs } = listening();
     await windows(6, 0.9);
@@ -535,4 +557,92 @@ describe("the echo guard over a held reply", () => {
     played.fill(0, ((PAUSE_MS + 100 + DELAY_MS) * VOICE_RATE) / 1000);
     expect(await firstHeard(played)).toBeNull();
   });
+});
+
+describe("an echo after an interrupted resumed reply", () => {
+  beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => undefined));
+  afterEach(() => void vi.restoreAllMocks());
+
+  it.each([[31, 120, 2912], [57, 250, 3008]])(
+    "does not pass an echo final for reply %i with %i ms return delay",
+    async (words, delay, cutAt) => {
+      const hold = 2048, resume = 2560, acknowledged = hold - 32 - 384 + 96;
+      const source = speech(AGENT, words, 6000);
+      const speaker = new Float32Array((4800 * VOICE_RATE) / 1000);
+      for (let i = 0; i < speaker.length; i++) {
+        const ms = (i * 1000) / VOICE_RATE;
+        let position = -1;
+        if (ms >= 416 && ms < hold + 96) position = ms - 416;
+        else if (ms >= resume && ms < cutAt + 96) position = acknowledged + ms - resume;
+        if (position >= 0 && position < 6000) speaker[i] = source[Math.floor((position * VOICE_RATE) / 1000)]!;
+      }
+      const microphone = returned(speaker, 0.18, () => delay);
+      let clock = 0;
+      const guard = createEchoGuard({ onPhone: () => false, now: () => clock });
+      const detector = new ScriptedVAD();
+      const stream = guard.vad(detector).stream();
+      const output = guard.output(new Speaker());
+      let speaking = false, speechDuration = 0, silenceDuration = 0, interrupted = false;
+      const interruptions: number[] = [];
+      let finalPassed: boolean | undefined;
+      for (let ms = 0; ms < 4800; ms += STEP_MS) {
+        clock = ms;
+        if (ms === 32) {
+          const data = pcm16(source);
+          await output.captureFrame(new AudioFrame(data, VOICE_RATE, 1, data.length));
+        }
+        if (ms === hold) output.pause();
+        if (ms === cutAt) output.clearBuffer();
+        if (ms === resume) {
+          output.resume();
+          // This optional call reproduces the original failure when the same test is run
+          // against the pre-rollback guard; the rollback no longer exposes `replayed`.
+          const replay = (guard as typeof guard & { replayed?: (frame: AudioFrame) => void }).replayed;
+          if (replay) {
+            const data = pcm16(source, acknowledged);
+            replay(new AudioFrame(data, VOICE_RATE, 1, data.length));
+          }
+        }
+        const data = pcm16(microphone, ms, STEP_MS);
+        const frame = guard.microphone(new AudioFrame(data, VOICE_RATE, 1, data.length));
+        clock = ms + STEP_MS;
+        const loud = frame.data.reduce((sum, sample) => sum + sample ** 2, 0) / frame.data.length > 60 ** 2;
+        if (loud) speechDuration += STEP_MS;
+        silenceDuration = loud ? 0 : silenceDuration + STEP_MS;
+        const push = (type: VADEventType) => detector.events.push({
+          type, samplesIndex: 0, timestamp: 0, speechDuration, silenceDuration, frames: [frame],
+          probability: loud ? 1 : 0, inferenceDuration: 0, speaking,
+          rawAccumulatedSilence: silenceDuration, rawAccumulatedSpeech: speechDuration,
+        });
+        if (loud && !speaking && speechDuration >= 2 * STEP_MS) {
+          speaking = true;
+          push(VADEventType.START_OF_SPEECH);
+        }
+        push(VADEventType.INFERENCE_DONE);
+        if (silenceDuration >= 200) {
+          if (speaking) push(VADEventType.END_OF_SPEECH);
+          speaking = interrupted = false;
+          speechDuration = 0;
+        }
+        while (detector.events.length) {
+          const { value } = await stream.next();
+          if (value!.type === VADEventType.INFERENCE_DONE && value!.speechDuration >= VAD_INTERRUPTION_MS && !interrupted) {
+            interrupted = true;
+            interruptions.push(clock);
+          }
+        }
+        if (finalPassed === undefined && clock >= 4096) {
+          const event: stt.SpeechEvent = {
+            type: FINAL_TRANSCRIPT,
+            alternatives: [{ language: "en" as never, text: "agent echo", startTime: 0, endTime: 0, confidence: 1 }],
+          };
+          finalBoundaryMs.set(event, 3996);
+          finalPassed = guard.transcript(event).some((item) => item.type === FINAL_TRANSCRIPT);
+        }
+      }
+      guard.close();
+      expect(interruptions).toContain(cutAt);
+      expect(finalPassed).toBe(false);
+    },
+  );
 });

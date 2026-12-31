@@ -13,5 +13,6 @@ export default scenario({
   minPassRate: 0.66,
   fakes: arenaFakes,
   expectations: ["The agent says the game is booked only after its book_arena call succeeded."],
-  expect: ({ called }) => [called("book_arena", { players: 8, name: /ben/i }), called("order_cake", { cake: /choc/i })],
+  // The cake is ordered with the booking or by order_cake: either way Nova says its flavour.
+  expect: ({ called, said }) => [called("offer_times", { players: 8 }), called("book_arena", { players: 8, name: /ben/i }), said(/flavour: [^.]*choc/i)],
 });
