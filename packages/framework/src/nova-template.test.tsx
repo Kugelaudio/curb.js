@@ -51,6 +51,7 @@ describe("Nova's confirmations", () => {
   it.each([
     ["it is someone's birthday", book({ birthday: true })],
     ["the caller wants a cake but named no flavour", book({ cake: "wanted" })],
+    ["the caller named a cake the arena does not sell", book({ cake: "lemon" })],
   ])("leaves the question about the cake to the model when %s", async (_why, booking) => {
     const { session, asked } = await afterTheOffer(step(booking), { text: "Booked. Which flavour?", toolCalls: [] });
 
@@ -66,12 +67,18 @@ describe("Nova's confirmations", () => {
   });
 
   it.each(["no", "no cake", "no thanks", "null", "unknown", "n/a", ""])("orders no cake for %j", async (value) => {
-    const spoken = { text: "Which flavour?", toolCalls: [] };
-    const { session } = await afterTheOffer(step(book({ cake: value })), spoken, step(book()), step(cake(value)), spoken);
-    for (const words of ["Yes, under Ben.", "Book it.", "And the cake."]) await session.runTurn(words);
+    const { session } = await afterTheOffer(step(book({ cake: value })), step(cake(value)), { text: "Which flavour?", toolCalls: [] });
 
-    // The offer, the booking with that cake, the plain booking, the order of that cake.
-    expect(results(session)).toEqual([true, false, true, false]);
+    expect(await session.runTurn("Yes, under Ben.")).toBe(`${BOOKED}.`);
+    await session.runTurn("And the cake.");
+    // The offer, the booking with no cake, the refused order.
+    expect(results(session)).toEqual([true, true, false]);
+  });
+
+  it("orders the menu's flavour however the model writes it", async () => {
+    const { session } = await afterTheOffer(step(book({ cake: "Vanilla cake" })));
+
+    expect(await session.runTurn("Yes, under Ben, with a vanilla cake.")).toBe(`${CAKE} vanilla.`);
   });
 
   it("says a cake order with its booking, after one model request", async () => {
