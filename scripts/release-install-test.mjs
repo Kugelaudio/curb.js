@@ -8,6 +8,8 @@
 // and `npm create kugelaudio` beside it must write the same files. The project it creates must depend on
 // `"curb": "npm:curb.js@<version>"`, and `curb check`, `curb build` (verification on) and `curb upgrade --check` must all work through that alias. The command
 // must also start outside a project, where it has no generated tsconfig to read.
+//
+// The workflows run the `npm publish --dry-run`s beside this one, so it only reads the tarballs.
 
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
