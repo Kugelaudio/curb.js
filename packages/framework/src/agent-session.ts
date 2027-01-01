@@ -167,10 +167,12 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
-  /** A voice host found the last turn's reply cut: whether any of its audio could have reached
-   * the caller ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}). An unheard
-   * reply is recorded as such. Applied when this turn starts, after that one is over. */
-  cutReply?: "heard" | "unheard";
+  /** Asked by this turn as it starts, after the last one is over: a voice host answers whether
+   * any audio of that turn's cut reply could have reached the caller
+   * ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}), and undefined when it
+   * was not cut. An unheard reply is recorded as such. A turn that is dropped while it waits never
+   * asks, so the host does not take it for the last one. */
+  cutReply?: () => "heard" | "unheard" | undefined;
   /** Records when each model request of this turn was sent, answered and said, without
    * any words. Off by default. */
   voiceTrace?: SpeechTrace;
@@ -613,8 +615,9 @@ export class AgentSession {
     }
     this.unsaid = options.unsaid === true;
     // Before anything of this turn: `telling` and `turnFrom` are still the last turn's.
-    if (options.cutReply === "heard") this.replyHeard();
-    else if (options.cutReply === "unheard") {
+    const cutReply = options.cutReply?.();
+    if (cutReply === "heard") this.replyHeard();
+    else if (cutReply === "unheard") {
       this.oweTold();
       this.markUnplayedReply();
     }
@@ -645,12 +648,22 @@ export class AgentSession {
     let failure: { error: unknown } | null = null;
     // Why a turn that ran to its end has no reply.
     let unanswered: AgentTurnError | undefined;
+    // The turn is over without a model step: a confirmed tool said its own line.
+    let closed = false;
     try {
       // Framework input (the silence follow-up) is not the caller's: it neither answers nor drops.
       const pending = this.pending;
       if (pending && options.kind !== "synthetic" && arrival > pending.heldAt) {
         if (pending.heardAt !== undefined && arrival > pending.heardAt) {
-          messages = yield* this.answerPending(text, messages, controller.signal);
+          const answered = yield* this.answerPending(text, messages, controller.signal);
+          messages = answered.messages;
+          if (answered.say !== undefined) {
+            controller.signal.throwIfAborted();
+            const delta = speech.line(answered.say);
+            messages = this.keepSpokenText(messages, speech.stepText);
+            if (streaming && delta) yield this.spokenDelta(delta, speech);
+            closed = true;
+          }
         } else {
           // Said before the read-back played to its end: it was not asked, so nothing answers it.
           this.pending = null;
@@ -662,7 +675,7 @@ export class AgentSession {
       let retriedEmpty = false;
       let retriedLeak = false;
       let requests = 0;
-      while (true) {
+      while (!closed) {
         controller.signal.throwIfAborted();
         // The agent left the call (a warm transfer put the caller through): the conversation
         // is over for it. No step follows, whatever the model would say to a tool's result.
@@ -1210,17 +1223,20 @@ export class AgentSession {
    * The caller's input while an action waits for their yes: one small check on the agent's
    * own LLM (`llm/confirmation.ts`) decides how `words` answer the read-back, before the
    * model speaks. A yes runs the action, recorded as a call of its own that the words
-   * confirmed, and the model speaks from its result. A no drops it; anything else keeps
-   * it. The model reads which as a context event.
+   * confirmed, and the model speaks from its result. After a plain yes, which asks for
+   * nothing else, an action that went through with a `say` line returns it instead, and the
+   * turn ends there, unless the step that asked made other calls too. A no drops it; anything else keeps it. The model reads which as a
+   * context event.
    */
   private async *answerPending(
     words: string,
     messages: AgentChatMessage[],
     signal: AbortSignal,
-  ): AsyncGenerator<AgentTurnStreamEvent, AgentChatMessage[]> {
+  ): AsyncGenerator<AgentTurnStreamEvent, { messages: AgentChatMessage[]; say?: string }> {
     const pending = this.pending!;
     // A plain yes or no needs no model, and a yes that holds or changes a detail is never one.
     let verdict = quickVerdict(words);
+    const plainYes = verdict === "yes";
     if (verdict === null) {
       const request = confirmationRequest(pending.readBack, words);
       const call = this.llmLog.sent(request);
@@ -1239,9 +1255,13 @@ export class AgentSession {
       // A no drops the question, and so does the last unclear answer it takes.
       if (verdict === "no" || unclearDrops(pending)) this.pending = null;
       else this.pending = { ...pending, unclear: (pending.unclear ?? 0) + 1 };
-      return this.append(messages, contextEvent(note));
+      return { messages: this.append(messages, contextEvent(note)) };
     }
     this.pending = null;
+    // Other calls of the step that asked may still wait for an answer, which only the model gives.
+    const askedAlone = messages.some(
+      (message) => message.role === "assistant" && message.toolCalls?.length === 1 && message.toolCalls[0]!.id === pending.toolCallId,
+    );
     const toolCall = confirmedCall(this.runtime, pending, words);
     let next = this.append(messages, { role: "assistant", content: "", at: Date.now(), toolCalls: [toolCall] });
     const { outcome, durationMs, skill } = await this.executeToolCall(toolCall);
@@ -1262,7 +1282,11 @@ export class AgentSession {
       if (ownSkill) yield { type: "skill", ...ownSkill };
     }
     yield* this.blocks.events();
-    return next;
+    // A line is the whole answer only when nothing else waits for one: a yes that says more, a
+    // step that did more than ask, a block's call and a failure are the model's.
+    const ran = !toolCall.invalid && outcome.result.ok !== false;
+    const say = plainYes && askedAlone && ran && !own && !this.runtime.leftCall ? outcome.result.say?.trim() : undefined;
+    return { messages: next, ...(say ? { say } : {}) };
   }
 
   /** Tell the blocks that the tool `name` ran (`blocks/session.ts`). The framework's own tools

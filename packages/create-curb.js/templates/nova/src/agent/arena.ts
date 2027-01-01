@@ -140,10 +140,21 @@ function group(players: number): string {
   return `${players} ${players === 1 ? "player" : "players"}`;
 }
 
+/** A booking's day, time, group and name, as they are said. */
+function spokenGame({ date, time, players, name }: Booking, now: Date): string {
+  return `${spokenDay(date, now)} at ${spokenTime(time)}, ${group(players)}, under ${name}`;
+}
+
+/** What Nova asks before she books: the caller's yes approves exactly what it names. */
+export function bookingQuestion(booking: Booking, now: Date): string {
+  const cake = booking.cake ? `, with a ${booking.cake} cake` : "";
+  return `${spokenGame(booking, now)}${cake}. Shall I book it?`;
+}
+
 /** What Nova says once a game is booked or its cake ordered: the booking as it now stands. */
 export function bookedLine(booking: Booking, now: Date): string {
-  const { date, time, players, name, cake } = booking;
-  const game = `${spokenDay(date, now)} at ${spokenTime(time)}, ${group(players)}, under ${name}`;
+  const game = spokenGame(booking, now);
+  const { cake } = booking;
   return cake ? `${game}: you're booked, and your cake is ordered. Flavour: ${cake}.` : `${game}: you're booked.`;
 }
 
@@ -193,12 +204,15 @@ export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
   }
   const gone = asked && !free.includes(asked) && !times.includes(asked) ? `${spokenTime(asked)} is not free. ` : "";
   const day = spokenDay(date, now);
+  // Nothing left to ask before the booking's own question; an offer here would ask for a yes twice.
+  if (name && !gone && times.length === 1 && times[0] === asked) {
+    return { ok: false as const, message: `Not offered: ${asked} on ${date} is free and you have the name. Call book_arena: it asks the caller.` };
+  }
   if (times.length === 0) {
     return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group(players)}. Which other day would suit you?` };
   }
   const spoken = spokenTimes(times);
-  const question =
-    times.length > 1 ? "Which time would you like?" : name ? `Shall I book it under ${name}?` : "Shall I book it, and under which name?";
+  const question = times.length > 1 ? "Which time would you like?" : name ? "Would that work?" : "Under which name shall I book it?";
   return {
     ok: true as const,
     times,

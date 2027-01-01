@@ -6,12 +6,13 @@ import {
   SystemPrompt,
   Text,
   Tool,
+  ToolInputError,
   createAgentStore,
   defineAgent,
   z,
 } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Appointment, addAppointment, isPersonName, removeAppointment } from "./calendar.js";
+import { type Appointment, addAppointment, isPersonName, removeAppointment, spokenSlot } from "./calendar.js";
 
 /**
  * Lena, the booking agent of Birch Street Studio, a made-up hair and beauty studio. This file is
@@ -80,6 +81,22 @@ function Calendar() {
   const add = useCalendar((s) => s.add);
   const cancel = useCalendar((s) => s.cancel);
 
+  /** Why the studio cannot take this booking, or null. Asked before the question and again as it books. */
+  const refused = (input: z.infer<typeof bookSchema>): { ok: false; message: string } | null => {
+    // Structural, like the slot checks below: the model cannot book under a stand-in
+    // for a name it never asked for.
+    if (!isPersonName(input.name)) {
+      return { ok: false, message: `"${input.name}" is not a name. Ask the caller for their name, then book with it.` };
+    }
+    if (!isOpenDay(input.date) || !hours.includes(input.time)) {
+      return { ok: false, message: "That is outside opening hours. Offer another slot from list_free_slots." };
+    }
+    if (appointments.some((a) => a.date === input.date && a.time === input.time)) {
+      return { ok: false, message: "That slot is taken. Offer another slot from list_free_slots." };
+    }
+    return null;
+  };
+
   return (
     <>
       <Text>{`Opening hours: weekdays, ${hours[0]} to ${hours[hours.length - 1]} start times, one hour each. Closed on weekends.`}</Text>
@@ -106,28 +123,31 @@ function Calendar() {
         <Tool
           schema={bookSchema}
           name="book_appointment"
-          description="Book an appointment in a free slot. Call it only after the caller confirmed service, day, time and name."
+          description="Book an appointment in a free slot. It reads the booking back to the caller and books only on their yes: call it once you know service, day, time and name."
+          // The yes is the framework's to check: it says this question, and onSubmit runs only after the
+          // caller heard all of it and agreed.
+          confirm={(input) => {
+            const no = refused(input);
+            if (no) throw new ToolInputError(no.message);
+            return `A ${input.service} on ${spokenSlot(input.date, input.time)}, under ${input.name}. Shall I book it?`;
+          }}
           onSubmit={(input) => {
-            // Structural, like the slot checks below: the model cannot book under a stand-in
-            // for a name it never asked for.
-            if (!isPersonName(input.name)) {
-              return { ok: false, message: `"${input.name}" is not a name. Ask the caller for their name, then book with it.` };
-            }
-            if (!isOpenDay(input.date) || !hours.includes(input.time)) {
-              return { ok: false, message: "That is outside opening hours. Offer another slot from list_free_slots." };
-            }
-            if (appointments.some((a) => a.date === input.date && a.time === input.time)) {
-              return { ok: false, message: "That slot is taken. Offer another slot from list_free_slots." };
-            }
+            const no = refused(input);
+            if (no) return no;
             const created = add(input);
-            return { ok: true, message: `Booked as ${created.id}. Read the day, time and booking number back to the caller.` };
+            return { ok: true, message: `Booked as ${created.id}. Tell the caller it is booked and give them the booking number.` };
           }}
         />
         {appointments.length > 0 ? (
           <Tool
             schema={cancelSchema}
             name="cancel_appointment"
-            description="Cancel a booking from the list of bookings in your context, after the caller asked to cancel it."
+            description="Cancel a booking from the list of bookings in your context, after the caller asked to cancel it. It asks for their yes itself."
+            confirm={(input) => {
+              const booking = appointments.find((a) => a.id === input.id);
+              if (!booking) throw new ToolInputError(`No booking ${input.id}. Use a number from the list.`);
+              return `Shall I cancel your ${booking.service} on ${spokenSlot(booking.date, booking.time)}?`;
+            }}
             onSubmit={(input) => {
               if (!cancel(input.id)) return { ok: false, message: `No booking ${input.id}. Use a number from the list.` };
               return { ok: true, message: `${input.id} is cancelled.` };
@@ -143,7 +163,8 @@ function Calendar() {
 
 export function App() {
   // The providers Lena talks through; their keys live in .env. She listens and speaks in
-  // English: another language sets `language` on both stt and tts, with a voice that speaks it.
+  // English: another language sets `language` on both stt and tts, with a voice that speaks it,
+  // and translates the questions of the `confirm` tools and `spokenSlot`: they are said word for word.
   return (
     <Agent llm={kugelaudio.llm({ model: "auto" })} stt={kugelaudio.stt({ language: "en" })} tts={kugelaudio.tts()}>
       <SystemPrompt>{`
@@ -154,7 +175,7 @@ export function App() {
         - cancel a booking made on this call,
         - answer questions about the services and prices.
 
-        Slots exist only in list_free_slots, and a booking exists only after book_appointment answered: never name a free time you did not get from the tool, and never say something is booked before it answered. Before booking, read service, day, time and name back and wait for a yes.
+        Slots exist only in list_free_slots, and a booking exists only after book_appointment answered: never name a free time you did not get from the tool, and never say something is booked before it answered. book_appointment and cancel_appointment ask the caller for their yes themselves: never ask for that yes yourself. Call book_appointment only once the caller has said their name.
 
         Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>

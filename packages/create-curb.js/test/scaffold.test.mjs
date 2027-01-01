@@ -748,16 +748,19 @@ textTest("Nova's offer names only free times, in words built from the checked va
       m.offerTimes([], { ...offer, times: [] }, now).ok,
       m.offerTimes([], { ...offer, date: "2026-12-26" }, now).ok,
       m.offerTimes([], { ...offer, players: 0 }, now).ok,
+      m.offerTimes([], { ...offer, asked: "17:00", name: "Ben" }, now).message,
     ];
   `);
   assert.deepEqual(out, [
-    { ok: true, times: ["17:00"], message: "Offered on 2026-12-28: 17:00.", say: "Tomorrow, 5 pm is free for 8 players. Shall I book it, and under which name?" },
+    { ok: true, times: ["17:00"], message: "Offered on 2026-12-28: 17:00.", say: "Tomorrow, 5 pm is free for 8 players. Under which name shall I book it?" },
     false,
-    "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Shall I book it under Ben?",
+    "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Would that work?",
     "Today, every hour from 6 pm to 9 pm is free for 1 player. Which time would you like?",
     false,
     false,
     false,
+    // With the time they asked for and a name there is nothing to offer: the booking asks.
+    "Not offered: 17:00 on 2026-12-28 is free and you have the name. Call book_arena: it asks the caller.",
   ]);
 });
 

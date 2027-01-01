@@ -34,7 +34,10 @@ waiting and unconfirmed.
    short question back ("Bitte?", "Okay?"). Details such as "May second" or
    "the 30 minute slot" are left to the check:
    - **Yes:** `onSubmit` runs and the model answers from its result. The
-     transcript records the call with the words that confirmed it.
+     transcript records the call with the words that confirmed it. After a plain
+     yes, a result with `ok: true` and [`say`](./tools.md#a-line-the-tool-says-itself)
+     is answered by that line instead, with no model request. When the model made
+     other tool calls in the step that asked, it answers as before.
    - **No,** or a changed detail: nothing runs, and the model is told so. It
      handles the correction; calling the tool again reads the new details back.
    - **Unclear,** or the check failed: nothing runs, the question stays open,
@@ -107,6 +110,7 @@ corrects a detail during the read-back and one who answers "yes, but...".
 
 | Version | Changes |
 |---|---|
+| v1.50.0 | After a plain yes, the tool's `say` line is the reply |
 | v1.41.0 | A plain yes or no is read without the check, an answer that holds back or changes a detail is never a yes, a second unclear answer drops the question, a failure after the yes tells the model it is not known to be done, and a confirmed call the model makes again with the same input runs only after the caller asks for it and says yes to the read-back |
 
 ## Next steps

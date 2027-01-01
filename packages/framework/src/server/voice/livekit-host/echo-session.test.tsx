@@ -2,7 +2,7 @@ import { initializeLogger, stt, tokenize, tts, VADEventType, voice as livekitVoi
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../../../agent-session.js";
 import type { CallReporter } from "../../../hosted/call-reporter.js";
-import { Agent, AgentSiteRuntime, SystemPrompt } from "../../../index.js";
+import { Agent, AgentSiteRuntime, SystemPrompt, Tool, z } from "../../../index.js";
 import type { AgentRunRequest } from "../../../llm/types.js";
 import { RELAY_VOICE_SAMPLE_RATE } from "../../../relay-wire.js";
 import { BROWSER, FakeRelay, LoudnessVAD, PHONE, SilentTTS, UntimedTTS } from "../../../test-fixtures/relay-voice.js";
@@ -114,6 +114,8 @@ class PausableOutput extends livekitVoice.AudioOutput {
   }
 }
 
+const LOOKUP_LINE = "Let us go through this step by step. One moment while I look that up for you.";
+
 // The calls play in real time, four seconds and more each, and wait longer on a busy runner than
 // Vitest's five seconds. What each step may take is `waitFor`'s limit.
 describe("a reply that comes back through the caller's microphone", { timeout: 60_000 }, () => {
@@ -127,20 +129,24 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
   });
 
   /** A call whose voice session is starting, or has failed to when `failStart` is given. */
-  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true, pausable = false, noiseGuard = false) {
+  async function startCall(info: Record<string, unknown> = {}, failStart?: Error, features?: string[], track?: AgentTrack, wordsTimed = true, pausable = false, noiseGuard = false, lookup?: Promise<{ ok: true }>) {
     const relay = new FakeRelay(features, typeof track === "object" && "joined" in track ? track.joined : undefined);
     const requests: AgentRunRequest[] = [];
     const runtime = new AgentSiteRuntime(
       (
         <Agent>
           <SystemPrompt>You help callers.</SystemPrompt>
+          {lookup && <Tool name="look_up" description="Looks the booking up." schema={z.object({})} onSubmit={() => lookup} />}
         </Agent>
       ),
     );
     runtime.info.set(info);
     const answer = async (request: AgentRunRequest) => {
       requests.push(request);
-      return { text: "Let us go through this step by step", toolCalls: [] };
+      const toolCalls = lookup && requests.length === 1 ? [{ id: "call-1", name: "look_up", input: {} }] : [];
+      // Before a tool call the newest sentence is dropped, and the voice lets one go only once the next
+      // starts: with a third sentence, the first plays while the tool runs.
+      return { text: lookup ? `${LOOKUP_LINE} Right.` : "Let us go through this step by step", toolCalls };
     };
     const session = new AgentSession(runtime, answer, {
       streamLlm: async function* (request) {
@@ -203,7 +209,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
     });
     const events = (name: string) => reported.filter(([kind]) => kind === name).map(([, payload]) => payload);
     const order = () => reported.map(([kind]) => kind);
-    return { relay, requests, heard, voice, turns, started, events, order, session: () => voiceSession!, output: () => output! };
+    return { relay, requests, heard, voice, turns, curb: session, started, events, order, session: () => voiceSession!, output: () => output! };
   }
 
   /** A call from `participant` whose agent is in the middle of its first reply. */
@@ -335,6 +341,45 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       });
     } finally {
       release();
+      await handle.close();
+      await relay.close();
+    }
+  });
+
+  it.concurrent("keeps a line the caller heard when a reply still waiting behind a slow tool is replaced", async () => {
+    let found!: () => void;
+    const lookup = new Promise<{ ok: true }>((resolve) => (found = () => resolve({ ok: true })));
+    const call = await startCall({}, undefined, undefined, undefined, true, false, false, lookup);
+    const { relay, requests, heard, curb } = call;
+    let turnsAsked = 0;
+    const run = curb.runTurnStream.bind(curb);
+    curb.runTurnStream = (...args) => {
+      turnsAsked += 1;
+      return run(...args);
+    };
+    relay.say({ type: "participant_connected", participant: PHONE });
+    await relay.until("listen");
+    const say = async (text: string) => {
+      await relay.microphone(new Int16Array(0.16 * VOICE_RATE).fill(8000));
+      await heard(text);
+      await relay.microphone(new Int16Array(0.2 * VOICE_RATE));
+    };
+    await say("Look up my booking.");
+    const handle = await call.started;
+    try {
+      await waitFor(() => expect(relay.voiceFrames).toBeGreaterThan(0));
+      // Both arrive while the tool is pending: the first one's reply waits its turn and is then dropped unrun.
+      await say("Okay.");
+      await waitFor(() => expect(turnsAsked).toBe(2));
+      await say("Take your time.");
+      await waitFor(() => expect(turnsAsked).toBe(3));
+      found();
+      await waitFor(() => expect(requests).toHaveLength(2));
+      const [first] = requests[1]!.messages.filter((message) => message.role === "assistant");
+      expect(first).toMatchObject({ content: LOOKUP_LINE });
+      expect(first).not.toHaveProperty("interruption");
+    } finally {
+      found();
       await handle.close();
       await relay.close();
     }
