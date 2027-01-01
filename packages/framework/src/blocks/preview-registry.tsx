@@ -1,8 +1,12 @@
 import type { ComponentType } from "react";
+import { handoffBlock } from "./handoff/definition.js";
+import { HandoffBlockPreview } from "./handoff/preview.js";
 import { procedureBlock } from "./procedure/definition.js";
 import { ProcedureBlockPreview } from "./procedure/preview.js";
 import { situationBlock } from "./situation/definition.js";
 import { SituationBlockPreview } from "./situation/preview.js";
+import { transferCallBlock } from "./transfer-call/definition.js";
+import { TransferCallBlockPreview } from "./transfer-call/preview.js";
 import type { BlockDefinition, BlockPreviewProps } from "./types.js";
 
 /**
@@ -12,8 +16,10 @@ import type { BlockDefinition, BlockPreviewProps } from "./types.js";
  * import without pulling UI code.
  */
 const previews = new Map<string, ComponentType<BlockPreviewProps>>([
+  pair(handoffBlock, HandoffBlockPreview),
   pair(procedureBlock, ProcedureBlockPreview),
   pair(situationBlock, SituationBlockPreview),
+  pair(transferCallBlock, TransferCallBlockPreview),
 ]);
 
 /** Pair a definition with its preview. The generic ties the preview's props

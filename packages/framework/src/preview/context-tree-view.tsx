@@ -89,9 +89,13 @@ export function ContextTreeView({
           </div>
         ) : null}
 
-        <GroupLabel id="context-tools">Tools</GroupLabel>
-        {tools.length === 0 ? <EmptyLine>None</EmptyLine> : null}
-        {tools.length > 0 ? <ToolButtons tools={tools} onTry={onTry} /> : null}
+        {/* The blocks above may already show every tool; "None" would then be wrong. */}
+        {tools.length === 0 && blocks.some((block) => block.claimedTools?.length) ? null : (
+          <>
+            <GroupLabel id="context-tools">Tools</GroupLabel>
+            {tools.length === 0 ? <EmptyLine>None</EmptyLine> : <ToolButtons tools={tools} onTry={onTry} />}
+          </>
+        )}
 
         {mcp.length > 0 ? (
           <>
