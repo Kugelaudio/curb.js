@@ -109,10 +109,15 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
       env: { VOICE_ENDPOINTING_MIN_MS: "20", VOICE_ENDPOINTING_MAX_MS: "100", ...options.env },
       reporter: { event, turn: () => {}, finish: async () => {}, undelivered: 0 },
     });
-    // The relay says each segment has played once it would have.
+    // The relay says each segment has played once it would have, and confirms a cleared one.
+    let playout: ReturnType<typeof setTimeout> | undefined;
     relay.socket!.on("message", (data, isBinary) => {
-      if (isBinary || (JSON.parse(data.toString()) as { type: string }).type !== "audio_flush") return;
-      setTimeout(() => relay.say({ type: "playout_done", playedMs: voice.ms }), voice.ms);
+      if (isBinary) return;
+      const { type } = JSON.parse(data.toString()) as { type: string };
+      if (type === "audio_flush") playout = setTimeout(() => relay.say({ type: "playout_done", playedMs: voice.ms }), voice.ms);
+      if (type !== "audio_clear") return;
+      clearTimeout(playout);
+      relay.say({ type: "playout_cleared", playedMs: 0 });
     });
     relay.say({ type: "participant_connected", participant: PHONE });
     await relay.until("listen");
@@ -249,6 +254,57 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
       await waitFor(() => expect(transcript(call)).toContain("It ships tomorrow."));
       expect(lookups).toBe(1);
       expect(transcript(call)).not.toMatch(LINES);
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("leaves the answer owed when the caller speaks while a line still holds it back", async () => {
+    let lookups = 0;
+    let sentOverCaller: number | undefined;
+    const slow = gate();
+    const call: Call = await setupCall({
+      waitingLine: TIMES,
+      lineMs: 3000,
+      model: async (n) => {
+        if (n === 1) return calls("find_order");
+        if (n === 2) await slow.opened;
+        // The next turn takes the caller's question for nothing to answer, after as long as a
+        // model takes: by then the host has every report of the reply they spoke over.
+        if (n === 3) {
+          const before = call.relay.voiceFrames;
+          await sleep(600);
+          sentOverCaller = call.relay.voiceFrames - before;
+          return calls("skip_turn", { asked_to_wait: false });
+        }
+        return says("It ships tomorrow.");
+      },
+      tools: (
+        <Tool
+          name="find_order"
+          description="Look the caller's order up."
+          onCall={() => {
+            lookups += 1;
+            return { ok: true, message: "Order found." };
+          }}
+        />
+      ),
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(lines(call)).toHaveLength(1));
+      slow.open();
+      // The answer is made now and waits behind the line: the caller has heard only the line.
+      await sleep(300);
+      await call.callerSays("Are you still there?");
+      await waitFor(() => expect(call.requests).toHaveLength(4));
+      const asked = JSON.stringify(call.requests[3]!.messages);
+      expect(asked).toMatch(/has not heard the result of find_order/);
+      // The reply behind the line counts as not heard at all.
+      expect(asked).toContain('"spokenText":""');
+      expect(sentOverCaller).toBe(0);
+      expect(asked).not.toMatch(LINES);
+      expect(lookups).toBe(1);
     } finally {
       await call.cleanup();
     }

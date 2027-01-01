@@ -497,6 +497,7 @@ async function startCascadedCall(
           return { done: aside.done, cut };
         },
         heardAfterMs: () => interruptAfterMs(),
+        speech: () => currentSpeech(),
         // Not to a transfer target, over a transfer's announcement or ringback, or to nobody.
         blocked: () =>
           handoff.handedOff() || transferAudio.busy() || session?.output.audioEnabled === false ||
@@ -685,7 +686,7 @@ async function startCascadedCall(
   // call binds the interruptions below to the audio they heard (`reply-audio.ts`).
   const cuts = createReplyCuts();
   // LiveKit's internal accessor, as in `first-audio.ts`: only the current speech plays.
-  const currentSpeech = () => (session as unknown as { _activity?: { currentSpeech?: voice.SpeechHandle } })._activity?.currentSpeech;
+  const currentSpeech = (): voice.SpeechHandle | undefined => (session as unknown as { _activity?: { currentSpeech?: voice.SpeechHandle } })._activity?.currentSpeech;
   const replyAudio = createReplyAudio<voice.SpeechHandle>({
     currentSpeech: () => currentSpeech()?.id,
     paused: () => cuts.paused(currentSpeech()),

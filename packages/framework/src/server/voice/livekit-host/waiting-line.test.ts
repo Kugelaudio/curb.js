@@ -99,6 +99,7 @@ describe("the waiting line", () => {
       },
       heardAfterMs: () => 224,
       blocked: () => false,
+      speech: () => undefined,
       report: (event) => reported.push(event),
       log: (message) => logged.push(message),
       ...overrides,

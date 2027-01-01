@@ -36,7 +36,8 @@ const HEARD_LATE_MS = 200;
 const RETRY_MS = 250;
 /** A playout that is never reported must not hold the reply back. */
 const PLAYOUT_SLACK_MS = 1000;
-/** The pause between the end of a line and the reply behind it. */
+/** The pause between the end of a line, played out or cut, and the reply behind it. A caller whose
+ * words cut a line has the reply interrupted within it, before any of the reply is sent. */
 const PAUSE_AFTER_LINE_MS = 350;
 /** Text of the reply is arriving, so its audio is about to: no line for this long after the first
  * of it, and not past `QUIET_MS` of silence, whichever comes first. */
@@ -60,6 +61,8 @@ export type WaitingLineOptions = {
   play: (frames: AudioFrame[]) => Aside | null;
   /** How long speech goes on before it is the caller's and stops a reply (`callerHeard`). */
   heardAfterMs: () => number;
+  /** The speech whose audio the session is sending now. */
+  speech: () => { readonly interrupted: boolean } | undefined;
   /** Whether no line may play now: a transfer, a caller who left. */
   blocked: () => boolean;
   report: (event: WaitingLineEvent) => void;
@@ -117,11 +120,9 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
   /** The opening and later lines said on this call, so that each comes in turn. */
   let openings = 0;
   let stills = 0;
-  /** When the last line that was heard to its end ended. */
+  /** When the last line ended or was cut. */
   let lineEndedAt = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** How often a line was cut. */
-  let cuts = 0;
   /** Raised to drop a line still being synthesized. */
   let epoch = 0;
   const synthesized = new WeakMap<object, Map<string, Promise<AudioFrame[]>>>();
@@ -177,7 +178,6 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     if (!playing) return;
     // `playing` stays until `finished`: a line cut is still handing over its last frame for a
     // moment, and the reply waits for that.
-    cuts += 1;
     playing.cut();
     playsUntil = now();
   };
@@ -233,13 +233,12 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     // The room cannot play it now: it is not said, and not counted.
     if (!aside) return schedule(RETRY_MS);
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    const startedIn = cuts;
     const finished = Promise.race([
       aside.done.then(() => undefined, failed("waiting line not played")),
       new Promise<void>((resolve) => (timeout = setTimeout(resolve, length + PLAYOUT_SLACK_MS))),
     ]).finally(() => {
       clearTimeout(timeout);
-      if (cuts === startedIn) lineEndedAt = now();
+      lineEndedAt = now();
       if (playing?.finished === finished) playing = null;
     });
     playing = { ...aside, startedAt, finished };
@@ -286,6 +285,7 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
     }
     override async captureFrame(frame: AudioFrame): Promise<void> {
       replyArrived();
+      const speech = options.speech();
       if (playing) {
         const before = clears;
         await playing.finished;
@@ -298,6 +298,9 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
         await new Promise((resolve) => setTimeout(resolve, pause));
         if (clears !== before) return;
       }
+      // LiveKit clears the output only after its last frame was taken, so a reply interrupted
+      // while it waited is not sent on here: it would count as heard by the caller.
+      if (speech?.interrupted) return;
       replySent((frame.samplesPerChannel / frame.sampleRate) * 1000);
       await super.captureFrame(frame);
       await this.next.captureFrame(frame);
