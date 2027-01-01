@@ -48,6 +48,8 @@ export type ReplyAudio<Speech extends ReplySpeech = ReplySpeech> = {
   interruptedReply(itemId: string): string | null;
   /** The reply of `speechId` whose audio was cut, or null when none of it was cut playing. */
   interruptedSpeech(speechId: string): string | null;
+  /** Whether any audio of `speechId` was sent out. */
+  sent(speechId: string): boolean;
   /** The reply that was playing when LiveKit paused the output, or null when none was. */
   pausedReply(): string | null;
   /** Speech heard over the segment playing now. */
@@ -159,6 +161,7 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
       return speech ? interruptedSpeech(speech.id) : null;
     },
     interruptedSpeech,
+    sent: (speechId) => bySpeech.has(speechId),
     pausedReply() {
       const reply = paused === null || paused === "next" ? null : paused.replyId;
       paused = null;

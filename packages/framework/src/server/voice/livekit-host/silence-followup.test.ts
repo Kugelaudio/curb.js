@@ -149,4 +149,10 @@ describe("skipFollowupDelayMs", () => {
     expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "20000" }, true)).toBe(20000);
     expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "0" }, true)).toBe(0);
   });
+
+  it("still delivers an owed answer with VOICE_SILENCE_FOLLOWUP_MS=0", () => {
+    expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "0" }, false, true)).toBe(2500);
+    expect(skipFollowupDelayMs({ VOICE_SILENCE_FOLLOWUP_MS: "0" }, true, true)).toBe(15000);
+    expect(skipFollowupDelayMs({}, false, true)).toBe(2500);
+  });
 });
