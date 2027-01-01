@@ -229,6 +229,7 @@ function Unlock({
             key={`${from?.path}:${tool.name}`}
             tool={tool}
             isNew={tool.isNew}
+            locked={tool.lock?.sentence}
             onTry={() => onTry(tool)}
           />
         ))}

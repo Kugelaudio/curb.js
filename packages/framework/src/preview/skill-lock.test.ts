@@ -16,10 +16,10 @@ describe("why a skill is locked", () => {
   });
 
   it("says a plain condition in words and never shows code", () => {
-    const source = (condition: string) => `export default function P() { const identityVerified = useLookup();
+    const source = (condition: string) => `export default function P() { const [identityVerified] = useState(null);
       return ${condition} ? <Skill path="/claim">Claim</Skill> : null; }`;
     expect(locksOf("/claim", source("identityVerified"))[0].sentence).toBe("Unlocks once identity verified.");
-    expect(locksOf("/claim", source("identityVerified.level > 2"))[0].sentence).toBe("Unlocks later in the conversation.");
+    expect(locksOf("/claim", source("identityVerified?.level === 2"))[0].sentence).toBe("Unlocks later in the conversation.");
   });
 
   it("names the step of a procedure a link sits in", () => {
@@ -53,10 +53,38 @@ describe("a condition on a shared store", () => {
     "const { complete } = useStore(); const done = complete === true;",
   ])("unlocks once the store meets it: %s", (declaration) => {
     const blueprint = gate(declaration);
-    expect(now(blueprint, {})).toEqual([true, true]);
     expect(now(blueprint, { complete: false })).toEqual([true, true]);
     expect(now(blueprint, { complete: true })).toEqual([false, false]);
-    expect(now(blueprint, { other: true })).toEqual([true, true]);
+    // Not told, or two stores disagree on the name: that is not proof that it is empty.
+    expect(now(blueprint, {})).toEqual([false, false]);
+    expect(now(blueprint, { other: false })).toEqual([false, false]);
+  });
+
+  it.each([
+    "const done = useStore((state) => state.items.length > 2);",
+    "const done = useStore((state) => isReady(state));",
+    "const done = useStore(pickDone);",
+    "const done = isReady(useStore((state) => state.complete));",
+    "const done = useStore();",
+    "const done = useLookup();",
+    "const [done] = useLookup();",
+    "const { done } = useLookup();",
+    "const { done } = useAgentInfo();",
+  ])("locks nothing when the start is not known: %s", (declaration) => {
+    expect(now(gate(declaration), { complete: false, items: "set" })).toEqual([false, false]);
+  });
+
+  it("reads an expression on the state", () => {
+    const ready = gate("const done = useStore((state) => state.verified && !state.submitted);");
+    expect(now(ready, { verified: false, submitted: false })).toEqual([true, true]);
+    expect(now(ready, { verified: true, submitted: false })).toEqual([false, false]);
+    expect(now(ready, { verified: true })).toEqual([false, false]);
+  });
+
+  it("explains a missing tool of an open skill even when the start is not known", () => {
+    const blueprint = gate("const done = useLookup();");
+    expect(toolLocks("/from", blueprint).has("submit")).toBe(false);
+    expect(toolLocks("/from", blueprint, true).has("submit")).toBe(true);
   });
 
   it("reads a field it is told only to be set", () => {
@@ -65,7 +93,7 @@ describe("a condition on a shared store", () => {
       expect(now(gate(declaration, condition), { claim: "set" }), condition).toEqual([false, false]);
       expect(now(gate(declaration, condition), { claim: "empty" }), condition).toEqual([true, true]);
     }
-    expect(now(gate(declaration, 'claim === "sent"'), { claim: "set" })).toEqual([true, true]);
+    expect(now(gate(declaration, 'claim === "sent"'), { claim: "set" })).toEqual([false, false]);
   });
 });
 

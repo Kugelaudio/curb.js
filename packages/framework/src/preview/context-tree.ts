@@ -106,11 +106,12 @@ function treeTools(
   blueprint: SkillBlueprint | undefined,
   compiled: readonly ToolDefinition[],
   newToolNames: ReadonlySet<string>,
+  open: boolean,
   skillPath?: string,
 ): TreeTool[] {
   const byName = new Map(compiled.map((tool) => [tool.name, tool]));
   const described = blueprint ? toolDescriptions(blueprint) : null;
-  const locks = blueprint ? toolLocks(skillPath ?? null, blueprint) : null;
+  const locks = blueprint ? toolLocks(skillPath ?? null, blueprint, open) : null;
   const names = [...new Set([...staticToolCalls(blueprint ?? null).filter(isStaticToolName), ...compiled.map((tool) => tool.name)])];
   return names.map((name) => {
     const definition = byName.get(name);
@@ -131,7 +132,7 @@ function treeTools(
 export function alwaysAvailableTools(input: ContextTreeInput): TreeTool[] {
   const shownByBlocks = new Set(input.live.agentBlocks?.flatMap((block) => block.claimedTools ?? []));
   const compiled = input.live.tools.filter((tool) => tool.scope === "global" && !isMcpTool(tool));
-  return treeTools(input.agentBlueprint, compiled, input.newToolNames).filter(
+  return treeTools(input.agentBlueprint, compiled, input.newToolNames, true).filter(
     (tool) => !shownByBlocks.has(tool.name),
   );
 }
@@ -141,7 +142,7 @@ export function skillTools(input: ContextTreeInput, path: string): TreeTool[] {
   const compiled = input.live.tools.filter(
     (tool) => tool.scope === "page" && tool.skillPath === path && !isMcpTool(tool),
   );
-  return treeTools(input.blueprints.get(path), compiled, input.newToolNames, path);
+  return treeTools(input.blueprints.get(path), compiled, input.newToolNames, isOpened(input.live, path), path);
 }
 
 function isOpened(live: CompiledContext, path: string): boolean {

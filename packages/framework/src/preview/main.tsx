@@ -520,7 +520,7 @@ function App() {
         agentBlueprint={current.agentBlueprint}
         skillMetadata={outline.skillMetadata}
         interactivePaths={outline.interactivePaths}
-        gatedPaths={outline.gatedPaths}
+        lockedPaths={current.lockedPaths}
         agentLabel={agentName(activeAgent.id, activeAgent.name)}
         onOpenSkill={openSkill}
         onOpenAgent={() => navigate({ overlay: { kind: "instructions" } })}

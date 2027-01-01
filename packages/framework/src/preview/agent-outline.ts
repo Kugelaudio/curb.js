@@ -1,5 +1,6 @@
 import { blockComponentNames } from "../blocks/registry.js";
 import type { PreviewAgent } from "../server/protocol.js";
+import { skillLocks } from "./skill-lock.js";
 import type { StoreFlags } from "./skill-state.js";
 import { parseSkillBlueprint, skillLinkAvailability, type SkillBlueprint } from "./skill-blueprint.js";
 
@@ -25,8 +26,8 @@ export type AgentOutline = {
   /** Skills whose pages are interactive (state, tools, procedures, sub-skill links)
    * rather than static text: the skill's icon. */
   interactivePaths: ReadonlySet<string>;
-  /** Skills every link to which waits for something to happen in the conversation (a later
-   * step of a procedure, a condition a tool changes): locked until it does. */
+  /** Skills every link to which waits, or may wait, for something to happen in the conversation
+   * (a later step of a procedure, a condition a tool changes). */
   gatedPaths: ReadonlySet<string>;
   /** Each skill's static blueprint (every affordance and its gate, inactive branches
    * included): the tree's tools, the lock reasons and the graph. */
@@ -71,14 +72,19 @@ export function agentOutline(agent: PreviewAgent): AgentOutline {
   };
 }
 
+/** An outline as the conversation stands. */
+export type CurrentOutline = AgentOutline & {
+  /** The gated skills whose condition is known not to be met. */
+  lockedPaths: ReadonlySet<string>;
+};
+
 /** The outline with its conditions read against what the shared stores hold now, so a tool
  * whose condition is met no longer counts as locked. */
-export function outlineNow(outline: AgentOutline, flags: StoreFlags): AgentOutline {
+export function outlineNow(outline: AgentOutline, flags: StoreFlags): CurrentOutline {
   const now = (blueprint: SkillBlueprint): SkillBlueprint =>
     blueprint.state ? { ...blueprint, state: blueprint.state.withStore(flags) } : blueprint;
-  return {
-    ...outline,
-    blueprints: new Map([...outline.blueprints].map(([path, blueprint]) => [path, now(blueprint)])),
-    agentBlueprint: now(outline.agentBlueprint),
-  };
+  const blueprints = new Map([...outline.blueprints].map(([path, blueprint]) => [path, now(blueprint)]));
+  const agentBlueprint = now(outline.agentBlueprint);
+  const locked = [...outline.gatedPaths].filter((path) => skillLocks(path, blueprints, agentBlueprint).length > 0);
+  return { ...outline, blueprints, agentBlueprint, lockedPaths: new Set(locked) };
 }

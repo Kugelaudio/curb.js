@@ -1,4 +1,5 @@
 import { parseExpression } from "@babel/parser";
+import type { StoreFlag } from "../agent-state.js";
 
 /**
  * What an expression in a skill's source is worth when the conversation starts, as far as the
@@ -12,13 +13,24 @@ export const UNKNOWN = Symbol("unknown");
  * Its type is not known, so it equals the empty value of whatever it is compared with. */
 export const UNSET = Symbol("unset");
 
+/** A shared store's state: the page knows of its fields only what the server tells. */
+export class StoreState {
+  constructor(readonly flags: Readonly<Record<string, StoreFlag>>) {}
+
+  /** A field the server told nothing about is not known: not that it is empty. */
+  field(name: string): unknown {
+    const flag = Object.hasOwn(this.flags, name) ? this.flags[name] : undefined;
+    return flag === undefined ? UNKNOWN : flag === "empty" ? UNSET : flag === "set" ? SET : flag;
+  }
+}
 /** Has a value, but the page is not told which. */
 export const SET = Symbol("set");
 
 type AstNode = { type: string; [key: string]: unknown };
 
-/** The start value of a name in the module. */
-export type Lookup = (name: string) => unknown;
+/** The start value of a name in the module. `store`, where the caller knows the shared stores:
+ * their state, for a hook that reads one. */
+export type Lookup = ((name: string) => unknown) & { store?: StoreState };
 
 /** Whether a condition holds when the conversation starts; undefined when the source does not
  * show it. */
@@ -105,7 +117,7 @@ export function startValue(node: AstNode, lookup: Lookup): unknown {
 }
 
 export function truthy(value: unknown): boolean | undefined {
-  if (value === UNKNOWN) return undefined;
+  if (value === UNKNOWN || value instanceof StoreState) return undefined;
   return value === UNSET ? false : value === SET || Boolean(value);
 }
 
@@ -117,6 +129,7 @@ function member(object: unknown, node: AstNode, lookup: Lookup): unknown {
   const property = node.property as AstNode;
   const key = node.computed ? startValue(property, lookup) : String(property.name);
   const counts = key === "length" || key === "size";
+  if (object instanceof StoreState) return typeof key === "string" ? object.field(key) : UNKNOWN;
   if (object === UNSET) return counts ? 0 : UNSET;
   if (object === null) return null;
   if (Array.isArray(object)) return counts ? object.length : typeof key === "number" ? (object[key] ?? null) : UNKNOWN;
@@ -125,11 +138,46 @@ function member(object: unknown, node: AstNode, lookup: Lookup): unknown {
   return UNKNOWN;
 }
 
+const HOOK = /^use[A-Z]/;
+/** Hooks that never read a shared store: React's own, and Curb's for what the conversation
+ * started with. */
+const NO_STORE = new Set([
+  "useAgentInfo", "useCall", "useCaller", "useVariant", "useClient", "useSession", "useRouter",
+  "useState", "useReducer", "useMemo", "useRef", "useContext", "useCallback", "useId",
+]);
+
+/** What a hook returns at first: the source's own start value, or what a store hook reads. */
+function hookValue(name: string, args: readonly AstNode[], lookup: Lookup): unknown {
+  const [first, second] = args;
+  if (name === "useState") return [first ? startValue(returned(first) ?? first, lookup) : null, UNKNOWN];
+  if (name === "useReducer") return [second && args.length === 2 ? startValue(second, lookup) : UNKNOWN, UNKNOWN];
+  if (name === "useMemo") {
+    const body = first && returned(first);
+    return body ? startValue(body, lookup) : UNKNOWN;
+  }
+  if (NO_STORE.has(name) || !lookup.store) return UNKNOWN;
+  if (!first) return lookup.store;
+  // `useStore((state) => state.field)`, and any expression on the state.
+  const body = returned(first);
+  const params = (first.params as AstNode[] | undefined) ?? [];
+  if (!body || args.length !== 1 || params.length !== 1 || params[0]!.type !== "Identifier") return UNKNOWN;
+  const store = lookup.store;
+  const state = params[0]!.name;
+  return startValue(body, Object.assign((read: string) => (read === state ? store : lookup(read)), { store }));
+}
+
+/** The expression an arrow function returns without a block. */
+function returned(node: AstNode): AstNode | null {
+  const body = node.type === "ArrowFunctionExpression" ? (node.body as AstNode) : null;
+  return body && body.type !== "BlockStatement" ? body : null;
+}
+
 /** The calls conditions are made of: `Boolean(x)`, and asking an empty list or text. */
 function call(node: AstNode, lookup: Lookup): unknown {
   const callee = node.callee as AstNode;
   const args = node.arguments as AstNode[];
   if (callee.type === "Identifier") {
+    if (HOOK.test(String(callee.name))) return hookValue(String(callee.name), args, lookup);
     if (callee.name !== "Boolean" || args.length !== 1) return UNKNOWN;
     return truthy(startValue(args[0]!, lookup)) ?? UNKNOWN;
   }
@@ -161,6 +209,7 @@ function emptyLike(other: unknown): unknown {
 
 function compare(operator: string, left: unknown, right: unknown): unknown {
   if (left === UNKNOWN || right === UNKNOWN) return UNKNOWN;
+  if (left instanceof StoreState || right instanceof StoreState) return UNKNOWN;
   if (left === UNSET && right === UNSET) return UNKNOWN;
   if (left === SET || right === SET) {
     const other = left === SET ? right : left;

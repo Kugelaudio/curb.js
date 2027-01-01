@@ -55,7 +55,7 @@ export type SkillBlueprint = {
  * start do. A repeated section (`.map`), the first step, the side the conversation starts on
  * and a condition on a fact do not: nothing has to happen first.
  */
-export function sectionWaits(block: BlueprintNode, section: BlueprintSection, state?: SkillStateNames): boolean {
+export function sectionWaits(block: BlueprintNode, section: BlueprintSection, state?: SkillStateNames, ifUnknown?: boolean): boolean {
   if (section.unreachable) return false;
   if (block.relation === "each") return false;
   if (block.relation === "sequence") return block.sections?.[0] !== section;
@@ -65,9 +65,11 @@ export function sectionWaits(block: BlueprintNode, section: BlueprintSection, st
   const holds = state.holdsAtStart(block.label);
   if (holds !== undefined) return holds !== (section.polarity === "positive");
   // Not known from the source. A section with the tool that moves the condition on is where it
-  // starts: nothing else could get the conversation there.
+  // starts, so the other one waits: nothing else could get the conversation there. Without
+  // such a tool either side may be the start, and the caller decides.
   const movedBy = new Set(names.flatMap((name) => state.setBy.get(name) ?? []));
-  return !hasTool(section.children, movedBy);
+  if (hasTool(section.children, movedBy)) return false;
+  return ifUnknown ?? (block.sections ?? []).some((other) => hasTool(other.children, movedBy));
 }
 
 function hasTool(nodes: readonly BlueprintNode[], names: ReadonlySet<string>): boolean {
@@ -111,7 +113,7 @@ export function skillLinkAvailability({ nodes, state }: SkillBlueprint): {
     for (const node of candidates) {
       if (node.kind === "skill" && node.to) (waits ? conditional : unconditional).add(node.to);
       collect(node.children, waits);
-      for (const section of node.sections ?? []) collect(section.children, waits || sectionWaits(node, section, state));
+      for (const section of node.sections ?? []) collect(section.children, waits || sectionWaits(node, section, state, true));
     }
   };
   collect(nodes, false);

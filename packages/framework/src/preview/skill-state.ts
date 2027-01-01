@@ -1,5 +1,5 @@
 import type { StoreFlag } from "../agent-state.js";
-import { holdsAtStart, SET, startValue, UNKNOWN, UNSET, type Lookup } from "./start-value.js";
+import { holdsAtStart, startValue, StoreState, UNKNOWN, type Lookup } from "./start-value.js";
 
 /**
  * Which names in a skill's source can change during a conversation, and which tools change
@@ -131,56 +131,35 @@ export function readSkillState(ast: AstNode): SkillStateNames {
 /** What each declared name is worth when the conversation starts. */
 function startValues(declared: ReadonlyMap<string, AstNode | null>, flags: StoreFlags): Lookup {
   const values = new Map<string, unknown>();
-  const lookup: Lookup = (name) => {
+  const lookup: Lookup = Object.assign((name: string): unknown => {
     if (values.has(name)) return values.get(name);
     values.set(name, UNKNOWN);
     const declaration = declared.get(name);
-    if (declaration) values.set(name, declaredValue(declaration, name, lookup, flags));
+    if (declaration) values.set(name, declaredValue(declaration, name, lookup));
     return values.get(name);
-  };
+  }, { store: new StoreState(flags) });
   return lookup;
 }
 
-function declaredValue({ id, init }: AstNode, name: string, lookup: Lookup, flags: StoreFlags): unknown {
+function declaredValue({ id, init }: AstNode, name: string, lookup: Lookup): unknown {
   const pattern = id as AstNode;
-  const value = init as AstNode;
-  const hook = hookOf(value);
-  if (!hook) return pattern.type === "Identifier" ? startValue(value, lookup) : UNKNOWN;
-  if (FACT_HOOKS.has(hook)) return UNKNOWN;
-  if (hook !== "useState") {
-    const field = selectedField(pattern, value, name);
-    const flag = field !== null && Object.hasOwn(flags, field) ? flags[field] : "empty";
-    return flag === "empty" ? UNSET : flag === "set" ? SET : flag;
-  }
-  const first = pattern.type === "ArrayPattern" ? (pattern.elements as (AstNode | null)[])[0] : null;
-  if (first?.type !== "Identifier" || first.name !== name || value.type !== "CallExpression") return UNKNOWN;
-  const argument = (value.arguments as AstNode[])[0];
-  if (!argument) return null;
-  const lazy = argument.type === "ArrowFunctionExpression" ? (argument.body as AstNode) : argument;
-  return startValue(lazy, lookup);
-}
-
-/** The field a name holds: `{ field }` or `{ field: name }` of `useStore()`, or the one that
- * `useStore((state) => state.field)` picks. */
-function selectedField(pattern: AstNode, call: AstNode, name: string): string | null {
-  if (call.type !== "CallExpression") return null;
-  const selector = (call.arguments as AstNode[])[0];
-  if (pattern.type === "ObjectPattern" && !selector) {
-    const property = (pattern.properties as AstNode[]).find(
-      (candidate) => candidate.type === "ObjectProperty" && !candidate.computed && boundNames(candidate.value as AstNode).includes(name),
+  const value = startValue(init as AstNode, lookup);
+  if (pattern.type === "Identifier") return value;
+  if (pattern.type === "ArrayPattern") {
+    const at = (pattern.elements as (AstNode | null)[]).findIndex(
+      (element) => element?.type === "Identifier" && element.name === name,
     );
-    return property ? String((property.key as AstNode).name) : null;
+    return Array.isArray(value) && at >= 0 && at < value.length ? value[at] : UNKNOWN;
   }
-  if (pattern.type !== "Identifier" || selector?.type !== "ArrowFunctionExpression") return null;
-  const body = selector.body as AstNode;
-  const [state] = selector.params as AstNode[];
-  const picks =
-    body.type === "MemberExpression" &&
-    !body.computed &&
-    state?.type === "Identifier" &&
-    (body.object as AstNode).type === "Identifier" &&
-    (body.object as AstNode).name === state.name;
-  return picks ? String((body.property as AstNode).name) : null;
+  if (pattern.type !== "ObjectPattern" || !(value instanceof StoreState)) return UNKNOWN;
+  const property = (pattern.properties as AstNode[]).find(
+    (candidate) =>
+      candidate.type === "ObjectProperty" &&
+      !candidate.computed &&
+      (candidate.value as AstNode).type === "Identifier" &&
+      (candidate.value as AstNode).name === name,
+  );
+  return property ? value.field(String((property.key as AstNode).name)) : UNKNOWN;
 }
 
 /** The changing names a condition reads. Empty: the condition is settled from the start. */

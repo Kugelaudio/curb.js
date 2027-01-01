@@ -36,11 +36,12 @@ export function skillLocks(
 }
 
 /** Each locked tool of one source with what it waits for. A tool the source also shows without
- * a condition waits for nothing, so it is not in here. */
-export function toolLocks(from: string | null, blueprint: SkillBlueprint): Map<string, SkillLock> {
+ * a condition waits for nothing, so it is not in here. `open`: the agent has the source open and
+ * the caller asks about tools it does not have, so a condition nobody can read is not met. */
+export function toolLocks(from: string | null, blueprint: SkillBlueprint, open = false): Map<string, SkillLock> {
   const locks = new Map<string, SkillLock>();
   const free = new Set<string>();
-  for (const { node, waitsFor } of places(blueprint)) {
+  for (const { node, waitsFor } of places(blueprint, open || undefined)) {
     if (node.kind !== "tool") continue;
     if (!waitsFor) free.add(node.label);
     else if (!locks.has(node.label)) locks.set(node.label, { from, ...waitsFor });
@@ -52,7 +53,7 @@ export function toolLocks(from: string | null, blueprint: SkillBlueprint): Map<s
 type Reason = Pick<SkillLock, "sentence" | "unlockedBy">;
 
 /** Every node of a source with what has to happen before it shows; null when nothing does. */
-function places(blueprint: SkillBlueprint): { node: BlueprintNode; waitsFor: Reason | null }[] {
+function places(blueprint: SkillBlueprint, ifUnknown?: boolean): { node: BlueprintNode; waitsFor: Reason | null }[] {
   const found: { node: BlueprintNode; waitsFor: Reason | null }[] = [];
   const walk = (nodes: readonly BlueprintNode[], waitsFor: Reason | null) => {
     for (const node of nodes) {
@@ -63,7 +64,7 @@ function places(blueprint: SkillBlueprint): { node: BlueprintNode; waitsFor: Rea
       for (const section of node.sections ?? []) {
         walk(
           section.children,
-          sectionWaits(node, section, blueprint.state) ? reason(node, section, blueprint) : waitsFor,
+          sectionWaits(node, section, blueprint.state, ifUnknown) ? reason(node, section, blueprint) : waitsFor,
         );
       }
     }

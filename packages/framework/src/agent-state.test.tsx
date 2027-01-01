@@ -246,9 +246,11 @@ describe("store snapshots (curb say)", () => {
   it("tells a page whether a field is set, never what it holds", async () => {
     const stamp = new AgentSiteRuntime(stampSite);
     const flags = agentStoreFlags(stamp);
-    expect(flags).toEqual({ label: "set", note: "set" });
+    expect(flags).toMatchObject({ label: "set", note: "set" });
+    // A store nothing has used yet counts with its initial state.
+    expect(flags.items).toBe("empty");
     await stamp.callTool("update_stamp", {});
-    expect(agentStoreFlags(stamp)).toEqual({ label: "set", note: "empty", at: "set" });
+    expect(agentStoreFlags(stamp)).toMatchObject({ label: "set", note: "empty", at: "set" });
 
     const cart = buildRuntime();
     expect(agentStoreFlags(cart).items).toBe("empty");

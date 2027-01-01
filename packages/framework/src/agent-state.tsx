@@ -147,18 +147,38 @@ export type StoreFlag = boolean | "set" | "empty";
 /**
  * The fields of every store a runtime has created, by field name, without their contents: the
  * preview tells from it which conditions in a skill's source are met, and its page may be
- * public. A field name two stores disagree on is left out.
+ * public. A defined store this runtime has not used yet counts with its initial state. A field
+ * name two stores disagree on is left out.
  */
 export function agentStoreFlags(runtime: { readonly info: AgentInfoStore }): Record<string, StoreFlag> {
   const flags = new Map<string, StoreFlag | null>();
-  for (const api of storesByRuntime.get(runtime.info)?.values() ?? []) {
-    for (const [field, value] of Object.entries(api.getState() as Record<string, unknown>)) {
-      if (typeof value === "function") continue;
-      const flag = storeFlag(value);
+  const stores = storesByRuntime.get(runtime.info);
+  for (const [key, initializer] of initializers) {
+    const api = stores?.get(key);
+    const fields = api ? fieldFlags(api.getState() as object) : initialFlags(initializer);
+    for (const [field, flag] of fields) {
       flags.set(field, flags.has(field) && flags.get(field) !== flag ? null : flag);
     }
   }
   return Object.fromEntries([...flags].filter((entry): entry is [string, StoreFlag] => entry[1] !== null));
+}
+
+/** Each definition's initial flags, built once: the context is sent often. */
+const initialFlagsOf = new WeakMap<StoreInitializer<object>, [string, StoreFlag][]>();
+
+function initialFlags(initializer: StoreInitializer<object>): [string, StoreFlag][] {
+  let flags = initialFlagsOf.get(initializer);
+  if (!flags) {
+    flags = fieldFlags(createStore<object>((set, get) => initializer(set, get)).getState());
+    initialFlagsOf.set(initializer, flags);
+  }
+  return flags;
+}
+
+function fieldFlags(state: object): [string, StoreFlag][] {
+  return Object.entries(state).flatMap(([field, value]) =>
+    typeof value === "function" ? [] : [[field, storeFlag(value)] as [string, StoreFlag]],
+  );
 }
 
 function storeFlag(value: unknown): StoreFlag {
