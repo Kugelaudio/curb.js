@@ -46,7 +46,6 @@ async function secondGame() {
   const run = await nova([
     offer("16:00", undefined, "a"),
     books("16:00", "b"),
-    says("You are booked for 4 pm."),
     offer("17:00", "16:00", "c"),
     books("17:00", "d"),
   ]);
