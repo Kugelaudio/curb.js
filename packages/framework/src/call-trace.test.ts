@@ -187,7 +187,9 @@ describe("a call's trace", () => {
       call.transfer("+493087654321").outcome("refused");
       call.end();
       expect(outcomes).toEqual([["answered", 7000, "+493012345678"], ["refused", 0, "+493087654321"]]);
-      expect(JSON.stringify(spans().map((span) => [span.attributes, span.events]))).not.toContain("4930");
+      // Without the events' times, whose digits can spell the number by chance.
+      const recorded = spans().map((span) => [span.attributes, span.events.map((event) => [event.name, event.attributes])]);
+      expect(JSON.stringify(recorded)).not.toContain("4930");
     } finally {
       vi.useRealTimers();
     }
