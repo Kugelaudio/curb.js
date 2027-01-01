@@ -160,8 +160,10 @@ The caller hears `say` word for word and the turn ends, with no second model req
   model answers from the results. `end_call` and `skip_turn` are still refused after a line.
 - Words the model wrote in that step are not said, as with every tool call.
 - Build the line from values your code checked. It is the whole reply, in the agent's language.
-- A `confirm` tool's `say` is ignored (the model answers from its result after the yes), and so
-  is `say` on a speech-to-speech agent.
+- A `confirm` tool's line is said after a plain yes ("Yes.", "Ja, bitte."), with no model request.
+  After a yes that says more, or when the step that asked made other calls too, the model answers
+  from the result ([Confirmations](./confirmations.md)).
+- `say` is ignored on a speech-to-speech agent.
 
 ## A skill's tools in `tools.ts`
 
