@@ -102,9 +102,16 @@ export function SkillPageView({
       {skill.children.length > 0 ? (
         <section>
           <Heading>Skills inside</Heading>
-          {unopened && skill.children.some((child) => !child.reachable) ? (
+          {unopened && skill.children.some((child) => !child.reachable && child.locks.length === 0) ? (
             <Note>The agent picks from these once it has opened {skill.label}.</Note>
           ) : null}
+          {skill.children
+            .filter((child) => child.state === null && child.locks.length > 0)
+            .map((child) => (
+              <Note key={child.path}>
+                {child.label} {lockSentence(child).replace(/^U/, "u")}
+              </Note>
+            ))}
           <ul className={cn(CARD, "m-0 list-none p-1.5")}>
             {skill.children.map((child) => (
               <li key={child.path}>

@@ -40,7 +40,8 @@ export type SkillNode = {
   state: SkillState;
   /** The agent can open it now, or has. */
   reachable: boolean;
-  /** What a locked skill waits for; empty for every other skill. */
+  /** What has to happen before the agent can open it; empty once it can. A skill further in
+   * has them too, though only one whose parent is open counts as locked. */
   locks: readonly SkillLock[];
   tools: TreeTool[];
   children: SkillNode[];
@@ -178,6 +179,7 @@ export function skillTree(input: ContextTreeInput): SkillNode[] {
   const nodes = new Map<string, SkillNode>(
     input.skillPaths.map((path) => {
       const state = skillState(input, path);
+      const linked = input.live.links.some((link) => link.to === path);
       return [path, {
         path,
         label: skillLabel(input, path),
@@ -186,8 +188,11 @@ export function skillTree(input: ContextTreeInput): SkillNode[] {
         icon: input.metadata.get(path)?.icon,
         interactive: input.interactivePaths.has(path),
         state,
-        reachable: isOpened(input.live, path) || input.live.links.some((link) => link.to === path),
-        locks: state === "locked" ? skillLocks(path, input.blueprints, input.agentBlueprint) : [],
+        reachable: isOpened(input.live, path) || linked,
+        locks:
+          input.gatedPaths.has(path) && (state === null || state === "locked") && !linked
+            ? skillLocks(path, input.blueprints, input.agentBlueprint)
+            : [],
         tools: skillTools(input, path),
         children: [],
       }];

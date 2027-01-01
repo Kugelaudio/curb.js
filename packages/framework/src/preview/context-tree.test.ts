@@ -141,7 +141,7 @@ describe("the Context tab's tree", () => {
   it("does not call a skill locked while the agent has not opened the one it sits in", () => {
     const elsewhere = { ...live, path: "/policy-questions", loadedSkills: live.loadedSkills.slice(0, 1) };
     const node = find(skillTree({ ...input, live: elsewhere }), "/claim-status/track-claim");
-    expect(node).toMatchObject({ state: null, reachable: false, locks: [] });
+    expect(node).toMatchObject({ state: null, reachable: false, locks: [{ sentence: "Unlocks once found." }] });
   });
 
   it("names the tool that unlocks a locked skill, and the skill that has it", () => {

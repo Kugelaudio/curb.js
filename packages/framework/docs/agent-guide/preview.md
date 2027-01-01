@@ -68,44 +68,52 @@ conversation to work from.
 
 ## Agent context
 
-The **Context** tab shows what the model gets from your code, live:
+The **Context** tab shows what the model gets from your code, live. It starts
+with an overview:
 
-- **Always available**: the **Instructions** (your `<SystemPrompt>`; the row
-  shows its first sentence and opens it in full, with what Curb adds to every
-  message: the date and time line and, on calls, the rules for phone calls),
-  the agent-wide **Tools**, and the **MCP servers** with their state. A server
-  that needs a sign-in shows **Sign in**; one that could not connect says
+- **Instructions**: your `<SystemPrompt>` by its first sentence. The row opens it
+  in full, with what Curb adds to every message: the date and time line and, on
+  calls, the rules for phone calls.
+- **Blocks the agent itself renders**: a `<Procedure>` or a `<Situation>` as its
+  steps, a `<Handoff>` or `<TransferCallTool>` as the way the call takes: what starts it,
+  who is called and when they are there, and what happens when someone answers
+  or nobody does.
+- **Tools** the agent always has, and the **MCP servers** with their state. A
+  server that needs a sign-in shows **Sign in**; one that could not connect says
   **Not connected** and expands to the error.
-- **Skills**, as the folders they live in: one card for each top-level skill
-  folder. Pressing the card opens the skill. It shows the skill's description
-  and says **In use** (the skill the agent is on), **Read** (in the model's
-  context from earlier) or **Locked** (its route waits for a condition). The
-  skill in use also shows the start of its text. Under that, in the same card,
-  are the skill's own tools, which work only while it is loaded (press one to
-  read and try it), and a line such as **2 skills inside**, which shows the
-  folders nested in it. The line starts open for the skill in use and where a
-  skill inside was read.
+- **Skills**: one card for each top-level skill folder, with its description and
+  its tools. A card names the nested skills the agent opened or just got; the
+  rest wait behind **3 inside**.
 - **Built in**: what the framework adds on its own, such as ending the call or
   opening a skill.
 
-After each message, what entered the agent's view because of it (a skill it
-read, a tool it can call now, changed instructions) carries a **New** mark until
-your next message.
+A card says where the skill stands in the conversation, and says nothing while
+there is nothing to say:
 
-Clicking a skill opens its page beside the conversation: its instructions, its
-documents, its tools and, for a locked skill, when your agent can open it. The
-page of the skill the agent is on is the conversation's own: exactly what the
+- **In use**: the skill the agent is on.
+- **Read earlier**: in the model's context from earlier in the conversation.
+- **Locked**: the agent is at the point where it could open the skill, but a tool
+  or an answer has to come first. Point at it to read which.
+- **Just unlocked**: it opened up after your last message.
+
+A skill behind a fact the conversation starts with, such as the caller's number,
+is not locked, and neither is one the agent reaches by opening the skill around
+it.
+
+After each message, a tool the agent can call now and could not before carries a
+**New** mark until your next message.
+
+Pressing a skill opens its page in the same panel. The arrow goes one level up,
+and every part of the path beside it is a link. The page shows the skill's text,
+its procedure, its tools, the skills inside it and the other skills it leads to.
+For a locked skill it shows the tool that unlocks it, ready to try. Long text
+starts folded.
+
+The page of the skill the agent is on is the conversation's own: exactly what the
 model gets, including what the conversation changed (a finished procedure, a
-sign-in, the tools they unlocked). Every other page comes from the preview's
-own copy of the agent, which browsing and test runs use so they never touch the
-conversation, and each page says which it is:
-
-- "In use right now: this is what the model gets": the conversation's page.
-- "In use from earlier": the agent has the skill from earlier in the
-  conversation; the page shows it as written, without the conversation's
-  changes.
-- "Not in use right now": the agent reads the skill when the conversation needs
-  it.
+sign-in, the tools they unlocked). Every other page comes from the preview's own
+copy of the agent, which browsing and test runs use so they never touch the
+conversation.
 
 On a page, a `<Procedure>` renders as a stepper whose button advances it one
 step, the same transition the model would drive. Knowledge (`<Text>`, plain JSX
@@ -128,8 +136,8 @@ arguments it used. **Run** runs the tool's `onSubmit` once with your values,
 exactly as if the model had called it, and shows what it returned, or why it
 failed, and how long it took. The run uses the preview's own copy of the
 agent's state, so it changes neither your agent nor the conversation; from then
-on that skill's page shows the copy, and **Undo last try** on the page takes the
-run back. If the tool's code calls an outside service, that call is real.
+on that skill's page shows the copy, and **Undo** on the page takes the run back.
+If the tool's code calls an outside service, that call is real.
 
 A tool the conversation unlocked cannot be tried, because test runs go to the
 copy, where it is still locked; ask the agent to use it instead.
