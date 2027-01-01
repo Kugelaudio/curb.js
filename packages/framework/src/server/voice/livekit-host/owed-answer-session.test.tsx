@@ -34,6 +34,8 @@ const says = (text: string): AgentRunResponse => ({ text, toolCalls: [] });
 const calls = (name: string, input: Record<string, unknown> = {}): AgentRunResponse => ({ text: "", toolCalls: [{ name, input }] });
 const SKIP = calls("skip_turn", { asked_to_wait: false });
 const ANSWER = says("It ships tomorrow.");
+/** A reply the model is still writing when the caller speaks: its first sentence is out. */
+const UNFINISHED = says("Your order ships tomorrow morning. It is packed and ready to go. And");
 
 /** A voice whose audio starts only once `held` opens. */
 class HeldTTS extends tts.StreamAdapter {
@@ -88,6 +90,7 @@ describe("an answer owed to the caller on the real voice session", { timeout: 30
       const response = await answer(request);
       if (response.text) yield { delta: response.text, text: response.text };
       for (const call of response.toolCalls) yield { type: "tool-input-start", toolName: call.name };
+      if (response === UNFINISHED) await new Promise((_, reject) => request.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
       return response;
     };
     const session = new AgentSession(runtime, answer, { streamLlm });
@@ -164,6 +167,48 @@ describe("an answer owed to the caller on the real voice session", { timeout: 30
       slow.open();
       await waitFor(() => expect(call.replies()).toContain("It ships tomorrow."));
       expect(JSON.stringify(call.requests[3]!.messages)).toContain("they have not heard the result of your last tool call");
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  it.concurrent("is not owed once the caller heard part of a reply the model was still writing", async () => {
+    const call = await setupCall([calls("find_order"), UNFINISHED, SKIP]);
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(call.requests).toHaveLength(2));
+      await sleep(300);
+      await call.callerSays("Okay, thanks.");
+      await waitFor(() => expect(call.requests.length).toBeGreaterThanOrEqual(3));
+      await sleep(300);
+      expect(call.requests).toHaveLength(3);
+      expect(call.session.answerOwed).toBe(false);
+    } finally {
+      await call.cleanup();
+    }
+  });
+
+  // The model keeps silent at the check-in: the caller no longer wants the result.
+  it.concurrent.each(["200", "0"])("is asked for at one check-in only (delay %s)", async (delay) => {
+    const slow = gate();
+    const call = await setupCall([calls("find_order"), SKIP, SKIP, SKIP, SKIP], {
+      lookup: slow.opened,
+      env: { VOICE_SILENCE_FOLLOWUP_MS: delay },
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(call.lookups()).toBe(1));
+      await call.callerSays("Never mind, I don't need it.");
+      await sleep(300);
+      slow.open();
+      await waitFor(() => expect(call.requests.length).toBeGreaterThanOrEqual(5));
+      await sleep(3_000);
+      const owedCheckIns = call.requests.filter((request) => {
+        const last = request.messages.findLast((message) => message.role === "user");
+        return JSON.stringify(last).includes("they have not heard the result of your last tool call");
+      });
+      expect(new Set(owedCheckIns.map((request) => request.messages.filter((message) => message.role === "user").length)).size).toBe(1);
+      expect(call.session.answerOwed).toBe(false);
     } finally {
       await call.cleanup();
     }

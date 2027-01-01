@@ -411,17 +411,21 @@ async function startCascadedCall(
     const from = finalsConsumed;
     const to = finalsSeen - 1;
     if (!typed && !synthetic) finalsConsumed = finalsSeen;
-    // The last turn's reply was cut before any of it was sent: what it answers is still owed. Asked
-    // here, because LiveKit can report that speech done only after this turn has run.
+    // The last turn's reply was cut: what it answers is still owed when none of its audio was
+    // sent. LiveKit may report no item for one cut in its first sentence, and can report that
+    // speech done only after this turn has run, so it is asked here. The session applies it once
+    // that turn, which may still be unwinding, is over.
     const before = turnSpeech;
     turnSpeech = newestSpeech;
-    if (before && before !== turnSpeech && before.interrupted && !replyAudio.sent(before.id)) bundle.session.replyUnheard();
+    const cutReply =
+      before && before !== turnSpeech && before.interrupted ? (replyAudio.sent(before.id) ? "heard" : "unheard") : undefined;
     try {
       yield* bundle.session.runTurnStream(userText, {
         spoken: true,
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
+        ...(cutReply ? { cutReply } : {}),
         // Joins the call's other timing records: same call id and clock (guard-trace.ts).
         ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
