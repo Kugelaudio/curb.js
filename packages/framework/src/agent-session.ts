@@ -167,10 +167,12 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
-  /** A voice host found the last turn's reply cut: whether any of its audio could have reached
-   * the caller ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}). An unheard
-   * reply is recorded as such. Applied when this turn starts, after that one is over. */
-  cutReply?: "heard" | "unheard";
+  /** Asked by this turn as it starts, after the last one is over: a voice host answers whether
+   * any audio of that turn's cut reply could have reached the caller
+   * ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}), and undefined when it
+   * was not cut. An unheard reply is recorded as such. A turn that is dropped while it waits never
+   * asks, so the host does not take it for the last one. */
+  cutReply?: () => "heard" | "unheard" | undefined;
   /** Records when each model request of this turn was sent, answered and said, without
    * any words. Off by default. */
   voiceTrace?: SpeechTrace;
@@ -613,8 +615,9 @@ export class AgentSession {
     }
     this.unsaid = options.unsaid === true;
     // Before anything of this turn: `telling` and `turnFrom` are still the last turn's.
-    if (options.cutReply === "heard") this.replyHeard();
-    else if (options.cutReply === "unheard") {
+    const cutReply = options.cutReply?.();
+    if (cutReply === "heard") this.replyHeard();
+    else if (cutReply === "unheard") {
       this.oweTold();
       this.markUnplayedReply();
     }
