@@ -18,12 +18,17 @@ import type { ReplyLevel } from "./noise-guard.js";
 export type ReplySpeech = {
   readonly id: string;
   readonly chatItems: readonly { readonly id: string }[];
+  /** Set as soon as the speech is to be cut, before its audio is dropped. */
+  readonly interrupted?: boolean;
 };
 
 /** One segment of the agent's audio. */
 type Segment = {
   readonly replyId: string;
   readonly speechId: string | null;
+  /** Whether any of it could have reached the caller: not while the output is paused, and not
+   * when it was cut with nothing played. */
+  reached: boolean;
   /** Set once the output below reports its playout: whether it was cut. */
   interrupted?: boolean;
   /** The loudest speech heard while it played, on a call that measures it. */
@@ -48,8 +53,8 @@ export type ReplyAudio<Speech extends ReplySpeech = ReplySpeech> = {
   interruptedReply(itemId: string): string | null;
   /** The reply of `speechId` whose audio was cut, or null when none of it was cut playing. */
   interruptedSpeech(speechId: string): string | null;
-  /** Whether any audio of `speechId` was sent out. */
-  sent(speechId: string): boolean;
+  /** Whether any audio of `speechId` could have reached the caller. */
+  reached(speechId: string): boolean;
   /** The reply that was playing when LiveKit paused the output, or null when none was. */
   pausedReply(): string | null;
   /** Speech heard over the segment playing now. */
@@ -81,6 +86,8 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
   let anonymous = 0;
   /** What a pause stopped: a segment, or (paused before any audio) the next one to open. */
   let paused: Segment | "next" | null = null;
+  /** Whether the output is paused now: what is sent to it then does not play. */
+  let silent = false;
 
   const openSegment = (): Segment => {
     const speechId = options.currentSpeech() ?? null;
@@ -93,7 +100,7 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
       bySpeech.set(speechId, segments);
       replyId = segments.length === 0 ? speechId : `${speechId}.${segments.length + 1}`;
     }
-    const segment: Segment = { replyId, speechId };
+    const segment: Segment = { replyId, speechId, reached: !silent };
     if (speechId !== null) bySpeech.get(speechId)!.push(segment);
     unfinished.push(segment);
     if (paused === "next") paused = segment;
@@ -125,15 +132,24 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
     }
     override onPlaybackFinished(event: voice.PlaybackFinishedEvent): void {
       const segment = unfinished.shift();
-      if (segment) segment.interrupted = event.interrupted;
+      if (segment) {
+        segment.interrupted = event.interrupted;
+        if (event.interrupted && event.playbackPosition === 0) segment.reached = false;
+      }
       super.onPlaybackFinished(event);
     }
     override pause(): void {
       paused = unfinished[0] ?? "next";
+      silent = true;
       options.paused?.();
       super.pause();
     }
     override resume(): void {
+      silent = false;
+      // LiveKit also resumes just before it drops the audio of a speech it interrupted.
+      for (const segment of unfinished) {
+        if (!speeches.findLast((speech) => speech.id === segment.speechId)?.interrupted) segment.reached = true;
+      }
       options.resumed?.();
       super.resume();
     }
@@ -161,7 +177,7 @@ export function createReplyAudio<Speech extends ReplySpeech = ReplySpeech>(optio
       return speech ? interruptedSpeech(speech.id) : null;
     },
     interruptedSpeech,
-    sent: (speechId) => bySpeech.has(speechId),
+    reached: (speechId) => bySpeech.get(speechId)?.some((segment) => segment.reached) ?? false,
     pausedReply() {
       const reply = paused === null || paused === "next" ? null : paused.replyId;
       paused = null;

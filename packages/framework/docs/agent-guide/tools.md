@@ -160,8 +160,10 @@ The caller hears `say` word for word and the turn ends, with no second model req
   model answers from the results. `end_call` and `skip_turn` are still refused after a line.
 - Words the model wrote in that step are not said, as with every tool call.
 - Build the line from values your code checked. It is the whole reply, in the agent's language.
-- A `confirm` tool's `say` is ignored (the model answers from its result after the yes), and so
-  is `say` on a speech-to-speech agent.
+- A `confirm` tool's line is said after a plain yes ("Yes.", "Ja, bitte."), with no model request.
+  After a yes that says more, or when the step that asked made other calls too, the model answers
+  from the result ([Confirmations](./confirmations.md)).
+- `say` is ignored on a speech-to-speech agent.
 
 ## A skill's tools in `tools.ts`
 
@@ -355,7 +357,8 @@ A caller who speaks before they heard a tool's result keeps it. When a turn that
 by an "okay, I will wait" during a lookup or before any of its reply played, the next `skip_turn`
 is answered with a note that the result is still untold: a model that gave a caller who agreed to
 wait nothing now tells them, and one whose caller asked for quiet skips again and tells them at the
-check-in. That check-in comes even with `VOICE_SILENCE_FOLLOWUP_MS=0`. A `confirm` tool or any
+check-in. That check-in comes even with `VOICE_SILENCE_FOLLOWUP_MS=0`, and only once: a model that
+stays silent there too takes it that the caller no longer wants the result. A `confirm` tool or any
 other call with the same input does not run a second time while its result is being told.
 | `end_call` | only during a live voice call | says its `goodbye` to the caller and hangs up |
 

@@ -236,7 +236,9 @@ edit a frozen project to make it pass.
   and keep the CI rows covering it: pull requests, `main`, and `publish.yml` run the floor
   (Node 22.12), and `compat-nightly.yml` adds Node 24, every major the README promises. Windows runs
   the framework's unit tests at the merge gate (`test.yml`) and its integration tests in
-  `compat-nightly.yml`.
+  `compat-nightly.yml`. A pull request runs that Windows job only when it changes paths, processes
+  or filesystem code, dependencies or CI itself (`windowsNeeded` in `scripts/ci-key.mjs`); other
+  pull requests leave Windows to the push to `main` and to the nightly run.
   What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say

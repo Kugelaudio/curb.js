@@ -169,6 +169,8 @@ export class SilentTTS extends tts.TTS {
   ms = 200;
   /** At `RELAY_VOICE_SAMPLE_RATE`. */
   audio: Int16Array | null = null;
+  /** While set, a line synthesized now makes no audio until this resolves. */
+  hold: Promise<void> | null = null;
   constructor() {
     super(RELAY_VOICE_SAMPLE_RATE, 1, { streaming: false });
   }
@@ -209,8 +211,11 @@ class SilentLine extends tts.ChunkedStream {
     private readonly audio: Int16Array | null,
   ) {
     super(text, silent);
+    this.hold = silent.hold;
   }
+  private readonly hold: Promise<void> | null;
   protected async run(): Promise<void> {
+    await this.hold;
     const samples = (RELAY_VOICE_SAMPLE_RATE * FRAME_MS) / 1000;
     const frames = this.ms / FRAME_MS;
     for (let index = 0; index < frames; index += 1) {
