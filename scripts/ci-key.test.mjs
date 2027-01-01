@@ -216,9 +216,14 @@ test("a pull request runs the Windows job only for a change to paths, processes 
     [`${src}d.tsx`]: "export const D = () => process.env.NAME;",
     [`${src}e.test.ts`]: 'import { mkdtemp } from "node:fs/promises";',
     [`${src}f.test.ts`]: "expect(1).toBe(1);",
+    [`${src}g.ts`]: 'import { connect } from "node:net";',
+    [`${src}h.ts`]: 'import { WebSocketServer } from "ws";',
+    [`${src}i.ts`]: "process.stdout.write(text);",
+    [`${src}j.ts`]: 'const readline = await import("readline/promises");',
+    [`${src}k.ts`]: 'const tty = require("tty");',
   };
   const needed = (...changed) => windowsNeeded(changed, { exists: (file) => file in sources, read: (file) => sources[file] });
-  for (const file of ["a.ts", "b.ts", "c.ts", "e.test.ts", "deleted.ts"]) assert.ok(needed(`${src}${file}`), file);
+  for (const file of ["a.ts", "b.ts", "c.ts", "e.test.ts", "deleted.ts", "g.ts", "h.ts", "i.ts", "j.ts", "k.ts"]) assert.ok(needed(`${src}${file}`), file);
   for (const file of ["d.tsx", "f.test.ts"]) assert.ok(!needed(`${src}${file}`), file);
   for (const file of [
     "package-lock.json",

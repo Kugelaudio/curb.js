@@ -35,7 +35,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles, usesSystem } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles, SYSTEM_API, usesSystem } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -207,9 +207,11 @@ export const WINDOWS_ALWAYS = [
   /^packages\/create-curb\.js\/(?!templates\/)/,
 ];
 
-/** Source that touches paths, processes or the filesystem. */
-const SYSTEM_SOURCE =
-  /["'](node:)?(fs|path|child_process|os|url|process|worker_threads|module)(\/[\w/]+)?["']|process\.(platform|cwd|chdir|execPath|kill|pid|on|once|exit)\b|import\.meta\.(url|dirname|filename)|__dirname|__filename|win32/;
+/** Source that can behave differently by system: what marks a test as such (SYSTEM_API), and the
+ * builtins for files, processes, sockets and terminals imported without `node:`. */
+const SYSTEM_SOURCE = new RegExp(
+  `${SYSTEM_API.source}|["'](child_process|cluster|dgram|dns|fs|http|http2|https|module|net|os|path|process|readline|tls|tty|url|worker_threads)(/[\\w/]+)?["']`,
+);
 
 const FRAMEWORK_CODE = /^packages\/framework\/(src|scripts)\/.*\.(ts|tsx|js|mjs|cjs)$/;
 
@@ -220,7 +222,7 @@ export function windowsNeeded(changed, { exists = existsSync, read = (path) => r
     if (WINDOWS_ALWAYS.some((pattern) => pattern.test(file))) return true;
     if (!FRAMEWORK_CODE.test(file)) return false;
     if (!exists(file)) return true;
-    return /\.test\.tsx?$/.test(file) ? usesSystem(file, read) : SYSTEM_SOURCE.test(read(file));
+    return /\.test\.tsx?$/.test(file) ? usesSystem(file, read) || SYSTEM_SOURCE.test(read(file)) : SYSTEM_SOURCE.test(read(file));
   });
 }
 
