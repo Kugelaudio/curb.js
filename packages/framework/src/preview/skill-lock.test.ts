@@ -60,6 +60,12 @@ describe("a condition on a shared store", () => {
     expect(now(blueprint, { other: false })).toEqual([false, false]);
   });
 
+  it("does not lock what a store that starts filled shows from the start", () => {
+    const blueprint = gate("const available = useStore((state) => state.available);", "available");
+    expect(now(blueprint, { available: true })).toEqual([false, false]);
+    expect(now(blueprint, { available: false })).toEqual([true, true]);
+  });
+
   it.each([
     "const done = useStore((state) => state.items.length > 2);",
     "const done = useStore((state) => isReady(state));",

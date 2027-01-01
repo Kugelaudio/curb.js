@@ -257,4 +257,24 @@ describe("store snapshots (curb say)", () => {
     await cart.callTool("add_item", {});
     expect(agentStoreFlags(cart).items).toBe("set");
   });
+
+  it("counts an unused store with its initial state, and leaves out a name two stores disagree on", async () => {
+    createAgentStore("booking", () => ({ available: true, reviewed: false }));
+    const useVisit = createAgentStore<{ reviewed: boolean; review: () => void }>("visit", (set) => ({
+      reviewed: false,
+      review: () => set({ reviewed: true }),
+    }));
+    function VisitPage() {
+      const review = useVisit((state) => state.review);
+      return <Tool name="review" description="Review the visit." onSubmit={() => (review(), { ok: true })} />;
+    }
+    const visit = new AgentSiteRuntime(() => (
+      <Agent>
+        <VisitPage />
+      </Agent>
+    ));
+    expect(agentStoreFlags(visit)).toMatchObject({ available: true, reviewed: false });
+    await visit.callTool("review", {});
+    expect(agentStoreFlags(visit)).not.toHaveProperty("reviewed");
+  });
 });
