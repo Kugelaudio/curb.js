@@ -7,7 +7,7 @@ import type { AgentAssistantMessage } from "../llm/types.js";
 import { preloadPublicMarkdown } from "../public-context.js";
 import type { ToolDefinition } from "../types.js";
 import { AgentGraphDialog } from "./agent-graph.js";
-import { agentOutline } from "./agent-outline.js";
+import { agentOutline, outlineNow } from "./agent-outline.js";
 import { agentName } from "./agent-sphere.js";
 import { skillPage, useNewSinceLastMessage } from "./agent-view.js";
 import { ContextColumn, ContextColumnLayout } from "./context-column.js";
@@ -19,7 +19,6 @@ import {
   isMcpTool,
   mcpGroups,
   skillLabel,
-  skillTools,
   skillTrail,
   skillTree,
   unlockToolsOf,
@@ -149,6 +148,8 @@ function App() {
   // The server describes the active agent (its skills, their source, its preview hints); the
   // page never imports the project's agent modules, which run on the server, under Node.
   const outline = useMemo(() => (activeAgent ? agentOutline(activeAgent) : null), [activeAgent]);
+  // Apart from `outline`, whose identity the routing effects follow.
+  const current = useMemo(() => (outline ? outlineNow(outline, state.storeFlags) : null), [outline, state.storeFlags]);
 
   useEffect(() => {
     setInput("");
@@ -278,7 +279,7 @@ function App() {
 
   if (state.unavailable) return <AgentUnavailable {...state.unavailable} />;
 
-  if (!context || !activeAgent || !outline) {
+  if (!context || !activeAgent || !outline || !current) {
     return <PreviewLoading connected={state.connected} />;
   }
 
@@ -286,8 +287,8 @@ function App() {
     live: context,
     skillPaths: outline.skillPaths,
     metadata: outline.skillMetadata,
-    blueprints: outline.blueprints,
-    agentBlueprint: outline.agentBlueprint,
+    blueprints: current.blueprints,
+    agentBlueprint: current.agentBlueprint,
     interactivePaths: outline.interactivePaths,
     gatedPaths: outline.gatedPaths,
     newLinkPaths: new Set(changes?.links),
@@ -384,8 +385,7 @@ function App() {
                 <SkillPageView
                   trail={sheetTrail}
                   page={sheetPage?.context ?? null}
-                  blueprint={outline.blueprints.get(sheetPath) ?? null}
-                  sourceToolNames={skillTools(treeInput, sheetPath).map((tool) => tool.name)}
+                  blueprint={current.blueprints.get(sheetPath) ?? null}
                   newToolNames={treeInput.newToolNames}
                   untryable={sheetPage?.untryable ?? new Set()}
                   unlockTools={unlockToolsOf(treeInput, skills, sheetPath)}
@@ -516,8 +516,8 @@ function App() {
         open={view.overlay?.kind === "graph"}
         onOpenChange={(open) => (open ? undefined : closeOverlay())}
         context={context}
-        blueprints={outline.blueprints}
-        agentBlueprint={outline.agentBlueprint}
+        blueprints={current.blueprints}
+        agentBlueprint={current.agentBlueprint}
         skillMetadata={outline.skillMetadata}
         interactivePaths={outline.interactivePaths}
         gatedPaths={outline.gatedPaths}

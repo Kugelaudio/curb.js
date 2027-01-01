@@ -36,45 +36,50 @@ export function lockSentence(skill: Pick<SkillNode, "locks">): string {
   return skill.locks[0]?.sentence ?? "Unlocks later in the conversation.";
 }
 
-/** Where a skill stands in the conversation. A locked one says what it waits for on hover;
- * a screen reader hears it with the label. */
+const STATUS = "flex shrink-0 items-center gap-1.5 text-[0.78rem] whitespace-nowrap text-muted-foreground";
+
+/** Where a skill stands in the conversation. */
 export function SkillStatus({ id, skill }: { id?: string; skill: SkillNode }) {
-  const look = "flex shrink-0 items-center gap-1.5 text-[0.78rem] whitespace-nowrap text-muted-foreground";
   switch (skill.state) {
     case null:
       return null;
     case "in-use":
       return (
-        <span id={id} className={look}>
+        <span id={id} className={STATUS}>
           <span className="size-[7px] rounded-full bg-success" aria-hidden="true" />
           In use
         </span>
       );
     case "read":
       return (
-        <span id={id} className={look}>
+        <span id={id} className={STATUS}>
           Read earlier
         </span>
       );
     case "unlocked":
       return (
-        <span id={id} className={cn(look, "rounded-full bg-skill/10 px-2.5 py-0.5 font-medium text-skill")}>
+        <span id={id} className={cn(STATUS, "rounded-full bg-skill/10 px-2.5 py-0.5 font-medium text-skill")}>
           <LockOpenIcon className="size-3.5" aria-hidden="true" />
           Just unlocked
         </span>
       );
     case "locked":
-      return (
-        <Tooltip>
-          <TooltipTrigger render={<span id={id} className={cn(look, "cursor-help hover:text-foreground")} />}>
-            <LockIcon className="size-3.5" aria-hidden="true" />
-            Locked
-            <span className="sr-only">. {lockSentence(skill)}</span>
-          </TooltipTrigger>
-          <TooltipContent>{lockSentence(skill)}</TooltipContent>
-        </Tooltip>
-      );
+      return <LockedStatus id={id} hint={lockSentence(skill)} />;
   }
+}
+
+/** "Locked", with the reason on hover; a screen reader hears it with the label. */
+export function LockedStatus({ id, hint }: { id?: string; hint: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span id={id} className={cn(STATUS, "cursor-help hover:text-foreground")} />}>
+        <LockIcon className="size-3.5" aria-hidden="true" />
+        Locked
+        <span className="sr-only">. {hint}</span>
+      </TooltipTrigger>
+      <TooltipContent>{hint}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 /** Names shown on hover before "and N more". */
@@ -163,7 +168,7 @@ export function SkillRow({ skill, onOpen, onTry }: RowProps & { skill: SkillNode
       </div>
       {showsTools ? (
         <div className="pt-0.5 pr-2 pb-2 pl-[30px]" role="group" aria-label={`Tools of ${skill.label}`}>
-          <ToolButtons tools={skill.tools} opened={isOpened(skill)} onTry={onTry} />
+          <ToolButtons tools={skill.tools} onOpen={onOpen} onTry={onTry} />
         </div>
       ) : null}
       <NestedSkills skill={skill} onOpen={onOpen} onTry={onTry} className="ml-3" />
@@ -171,25 +176,25 @@ export function SkillRow({ skill, onOpen, onTry }: RowProps & { skill: SkillNode
   );
 }
 
-/** The agent has read the skill, so a tool it still lacks waits for something. */
-export function isOpened(skill: Pick<SkillNode, "state">): boolean {
-  return skill.state === "in-use" || skill.state === "read";
+/** What a locked tool says on hover. */
+export function lockedToolHint(sentence: string): string {
+  return `${sentence} The agent cannot use this tool until then.`;
 }
 
 /** Beyond this many, the rest of the tools wait behind "N more". */
 const TOOLS_SHOWN = 6;
 
-/** Tools as buttons: pressing one opens it to read and try. The description is in the
- * tooltip and the Try dialog. */
+/** Tools as buttons: pressing one opens it to read and try, its description is in the tooltip.
+ * A locked one says what it waits for instead, and opens its skill's page. */
 export function ToolButtons({
   tools,
-  opened = false,
+  onOpen,
   onTry,
   fallbackIcon = WrenchIcon,
 }: {
   tools: readonly TreeTool[];
-  /** The agent is past opening what holds these: one without a definition is not there yet. */
-  opened?: boolean;
+  /** Open a locked tool's skill; absent where the tools belong to none. */
+  onOpen?: (path: string) => void;
   onTry: (tool: TreeTool) => void;
   fallbackIcon?: typeof WrenchIcon;
 }) {
@@ -204,8 +209,8 @@ export function ToolButtons({
         <ToolButton
           key={tool.name}
           tool={tool}
-          waits={opened && !tool.definition}
           icon={resolveIcon(tool.icon) ?? fallbackIcon}
+          onOpen={onOpen}
           onTry={onTry}
         />
       ))}
@@ -220,24 +225,26 @@ export function ToolButtons({
 
 function ToolButton({
   tool,
-  waits,
   icon,
+  onOpen,
   onTry,
 }: {
   tool: TreeTool;
-  waits: boolean;
   icon: typeof WrenchIcon;
+  onOpen?: (path: string) => void;
   onTry: (tool: TreeTool) => void;
 }) {
-  const Icon = waits ? LockIcon : icon;
-  const description = waits ? "The agent gets this tool later in the skill." : tool.description;
+  const { lock, skillPath } = tool;
+  const Icon = lock ? LockIcon : icon;
+  const description = lock ? lockedToolHint(lock.sentence) : tool.description;
+  const opensSkill = lock && onOpen && skillPath ? () => onOpen(skillPath) : null;
   const props = {
     variant: "outline",
     size: "xs",
-    className: cn("max-w-full", waits && "border-dashed text-muted-foreground"),
-    "aria-label": `Try ${tool.name}${tool.isNew ? ", new" : waits ? ", not available yet" : ""}`,
-    "aria-haspopup": "dialog",
-    onClick: () => onTry(tool),
+    className: cn("max-w-full", lock && "border-dashed text-muted-foreground"),
+    "aria-label": lock ? `${tool.name}, locked. ${lock.sentence}` : `Try ${tool.name}${tool.isNew ? ", new" : ""}`,
+    "aria-haspopup": opensSkill ? undefined : "dialog",
+    onClick: opensSkill ?? (() => onTry(tool)),
   } as const;
   const content = (
     <>

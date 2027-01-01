@@ -51,16 +51,47 @@ export type SkillBlueprint = {
 
 /**
  * Does a section only exist once something happened in the conversation? Steps of a
- * procedure after the first, its result, and a condition on a name the conversation changes
- * do. A repeated section (`.map`), the first step, and a condition on a fact the
- * conversation starts with do not: nothing has to happen first.
+ * procedure after the first, its result, and a side of a condition that is not shown at the
+ * start do. A repeated section (`.map`), the first step, the side the conversation starts on
+ * and a condition on a fact do not: nothing has to happen first.
  */
 export function sectionWaits(block: BlueprintNode, section: BlueprintSection, state?: SkillStateNames): boolean {
   if (section.unreachable) return false;
   if (block.relation === "each") return false;
   if (block.relation === "sequence") return block.sections?.[0] !== section;
-  if (section.polarity && state) return changingNamesIn(block.label, state).length > 0;
-  return true;
+  if (!section.polarity || !state) return true;
+  const names = changingNamesIn(block.label, state);
+  if (names.length === 0) return false;
+  const holds = state.holdsAtStart(block.label);
+  if (holds !== undefined) return holds !== (section.polarity === "positive");
+  // Not known from the source. A section with the tool that moves the condition on is where it
+  // starts: nothing else could get the conversation there.
+  const movedBy = new Set(names.flatMap((name) => state.setBy.get(name) ?? []));
+  return !hasTool(section.children, movedBy);
+}
+
+function hasTool(nodes: readonly BlueprintNode[], names: ReadonlySet<string>): boolean {
+  return nodes.some(
+    (node) =>
+      (node.kind === "tool" && names.has(node.label)) ||
+      hasTool(node.children, names) ||
+      (node.sections ?? []).some((section) => hasTool(section.children, names)),
+  );
+}
+
+/** What each tool's source says it is for, where that is plain text: known before the tool is
+ * in the agent's context. */
+export function toolDescriptions({ nodes }: SkillBlueprint): Map<string, string> {
+  const descriptions = new Map<string, string>();
+  const collect = (candidates: readonly BlueprintNode[]) => {
+    for (const node of candidates) {
+      if (node.kind === "tool" && node.description) descriptions.set(node.label, node.description);
+      collect(node.children);
+      for (const section of node.sections ?? []) collect(section.children);
+    }
+  };
+  collect(nodes);
+  return descriptions;
 }
 
 /**
@@ -265,6 +296,10 @@ function walk(node: AstNode, out: BlueprintNode[], source: string): void {
           const to = attr(node, "path", source);
           if (to) blueprintNode.to = to;
           const description = attr(node, "description", source);
+          if (description) blueprintNode.description = description;
+        }
+        if (kind === "tool") {
+          const description = literalText(attrNodeOf(node, "description"));
           if (description) blueprintNode.description = description;
         }
         // Prose affordances carry their literal/`{expr}` structure so the
@@ -500,6 +535,14 @@ function literalValue(expression: AstNode | undefined): string | null {
     default:
       return null;
   }
+}
+
+/** The text of a string or a template without holes; null for anything computed. */
+function literalText(node: AstNode | null): string | null {
+  if (node?.type === "StringLiteral") return node.value as string;
+  if (node?.type !== "TemplateLiteral" || (node.expressions as AstNode[]).length > 0) return null;
+  const [text] = node.quasis as AstNode[];
+  return ((text?.value as { cooked?: string } | undefined)?.cooked ?? "").replace(/\s+/g, " ").trim();
 }
 
 /** Child text of an element, keeping expression SOURCE (for skill labels). */

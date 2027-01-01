@@ -140,6 +140,36 @@ export function snapshotAgentStores(runtime: { readonly info: AgentInfoStore }):
   return { stores, skipped };
 }
 
+/** What a page may know of a store field: a boolean as it is, of anything else only whether
+ * there is something in it. */
+export type StoreFlag = boolean | "set" | "empty";
+
+/**
+ * The fields of every store a runtime has created, by field name, without their contents: the
+ * preview tells from it which conditions in a skill's source are met, and its page may be
+ * public. A field name two stores disagree on is left out.
+ */
+export function agentStoreFlags(runtime: { readonly info: AgentInfoStore }): Record<string, StoreFlag> {
+  const flags = new Map<string, StoreFlag | null>();
+  for (const api of storesByRuntime.get(runtime.info)?.values() ?? []) {
+    for (const [field, value] of Object.entries(api.getState() as Record<string, unknown>)) {
+      if (typeof value === "function") continue;
+      const flag = storeFlag(value);
+      flags.set(field, flags.has(field) && flags.get(field) !== flag ? null : flag);
+    }
+  }
+  return Object.fromEntries([...flags].filter((entry): entry is [string, StoreFlag] => entry[1] !== null));
+}
+
+function storeFlag(value: unknown): StoreFlag {
+  if (typeof value === "boolean") return value;
+  const empty =
+    !value ||
+    (Array.isArray(value) && value.length === 0) ||
+    ((value instanceof Set || value instanceof Map) && value.size === 0);
+  return empty ? "empty" : "set";
+}
+
 /**
  * Put saved store data back into a runtime, creating any store its components have not used
  * yet from its definition. Returns the keys no `createAgentStore` defines any more (renamed or

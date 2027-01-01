@@ -1,5 +1,6 @@
 import { blockComponentNames } from "../blocks/registry.js";
 import type { PreviewAgent } from "../server/protocol.js";
+import type { StoreFlags } from "./skill-state.js";
 import { parseSkillBlueprint, skillLinkAvailability, type SkillBlueprint } from "./skill-blueprint.js";
 
 /**
@@ -67,5 +68,17 @@ export function agentOutline(agent: PreviewAgent): AgentOutline {
     ),
     suggestedPrompts: agent.preview.suggestedPrompts ?? [],
     chatPlaceholder: agent.preview.chatPlaceholder ?? "Message your agent…",
+  };
+}
+
+/** The outline with its conditions read against what the shared stores hold now, so a tool
+ * whose condition is met no longer counts as locked. */
+export function outlineNow(outline: AgentOutline, flags: StoreFlags): AgentOutline {
+  const now = (blueprint: SkillBlueprint): SkillBlueprint =>
+    blueprint.state ? { ...blueprint, state: blueprint.state.withStore(flags) } : blueprint;
+  return {
+    ...outline,
+    blueprints: new Map([...outline.blueprints].map(([path, blueprint]) => [path, now(blueprint)])),
+    agentBlueprint: now(outline.agentBlueprint),
   };
 }

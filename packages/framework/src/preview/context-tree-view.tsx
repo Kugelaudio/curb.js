@@ -21,7 +21,6 @@ import {
   CardIcon,
   FOCUS_RING,
   InsideButton,
-  isOpened,
   NestedSkills,
   skillIcon,
   SkillStatus,
@@ -276,7 +275,7 @@ function SkillCard({
       </div>
       {skill.tools.length > 0 && !locked ? (
         <div className="skill-tools" data-nests={nests ? "" : undefined} role="group" aria-label={`Tools of ${skill.label}`}>
-          <ToolButtons tools={skill.tools} opened={isOpened(skill)} onTry={onTry} />
+          <ToolButtons tools={skill.tools} onOpen={onOpen} onTry={onTry} />
         </div>
       ) : null}
       <NestedSkills skill={skill} onOpen={onOpen} onTry={onTry} className="mr-2 mb-2 ml-7" />

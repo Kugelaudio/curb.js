@@ -1,8 +1,8 @@
 import type { McpServerSummary } from "../mcp/manager.js";
 import type { CompiledContext, ToolDefinition } from "../types.js";
 import { staticToolCalls } from "./agent-graph-model.js";
-import type { SkillBlueprint } from "./skill-blueprint.js";
-import { skillLocks, type SkillLock } from "./skill-lock.js";
+import { toolDescriptions, type SkillBlueprint } from "./skill-blueprint.js";
+import { skillLocks, toolLocks, type SkillLock } from "./skill-lock.js";
 
 /**
  * The Context tab as a tree that mirrors `src/agent/`: what the agent module declares is
@@ -26,6 +26,8 @@ export type TreeTool = {
   skillPath?: string;
   /** The compiled definition, when the conversation's context has the tool right now. */
   definition?: ToolDefinition;
+  /** What has to happen before the agent can call it, when something does and has not yet. */
+  lock?: SkillLock;
   /** The agent could not call it before the caller's last message. */
   isNew: boolean;
 };
@@ -98,24 +100,27 @@ export function skillLabel(input: Pick<ContextTreeInput, "live" | "metadata">, p
   );
 }
 
-/** Tool rows from the names a source states plus the compiled tools the context has now:
+/** Tool rows from what a source states plus the compiled tools the context has now:
  * source order first, then compiled tools the source did not name. */
 function treeTools(
-  staticNames: readonly string[],
+  blueprint: SkillBlueprint | undefined,
   compiled: readonly ToolDefinition[],
   newToolNames: ReadonlySet<string>,
   skillPath?: string,
 ): TreeTool[] {
   const byName = new Map(compiled.map((tool) => [tool.name, tool]));
-  const names = [...new Set([...staticNames.filter(isStaticToolName), ...compiled.map((tool) => tool.name)])];
+  const described = blueprint ? toolDescriptions(blueprint) : null;
+  const locks = blueprint ? toolLocks(skillPath ?? null, blueprint) : null;
+  const names = [...new Set([...staticToolCalls(blueprint ?? null).filter(isStaticToolName), ...compiled.map((tool) => tool.name)])];
   return names.map((name) => {
     const definition = byName.get(name);
     return {
       name,
-      description: definition?.description,
+      description: definition?.description ?? described?.get(name),
       icon: definition?.icon,
       skillPath,
       definition,
+      lock: definition ? undefined : locks?.get(name),
       isNew: newToolNames.has(name),
     };
   });
@@ -126,7 +131,7 @@ function treeTools(
 export function alwaysAvailableTools(input: ContextTreeInput): TreeTool[] {
   const shownByBlocks = new Set(input.live.agentBlocks?.flatMap((block) => block.claimedTools ?? []));
   const compiled = input.live.tools.filter((tool) => tool.scope === "global" && !isMcpTool(tool));
-  return treeTools(staticToolCalls(input.agentBlueprint), compiled, input.newToolNames).filter(
+  return treeTools(input.agentBlueprint, compiled, input.newToolNames).filter(
     (tool) => !shownByBlocks.has(tool.name),
   );
 }
@@ -136,7 +141,7 @@ export function skillTools(input: ContextTreeInput, path: string): TreeTool[] {
   const compiled = input.live.tools.filter(
     (tool) => tool.scope === "page" && tool.skillPath === path && !isMcpTool(tool),
   );
-  return treeTools(staticToolCalls(input.blueprints.get(path) ?? null), compiled, input.newToolNames, path);
+  return treeTools(input.blueprints.get(path), compiled, input.newToolNames, path);
 }
 
 function isOpened(live: CompiledContext, path: string): boolean {
@@ -153,7 +158,8 @@ export function skillState(input: ContextTreeInput, path: string): SkillState {
   if (!input.gatedPaths.has(path)) return null;
   if (input.live.links.some((link) => link.to === path)) return input.newLinkPaths.has(path) ? "unlocked" : null;
   const parent = parentPath(path, new Set(input.skillPaths));
-  return parent === null || isOpened(input.live, parent) ? "locked" : null;
+  if (parent !== null && !isOpened(input.live, parent)) return null;
+  return skillLocks(path, input.blueprints, input.agentBlueprint).length > 0 ? "locked" : null;
 }
 
 /** The skill a path sits under, as its folder does: the nearest folder above it that has a

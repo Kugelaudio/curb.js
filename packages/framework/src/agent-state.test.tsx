@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { restoreAgentStores, snapshotAgentStores } from "./agent-state.js";
+import { agentStoreFlags, restoreAgentStores, snapshotAgentStores } from "./agent-state.js";
 import { AgentSiteRuntime, Agent, Text, Tool, createAgentStore, useRouter } from "./index.js";
 
 /** One module-level definition — state and actions together, Zustand-style.
@@ -241,5 +241,18 @@ describe("store snapshots (curb say)", () => {
       "no-such-store",
     ]);
     expect(snapshotAgentStores(stamp).stores.cart).toEqual({ values: { items: 1 } });
+  });
+
+  it("tells a page whether a field is set, never what it holds", async () => {
+    const stamp = new AgentSiteRuntime(stampSite);
+    const flags = agentStoreFlags(stamp);
+    expect(flags).toEqual({ label: "set", note: "set" });
+    await stamp.callTool("update_stamp", {});
+    expect(agentStoreFlags(stamp)).toEqual({ label: "set", note: "empty", at: "set" });
+
+    const cart = buildRuntime();
+    expect(agentStoreFlags(cart).items).toBe("empty");
+    await cart.callTool("add_item", {});
+    expect(agentStoreFlags(cart).items).toBe("set");
   });
 });
