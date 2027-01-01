@@ -7,12 +7,13 @@ import type { ProcedurePayload } from "./definition.js";
  * completed steps, the current step's body text visible, locked steps shown
  * as muted upcoming titles (their body is hidden — the model can't see it yet
  * either). The advance tool renders as the current step's own "Next step"
- * button. Styles: `.ctx-procedure*` in the preview stylesheet.
+ * button, where a test run can show its result. Styles: `.ctx-procedure*` in the preview stylesheet.
  */
 export function ProcedureBlockPreview({ payload, api }: BlockPreviewProps<ProcedurePayload>) {
   const advanceError = payload.advanceToolName
     ? api.toolErrors[payload.advanceToolName]
     : undefined;
+  const { onToolSubmit } = api;
   return (
     <section className="ctx-procedure" aria-label={payload.title}>
       <p className="ctx-procedure-title">{payload.title}</p>
@@ -27,12 +28,12 @@ export function ProcedureBlockPreview({ payload, api }: BlockPreviewProps<Proced
               {step.status === "current" && step.text ? (
                 <p className="ctx-procedure-step-text">{step.text}</p>
               ) : null}
-              {step.status === "current" && payload.advanceToolName ? (
+              {step.status === "current" && payload.advanceToolName && onToolSubmit ? (
                 <>
                   <button
                     type="button"
                     className="ctx-procedure-next"
-                    onClick={() => void api.onToolSubmit(payload.advanceToolName!, {})}
+                    onClick={() => void onToolSubmit(payload.advanceToolName!, {})}
                   >
                     Next step
                   </button>
