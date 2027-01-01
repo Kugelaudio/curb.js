@@ -21,9 +21,11 @@ const SKIP_FOLLOWUP_MS = 2500;
 const ASKED_TO_WAIT_FOLLOWUP_MS = 15_000;
 
 /** How long a call waits after a skipped turn before it checks in: `VOICE_SILENCE_FOLLOWUP_MS`
- * when set, else 2.5 s, and at least 15 s when the caller asked for time. 0 turns it off. */
-export function skipFollowupDelayMs(env: Env, askedToWait: boolean): number {
-  const delayMs = Number(env.VOICE_SILENCE_FOLLOWUP_MS ?? SKIP_FOLLOWUP_MS);
+ * when set, else 2.5 s, and at least 15 s when the caller asked for time. 0 turns it off, except
+ * while an answer is `owed`: that is not a check-in the caller can do without. */
+export function skipFollowupDelayMs(env: Env, askedToWait: boolean, owed = false): number {
+  let delayMs = Number(env.VOICE_SILENCE_FOLLOWUP_MS ?? SKIP_FOLLOWUP_MS);
+  if (owed && delayMs <= 0) delayMs = SKIP_FOLLOWUP_MS;
   return askedToWait && delayMs > 0 ? Math.max(delayMs, ASKED_TO_WAIT_FOLLOWUP_MS) : delayMs;
 }
 

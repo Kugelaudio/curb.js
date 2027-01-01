@@ -346,6 +346,13 @@ versions of them:
 |---|---|---|
 | `read_skill` | whenever the current context has skill links | loads a skill's instructions and tools |
 | `skip_turn` | always, except on an agent with `s2s` | ends the turn with no reply at all ("hold on", the user thinking out loud). On a call, a quiet caller hears a check-in after 2.5 s, or 15 s when `asked_to_wait` is true |
+
+A caller who speaks before they heard a tool's result keeps it. When a turn that ran a tool is cut,
+by an "okay, I will wait" during a lookup or before any of its reply played, the next `skip_turn`
+is answered with a note that the result is still untold: a model that gave a caller who agreed to
+wait nothing now tells them, and one whose caller asked for quiet skips again and tells them at the
+check-in. That check-in comes even with `VOICE_SILENCE_FOLLOWUP_MS=0`. A `confirm` tool or any
+other call with the same input does not run a second time while its result is being told.
 | `end_call` | only during a live voice call | says its `goodbye` to the caller and hangs up |
 
 `end_call` is the one to know about when you write a voice agent's prompts.

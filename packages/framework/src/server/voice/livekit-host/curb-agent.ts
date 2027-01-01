@@ -275,7 +275,7 @@ export class CurbVoiceAgent extends voice.Agent {
               controller.enqueue(event.delta);
             }
             reportTurnEvent(reporter, event);
-            if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) {
+            if (event.type === "tool" && event.ok && event.toolCall.name === SKIP_TURN_TOOL_NAME) {
               skipped = { askedToWait: event.toolCall.input.asked_to_wait === true };
             }
           }

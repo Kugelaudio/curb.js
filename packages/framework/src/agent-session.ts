@@ -75,6 +75,17 @@ export const GREETING_STAYS_OPEN =
 const WAITS_FOR_ANSWER =
   "Not run: the caller has not answered what the previous tool offered. Call this after they have answered.";
 
+/** The answer to a skip_turn while an answer is owed: a tool ran, and its turn was cut before the
+ * caller heard the result, so "okay, I will wait" must not end it. Given once a turn: a caller
+ * who asked for quiet still gets it from a second skip_turn. */
+function answerStillOwed(calls: readonly AgentToolCallRecord[]): string {
+  const names = [...new Set(calls.map((call) => call.name))].join(", ");
+  return `Not run yet: the caller has not heard the result of ${names}. Read their last words again. If they asked you for silence, or for a moment because something else needs them, or no longer want the result, call skip_turn again and write nothing at all: no acknowledgement. If they only agreed to wait for it ("okay", "sure", "I'll wait"), they are waiting for you: tell them the result now, without calling the tool again.`;
+}
+
+/** The answer to a repeat of a call whose result is still owed. */
+const ALREADY_RAN = "Not run: this call already ran and the caller has not heard its result, which is above. Tell them that result.";
+
 /** What two sources want said at the end of one turn, in order. */
 function joinLines(first: string | undefined, second: string | undefined): string | undefined {
   return first === undefined ? second : second === undefined ? first : `${first} ${second}`;
@@ -222,6 +233,16 @@ export class AgentSession {
   /** The caller spoke over a read-back before the host reported it: the host's cut report
    * for it is still to come, and it is about a reply the conversation moved past. */
   private lateCutReport = false;
+  /** Tool calls that ran in a turn cut before the caller heard their result. */
+  private owed: AgentToolCallRecord[] = [];
+  /** The tool calls the newest reply answers: owed again when none of it is heard. */
+  private answered: AgentToolCallRecord[] = [];
+  /** The tool calls the running turn ran. */
+  private turnRan: AgentToolCallRecord[] = [];
+  /** The running turn had a skip_turn refused for an owed answer. */
+  private refusedSkip = false;
+  /** The running turn's input is the framework's own, such as the check-in after a silence. */
+  private syntheticTurn = false;
 
   constructor(runtime: AgentSiteRuntime, llm: AgentLlmClient, options: AgentSessionOptions = {}) {
     this.runtime = runtime;
@@ -316,6 +337,8 @@ export class AgentSession {
     this.endedOnFallbackLine = false;
     this.pending = null;
     this.lateCutReport = false;
+    this.owed = [];
+    this.answered = [];
     this.blocks = openBlockSessions(this.runtime);
     this.skill = { path: "", title: "" };
     this.notify();
@@ -333,6 +356,8 @@ export class AgentSession {
     if (this.turns.running) return;
     this.pending = pending ? { ...pending, heldAt: this.arrivals, heardAt: this.arrivals } : null;
     this.lateCutReport = false;
+    this.owed = [];
+    this.answered = [];
     this.setMessages([...messages]);
   }
 
@@ -564,6 +589,10 @@ export class AgentSession {
       yield { type: "error", error: { kind: "failed", message } };
     }
     this.unsaid = options.unsaid === true;
+    this.answered = [];
+    this.turnRan = [];
+    this.refusedSkip = false;
+    this.syntheticTurn = options.kind === "synthetic";
     this.blocks.turnStarted();
     const greets = options.kind === "synthetic" && this.inboundOpening();
     const newest = this.conversation.at(-1);
@@ -736,6 +765,8 @@ export class AgentSession {
         // interrupted-reply reconcile can find it.
         controller.abort();
         if (unrecorded) messages = this.keepSpokenText(messages, speech.stepText);
+        // Cancelled, not failed: nobody has told the caller what ran.
+        if (!failure) this.owed = [...this.owed, ...this.turnRan];
       }
       // Whatever this turn said so far is in the transcript.
       if (speech.reply) this.endedOnFallbackLine = false;
@@ -751,10 +782,16 @@ export class AgentSession {
       unanswered = { kind, message: detail };
     }
     if (!unanswered) {
+      if (settled && speech.reply) {
+        this.answered = [...this.owed, ...this.turnRan];
+        this.owed = [];
+      }
       if (settled) this.blocks.turnEnded();
       return { reply: speech.reply };
     }
 
+    // The caller is told the turn failed: that is the answer they get.
+    this.owed = [];
     // The blocks hear of every turn without a reply, a failure, an empty reply or the step limit
     // alike, and one may act on it: often enough in a row, `<Handoff>` has a person take over
     // instead of another apology.
@@ -961,10 +998,6 @@ export class AgentSession {
       return { record, published: asks ? { ...record, invalid: heldMark() } : record };
     });
     const toolCalls = planned.map((call) => call.published);
-    // skip_turn ends the turn here, whatever else the model queued, and so does an end_call
-    // that runs below.
-    const staysSilent = planned.some(({ record }) => record.name === SKIP_TURN_TOOL_NAME && !record.invalid);
-
     let next = messages;
     const assistantAt = next.length;
     if ((said && !this.unsaid) || toolCalls.length > 0) {
@@ -1002,9 +1035,11 @@ export class AgentSession {
       // tool is known or unknown, and asks the caller or not, only now. The
       // record says how the call ended (refused, held, run); rewind reads it.
       const confirms = this.runtime.confirms(toolCall.name);
+      const owedRefusal = toolCall.invalid ? undefined : this.owedRefusal(toolCall);
       const refusal = toolCall.invalid
         ? undefined
-        : (this.refusal(toolCall.name, asksCaller, greets, held, say) ??
+        : (owedRefusal ??
+          this.refusal(toolCall.name, asksCaller, greets, held, say) ??
           (toolCall.name === END_CALL_TOOL_NAME && failed.length > 0 ? callStaysOpenAfter(failed) : undefined));
       if (refusal) toolCall = { ...toolCall, invalid: refusal };
       let outcome: ToolCallOutcome;
@@ -1022,9 +1057,10 @@ export class AgentSession {
         asksFirst = hold.held !== undefined;
       } else {
         ({ outcome, durationMs, skill } = await this.executeToolCall(toolCall));
+        this.noteRun(toolCall);
       }
       const ok = outcome.result.ok !== false;
-      if (!ok && !asksFirst && refusal !== WAITS_FOR_ANSWER) broke = true;
+      if (!ok && !asksFirst && refusal !== WAITS_FOR_ANSWER && !owedRefusal) broke = true;
       if (!ok && toolCall.name !== END_CALL_TOOL_NAME && !failed.includes(toolCall.name)) failed.push(toolCall.name);
       // Refused (invalid input, CALL_STAYS_OPEN, GREETING_STAYS_OPEN, or a call of its step that
       // failed), an end_call hung up nothing and says nothing.
@@ -1052,6 +1088,9 @@ export class AgentSession {
 
     if (broke) say = undefined;
 
+    // skip_turn ends the turn, whatever else the model queued, unless it was refused.
+    const staysSilent = ran.some(({ toolCall }) => toolCall.name === SKIP_TURN_TOOL_NAME && !toolCall.invalid);
+
     // Ends the turn loop immediately even if the model queued other tool
     // calls alongside skip_turn/end_call — every queued call still ran above
     // (so tool_use/tool_result pairing holds), the turn just does not continue
@@ -1064,6 +1103,31 @@ export class AgentSession {
       ...(goodbye ? { goodbye } : {}),
       ...(say ? { say } : {}),
     };
+  }
+
+  /** Why `toolCall` must not run while an answer is owed, or undefined. */
+  private owedRefusal(toolCall: AgentToolCallRecord): string | undefined {
+    if (this.owed.length === 0) return undefined;
+    if (toolCall.name === SKIP_TURN_TOOL_NAME) {
+      if (this.refusedSkip) return undefined;
+      this.refusedSkip = true;
+      return answerStillOwed(this.owed);
+    }
+    // Only where the caller asked for nothing new: they may want something checked again.
+    if (!this.refusedSkip && !this.syntheticTurn) return undefined;
+    const key = callKey(toolCall.name, toolCall.input);
+    return this.owed.some((call) => callKey(call.name, call.input) === key) ? ALREADY_RAN : undefined;
+  }
+
+  /** Keep a call that ran, whose result the caller is to hear; the framework's own tools have none. */
+  private noteRun(toolCall: AgentToolCallRecord): void {
+    if (toolCall.invalid || this.runtime.toolDefinition(toolCall.name)?.scope === "runtime") return;
+    this.turnRan.push(toolCall);
+  }
+
+  /** Whether a tool ran whose result the caller has not heard, because its turn was cut. */
+  get answerOwed(): boolean {
+    return this.owed.length > 0;
   }
 
   /** Why a call of `name` must not run now, or undefined. `asksCaller`: the step calls a
@@ -1119,6 +1183,7 @@ export class AgentSession {
     const toolCall = confirmedCall(this.runtime, pending, words);
     let next = this.append(messages, { role: "assistant", content: "", at: Date.now(), toolCalls: [toolCall] });
     const { outcome, durationMs, skill } = await this.executeToolCall(toolCall);
+    this.noteRun(toolCall);
     next = this.append(next, toolMessage(toolCall, outcome));
     if (!toolCall.invalid) this.reportToolRun(toolCall.name, outcome);
     // The model never called this run itself: say plainly that it failed, so no reply claims it.
@@ -1257,6 +1322,7 @@ export class AgentSession {
    * `readBackHeardOnPlayout`, the read-back of the action waiting for the caller's yes counts
    * as heard only now, so the caller's next words answer it. Any other reply changes nothing. */
   replyPlayed(): void {
+    this.answered = [];
     // A reply that played to its end is never the cut one still to come.
     this.lateCutReport = false;
     const pending = this.pending;
@@ -1264,6 +1330,12 @@ export class AgentSession {
     if (!newestReplyAsks(this.conversation, pending)) return;
     this.readBackReported = true;
     this.pending = { ...pending, heardAt: this.arrivals };
+  }
+
+  /** Voice hosts call this when a reply was cut before any of it played: what it answers is
+   * still owed to the caller. */
+  replyUnheard(): void {
+    if (!this.turns.running && this.answered.length > 0) this.owed = this.answered;
   }
 
   /** Reconcile the last assistant reply with what was actually SPOKEN. Voice
@@ -1283,6 +1355,8 @@ export class AgentSession {
     // The cut-off speech ended in a fallback line the transcript does not hold: the last
     // assistant message is an earlier reply, which played in full.
     if (this.turns.running || this.endedOnFallbackLine) return;
+    if (spokenText.trim()) this.answered = [];
+    else this.replyUnheard();
     for (let i = this.conversation.length - 1; i >= 0; i -= 1) {
       const message = this.conversation[i];
       if (message?.role !== "assistant") continue;

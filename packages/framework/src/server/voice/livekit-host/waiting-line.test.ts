@@ -49,7 +49,7 @@ function scriptedTurn() {
   return {
     events,
     text: (delta: string) => push({ type: "delta", delta, text: delta }),
-    tool: (name: string) => push({ type: "tool", toolCall: { name, input: {} } } as unknown as AgentTurnStreamEvent),
+    tool: (name: string) => push({ type: "tool", ok: true, toolCall: { name, input: {} } } as unknown as AgentTurnStreamEvent),
     end: () => push(null),
   };
 }

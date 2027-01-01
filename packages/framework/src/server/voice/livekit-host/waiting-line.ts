@@ -308,7 +308,7 @@ export function createWaitingLine(options: WaitingLineOptions): WaitingLine {
         for await (const event of events) {
           if (event.type === "delta" && event.delta.trim()) current.hasText = true;
           // The model chose silence, or is saying goodbye.
-          if (event.type === "tool" && (event.toolCall.name === SKIP_TURN_TOOL_NAME || event.toolCall.name === END_CALL_TOOL_NAME)) {
+          if (event.type === "tool" && event.ok && (event.toolCall.name === SKIP_TURN_TOOL_NAME || event.toolCall.name === END_CALL_TOOL_NAME)) {
             drop(current);
           }
           yield event;
