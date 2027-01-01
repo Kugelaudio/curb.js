@@ -20,6 +20,6 @@ export const bookingFakes = {
     if (!isOpenDay(String(input.date)) || !hours.includes(String(input.time))) {
       return { ok: false, message: "That is outside opening hours. Offer another slot from list_free_slots." };
     }
-    return { ok: true, message: "Booked as B-1. Read the day, time and booking number back to the caller." };
+    return { ok: true, message: "Booked as B-1. Tell the caller it is booked and give them the booking number." };
   },
 };

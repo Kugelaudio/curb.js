@@ -27,6 +27,13 @@ export function isPersonName(name: string): boolean {
   return letters !== "" && !PLACEHOLDER_NAMES.includes(letters);
 }
 
+/** A slot as it is said: weekday, month, day and hour. Spoken word for word: translate it with the agent. */
+export function spokenSlot(date: string, time: string): string {
+  const day = new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+  const hour = Number(time.slice(0, 2));
+  return `${day} at ${hour % 12 || 12} ${hour < 12 ? "am" : "pm"}`;
+}
+
 export function removeAppointment(book: Book, id: string) {
   return {
     book: { ...book, appointments: book.appointments.filter((a) => a.id !== id) },
