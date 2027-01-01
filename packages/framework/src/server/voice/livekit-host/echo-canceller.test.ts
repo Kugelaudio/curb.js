@@ -26,7 +26,8 @@ const energy = (data: Int16Array, fromMs: number, toMs: number) =>
   data.subarray((fromMs * VOICE_RATE) / 1000, (toMs * VOICE_RATE) / 1000).reduce((sum, sample) => sum + sample ** 2, 0);
 const decibels = (a: number, b: number) => 10 * Math.log10(a / b);
 
-describe("the echo canceller", () => {
+// Cancelling a six-second call is one synchronous run of a few seconds on a busy CI runner.
+describe("the echo canceller", { timeout: 20_000 }, () => {
   // One call serves all three readings: nothing is delayed, so until the caller speaks it is an
   // echo-only call. Simulating it is what these tests cost.
   let oneCall: { microphone: Float32Array; out: Int16Array } | undefined;

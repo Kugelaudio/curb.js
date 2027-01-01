@@ -334,7 +334,7 @@ export const LINUX_TESTS = [
 
 /** What a test calls when its answer can depend on the system: Node's modules, a socket server, the
  * process beyond its environment, paths, a project written to disk. */
-const SYSTEM_API = /["']node:|["']ws["']|process\.(?!env\b)|__dirname|import\.meta\.|win32|\bsep\b|createTestProject|mkdtemp|WebSocketServer/;
+export const SYSTEM_API = /["']node:|["']ws["']|process\.(?!env\b)|__dirname|import\.meta\.|win32|\bsep\b|createTestProject|mkdtemp|WebSocketServer/;
 /** Modules that exist for tests: what one of these does, the test that imports it does. */
 const TEST_HELPER = /test-fixtures\/|\.fixture\.|test-project|test-support|\.helpers?\./;
 /** The helper that only finds the fixture project, for tests of what an agent renders. */

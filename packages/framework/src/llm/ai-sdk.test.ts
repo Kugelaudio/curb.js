@@ -13,6 +13,7 @@ import {
   resetStrictToolsForTests,
   runAiSdkAgent,
   streamAiSdkAgent,
+  warmLlmSdk,
   warnUnspokenStep,
   anthropicOptions,
 } from "./ai-sdk.js";
@@ -55,6 +56,17 @@ describe("readAgentStream", () => {
 
   it("fails the step on a provider error part instead of ending it empty", async () => {
     await expect(readAll([{ type: "error", error: new Error("overloaded_error") }])).rejects.toThrow("overloaded_error");
+  });
+});
+
+describe("warmLlmSdk", () => {
+  it("preloads SDK modules without requiring credentials", async () => {
+    vi.stubEnv("KUGELAUDIO_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    await expect(warmLlmSdk(kugelaudio.llm())).resolves.toBeUndefined();
+    await expect(warmLlmSdk(openai("gpt-5"))).resolves.toBeUndefined();
+    await expect(warmLlmSdk(openaiCompatible({ model: "llama3.3", baseURL: "http://127.0.0.1:11434/v1" }))).resolves.toBeUndefined();
   });
 });
 

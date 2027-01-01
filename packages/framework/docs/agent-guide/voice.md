@@ -198,7 +198,7 @@ Three settings in `.env` change how Curb listens:
 |---|---|---|
 | `VOICE_ENDPOINTING_MIN_MS` | 300 | The pause that can end a turn, for an agent that sets no `turnTaking.pauseMs` |
 | `VOICE_ENDPOINTING_MAX_MS` | 3000 | How long a turn stays open when a LiveKit turn-detection model, set through [`defineAgent({ pipeline })`](./livekit-pipeline.md), expects the caller to go on. Without one it is not used |
-| `VOICE_SILENCE_FOLLOWUP_MS` | 2500 after a skipped turn (15000 when the caller asked for time), 6000 with `s2s` | How long the agent waits in silence before it checks in |
+| `VOICE_SILENCE_FOLLOWUP_MS` | 2500 after a skipped turn (15000 when the caller asked for time), 6000 with `s2s` | How long the agent waits in silence before it checks in. `0` turns check-ins off, except while a tool's result is [still untold](./tools.md#tools-the-framework-provides) |
 | `VOICE_NOISE_GUARD` | off | `1` lets speech over the agent stop it only once it has been loud for long enough (128 ms at the caller's own level less 7 dB, never above -21 dBFS), so quieter office noise and colleagues further away do not, and drops what speech-to-text writes down of speech heard only over the agent below that level. A caller who drops their voice still stops the reply by saying only a stop word, in English or German ("stop", "wait", "hold on", "Stopp", "Moment", "warte"), once speech-to-text has written it down, a second or so later. Experimental: anything else said far more quietly than before is taken for someone further away, so the reply plays on and the words are dropped. Somebody further away who says only a stop word stops the reply too |
 
 ## Talking over the agent
@@ -223,6 +223,11 @@ over a host's media relay, Curb does two more things, with nothing to set:
 
 Neither happens on a phone call, or in a LiveKit room. A reply that cannot be interrupted is not
 quieted.
+
+On every route, a reply the caller heard none of, because they went on speaking before a sound of it
+(a pause inside one sentence is enough), stays out of the transcript. The model is told that they
+never heard it and that their words are no yes to anything in it. Tools it called for that reply
+have already run, so for an action that must wait for a yes, use [`confirm`](./confirmations.md).
 
 ## Next steps
 

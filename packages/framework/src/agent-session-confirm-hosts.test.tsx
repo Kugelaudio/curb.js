@@ -205,9 +205,9 @@ describe("a read-back on a voice host counts as asked only once it played to its
     const session = new AgentSession(runtime, llm, { streamLlm });
 
     const asked = await drainTurn(session.runTurnStream("Tuesday at three, lisa@example.com.", VOICE));
-    expect(asked.deltas.join("")).toBe(`Great, thanks for waiting. I have everything I need. ${readBackOf(LISA)}`);
-    // LiveKit reports every word heard in the turn: the two sentences, none of the read-back.
-    session.reconcileInterruptedReply("Great thanks for waiting I have everything I need");
+    expect(asked.deltas.join("")).toBe(`Great, thanks for waiting. I have everything I need. Let me book that. ${readBackOf(LISA)}`);
+    // LiveKit reports every word heard in the turn: the sentences before the read-back, none of the read-back.
+    session.reconcileInterruptedReply("Great thanks for waiting I have everything I need Let me book that");
     await drainTurn(session.runTurnStream("Okay, great.", VOICE));
 
     expect(onSubmit).not.toHaveBeenCalled();
@@ -385,7 +385,7 @@ describe("what the caller hears in a step that asks", () => {
     runtime.setEndCallRequest(hangUp);
     const streamLlm = scriptedStream([
       {
-        text: "Thanks for calling, goodbye.",
+        text: "",
         toolCalls: [{ id: "c0", name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help. Take care." } }, bookCall(LISA)],
       },
     ]);
@@ -398,15 +398,14 @@ describe("what the caller hears in a step that asks", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it("documented limit: whole sentences before the call are said, and still nothing runs", async () => {
+  it("documented limit: streamed text before the call is said, and still nothing runs", async () => {
     const { runtime, onSubmit } = bookingRuntime();
     const streamLlm = scriptedStream([{ text: "Alright, it's booked. Anything else?", toolCalls: [bookCall(LISA)] }]);
     const session = new AgentSession(runtime, scripted([]).llm, { streamLlm });
 
     const { deltas } = await drainTurn(session.runTurnStream("Book Tuesday at three.", { spoken: true }));
 
-    // Released before the call showed (no latency cost on every reply); see authoring.md.
-    expect(deltas.join("")).toBe(`Alright, it's booked. ${readBackOf(LISA)}`);
+    expect(deltas.join("")).toBe(`Alright, it's booked. Anything else? ${readBackOf(LISA)}`);
     expect(onSubmit).not.toHaveBeenCalled();
     expect(session.pendingConfirmation?.readBack).toBe(readBackOf(LISA));
   });

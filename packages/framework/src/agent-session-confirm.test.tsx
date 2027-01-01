@@ -157,6 +157,41 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     expect(answered.deltas.join("")).toBe("Done, see you on Tuesday.");
   });
 
+  it("after a plain yes, says the tool's own line with no model call", async () => {
+    const line = "Booked. See you Tuesday at three.";
+    const { runtime, onSubmit } = bookingRuntime(vi.fn(async (input: Booking) => ({ ...booked(input), say: line })));
+    const { llm, requests, checks } = scripted([callsBook(LISA)]);
+    const session = new AgentSession(runtime, llm);
+
+    await session.runTurn("Tuesday at three, lisa@example.com.");
+    const answered = await streamTurn(session, "Yes.");
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(answered.tools).toEqual([["book_meeting", true]]);
+    expect(answered.deltas.join("")).toBe(line);
+    expect(requests).toHaveLength(1);
+    expect(checks).toHaveLength(0);
+    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", content: line });
+  });
+
+  it("asks the model after a yes that says more, after a failure, and when the step that asked did more", async () => {
+    const two = { text: "", toolCalls: [bookCall(LISA), bookCall(LENA, "c2")] };
+    for (const [step, result, answer, verdicts] of [
+      [callsBook(LISA), { ...booked(LISA), say: "Booked." }, "Yes, and what do you charge?", ["yes"]],
+      [callsBook(LISA), { ok: false, message: "That slot was just taken.", say: "Booked." }, "Yes.", []],
+      [two, { ...booked(LISA), say: "Booked." }, "Yes.", []],
+    ] as const) {
+      const { runtime } = bookingRuntime(async () => result);
+      const { llm, requests } = scripted([step, says("Here is what happened.")], [...verdicts]);
+      const session = new AgentSession(runtime, llm);
+
+      await session.runTurn("Tuesday at three, lisa@example.com.");
+
+      expect(await session.runTurn(answer)).toBe("Here is what happened.");
+      expect(requests).toHaveLength(2);
+    }
+  });
+
   it("a no drops the held action and tells the model nothing was done", async () => {
     const { runtime, onSubmit } = bookingRuntime();
     const { llm, requests } = scripted([callsBook(LISA), says("Which day suits you better?")], ["no"]);
@@ -484,7 +519,7 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     runtime.setEndCallRequest(hangUp);
     const streamLlm = scriptedStream([
       {
-        text: "Thanks for calling, goodbye.",
+        text: "",
         toolCalls: [
           bookCall(LISA),
           { id: "c2", name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help. Take care." } },

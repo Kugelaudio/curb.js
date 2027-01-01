@@ -19,9 +19,9 @@ npx curb test             # the conversations in src/agent/*.scenario.ts, pass o
 
 ## Try it
 
-- **"I'd like a haircut tomorrow."** Lena asks which time, checks `list_free_slots`, reads the booking back and only then calls `book_appointment`.
+- **"I'd like a haircut tomorrow."** Lena asks which time, checks `list_free_slots` and calls `book_appointment`, which reads the booking back and books only on your yes (`confirm`).
 - **"How much is coloring?"** Lena opens the services skill, whose price list is `context/services.md`.
-- **"Cancel my booking."** The `cancel_appointment` tool exists only once a booking exists.
+- **"Cancel my booking."** The `cancel_appointment` tool exists only once a booking exists, and cancels only on your yes.
 
 ## Where things live
 

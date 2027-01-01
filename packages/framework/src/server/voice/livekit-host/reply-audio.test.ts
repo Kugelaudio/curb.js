@@ -20,8 +20,8 @@ class Sink extends voice.AudioOutput {
   clearBuffer(): void {
     this.log.push("clear");
   }
-  played(interrupted: boolean): void {
-    this.onPlaybackFinished({ playbackPosition: 1, interrupted });
+  played(interrupted: boolean, playbackPosition = 1): void {
+    this.onPlaybackFinished({ playbackPosition, interrupted });
   }
 }
 
@@ -41,8 +41,8 @@ function setup() {
     },
   });
   const output = replies.output(sink);
-  const speech = (id: string): ReplySpeech & { chatItems: { id: string }[] } => {
-    const created = { id, chatItems: [] as { id: string }[] };
+  const speech = (id: string): ReplySpeech & { chatItems: { id: string }[]; interrupted: boolean } => {
+    const created = { id, chatItems: [] as { id: string }[], interrupted: false };
     replies.speechCreated(created);
     current = id;
     return created;
@@ -179,5 +179,41 @@ describe("which reply the agent's audio is", () => {
     t.speech("speech_b");
     await t.segment(1);
     expect(t.replies.pausedReply()).toBe("speech_b");
+  });
+
+  it("counts none of a reply as reaching the caller when its audio arrives while the output is paused", async () => {
+    const t = setup();
+    const reply = t.speech("speech_a");
+    t.output.pause();
+    await t.segment(1);
+    expect(t.replies.reached("speech_a")).toBe(false);
+    // LiveKit lets the output play again before it drops the audio of a speech it interrupted.
+    reply.interrupted = true;
+    t.output.resume();
+    t.output.clearBuffer();
+    expect(t.replies.reached("speech_a")).toBe(false);
+  });
+
+  it("counts a reply a pause held back as reaching the caller once the output plays again", async () => {
+    const t = setup();
+    t.speech("speech_a");
+    t.output.pause();
+    await t.segment(1);
+    t.output.resume();
+    expect(t.replies.reached("speech_a")).toBe(true);
+  });
+
+  it("counts a segment cut with nothing played as unheard, and a turn with any segment played as heard", async () => {
+    const t = setup();
+    t.speech("speech_a");
+    await t.segment();
+    t.sink.played(true, 0);
+    expect(t.replies.reached("speech_a")).toBe(false);
+    t.speech("speech_b");
+    await t.segment();
+    t.sink.played(false);
+    await t.segment();
+    t.sink.played(true, 0);
+    expect(t.replies.reached("speech_b")).toBe(true);
   });
 });

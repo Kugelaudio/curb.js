@@ -3,7 +3,8 @@ name: test
 # Linux runs every suite in a single Node 22.12 job so the job checks out and restores node_modules
 # once instead of booting parallel shard runners; the site's check, on Node 24, runs beside them.
 # Node 24 Linux, macOS, and Windows integration tests run in compat-nightly.yml on a nightly
-# schedule and on workflow_dispatch. Windows gates merges here with the framework unit tests and
+# schedule and on workflow_dispatch. Windows gates merges here, on a pull request only for a change to paths, processes or the
+# filesystem (windowsNeeded in scripts/ci-key.mjs), with the framework unit tests and
 # affected scaffolder tests.
 #
 # scripts/ci-key.mjs decides which checks run. A pull request asks for the suites its changes can
@@ -132,46 +133,47 @@ jobs:
               key: vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-${{ github.sha }}
               restore-keys: |
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
-      - parallel:
-          # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
-          # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
-          - id: node24
-            if: ${{ steps.site.outputs.checks != ' ' }}
-            env:
-              NODE: node-v24.24.0-linux-x64
-              SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
-            run: |
-              if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
-                echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-                exit
-              fi
-              for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
-                if [ -x "$cached/node" ]; then
-                  echo "dir=$cached" >> "$GITHUB_OUTPUT"
-                  exit
-                fi
-              done
-              cd "$RUNNER_TEMP"
-              curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
-              echo "$SHA256  node24.tar.gz" | sha256sum -c -
-              tar -xzf node24.tar.gz
-              echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
           - id: website-modules
-            if: ${{ steps.site.outputs.checks != ' ' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: website/node_modules
               key: website-modules-${{ runner.os }}-node24-${{ hashFiles('website/package-lock.json', 'website/package.json') }}
-          # Only package reads it. publish.yml's verify job saves it.
-          - if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
-            continue-on-error: true
-            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-            with:
-              path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
-              restore-keys: |
-                release-npm-${{ runner.os }}-node22.12-
+      # Only package reads it. publish.yml's verify job saves it. It is by far the slowest restore,
+      # so it runs on while the checks below already do.
+      - id: release-npm-cache
+        background: true
+        if: ${{ contains(steps.decide.outputs.checks, ' package ') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/curb-release-npm
+          key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+          restore-keys: |
+            release-npm-${{ runner.os }}-node22.12-
+      # The site builds with Node 24, from its own lockfile. Reuse the image's Node 24 when
+      # present (as pages.yml does) instead of running setup-node, before 22.12 takes the PATH.
+      - id: node24
+        if: ${{ steps.site.outputs.checks != ' ' }}
+        env:
+          NODE: node-v24.24.0-linux-x64
+          SHA256: dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+        run: |
+          if command -v node >/dev/null 2>&1 && [[ "$(node -v)" == v24.* ]]; then
+            echo "dir=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
+            exit
+          fi
+          for cached in /opt/hostedtoolcache/node/24.*/x64/bin; do
+            if [ -x "$cached/node" ]; then
+              echo "dir=$cached" >> "$GITHUB_OUTPUT"
+              exit
+            fi
+          done
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors -o node24.tar.gz "https://nodejs.org/dist/v24.24.0/$NODE.tar.gz"
+          echo "$SHA256  node24.tar.gz" | sha256sum -c -
+          tar -xzf node24.tar.gz
+          echo "dir=$RUNNER_TEMP/$NODE/bin" >> "$GITHUB_OUTPUT"
       # From here on, node and npm are 22.12's.
       - env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
@@ -283,25 +285,35 @@ jobs:
           wait "$test_pid"
       # The tarball half of publish.yml's verify job. This workflow has no token, no id-token and
       # no npm environment, so it cannot publish: the version only ever lands in a dry run. It is
-      # a preview so that the channel's own paths run.
-      - id: package
-        name: Pack, install and dry-run the tarballs
+      # a preview so that the channel's own paths run. Packing needs no npm cache, so it starts
+      # while that restore still runs.
+      - id: tarballs
+        name: Pack the tarballs
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') }}
+        env:
+          VERSION: 0.0.0-preview.0
+          GOGC: 'off'
+        run: |
+          mkdir out
+          nice -n 19 node scripts/npm-package.mjs "$VERSION" out
+      - wait: [release-npm-cache, tarballs]
+      - id: package
+        name: Install and dry-run the tarballs
+        background: true
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' package ') && steps.tarballs.outcome == 'success' }}
         env:
           VERSION: 0.0.0-preview.0
           CURB_RELEASE_NPM_CACHE: ~/.cache/curb-release-npm
           GOGC: 'off'
         run: |
-          mkdir out
-          node scripts/npm-package.mjs "$VERSION" out
-          node scripts/release-install-test.mjs out
           # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
           pids=()
           for name in curb.js create-curb.js create-curb create-kugelaudio; do
             npm publish --dry-run --access public --tag preview "./out/$name-$VERSION.tgz" &
             pids+=($!)
           done
+          node scripts/release-install-test.mjs out
           for pid in "${pids[@]}"; do wait "$pid"; done
       - wait-all:
       # GitHub runs at most ten steps at once, which is what this group holds.
@@ -420,12 +432,17 @@ jobs:
           done
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # Under a second, before any setup: a pull request whose change cannot behave differently on
+      # Windows runs nothing more here.
+      - id: needed
+        run: node scripts/ci-key.mjs windows-needed
       # The setup, side by side: one after another it took longer than the tests may. decide runs on the
       # image's own Node. Node 22.12 is not on the image, and setup-node cannot run in a parallel group
       # (.github/AGENTS.md), so its archive comes from nodejs.org, held to the checksum in the
       # release's SHASUMS256.txt: change the two together, here and in the other two workflows.
       - parallel:
           - id: decide
+            if: ${{ steps.needed.outputs.needed == 'true' }}
             env:
               GITHUB_TOKEN: ${{ github.token }}
               CURB_PROOFS: ${{ inputs.fresh && 'off' || 'on' }}
@@ -433,6 +450,7 @@ jobs:
               CI_NODE: '22.12'
             run: node scripts/ci-key.mjs
           - id: node
+            if: ${{ steps.needed.outputs.needed == 'true' }}
             env:
               NODE: node-v22.12.0-win-x64
               SHA256: 922285593360adbe1fcd16d4e0049a13552dcad085fa53768c21c8d17089a134
@@ -446,6 +464,7 @@ jobs:
               7z x node.7z -y -bso0 -bsp0
               echo "dir=$RUNNER_TEMP\\$NODE" >> "$GITHUB_OUTPUT"
           - id: modules
+            if: ${{ steps.needed.outputs.needed == 'true' }}
             continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
@@ -453,7 +472,8 @@ jobs:
                 node_modules
                 packages/*/node_modules
               key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-          - continue-on-error: true
+          - if: ${{ steps.needed.outputs.needed == 'true' }}
+            continue-on-error: true
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-vitest
@@ -462,13 +482,14 @@ jobs:
                 vitest-modules-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/vitest.config.ts') }}-
       # From here on, node and npm are 22.12's, and the tests' projects are written beside the checkout:
       # the runner's own temp folder is on the slower system disk.
-      - env:
+      - if: ${{ steps.needed.outputs.needed == 'true' }}
+        env:
           NODE_DIR: ${{ steps.node.outputs.dir }}
         run: |
           echo "$NODE_DIR" >> "$GITHUB_PATH"
           printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - id: install
-        if: ${{ (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
+        if: ${{ steps.needed.outputs.needed == 'true' && (steps.decide.outputs.checks != ' ' || github.event_name != 'pull_request') && steps.modules.outputs.cache-hit != 'true' }}
         run: node scripts/install-tested-packages.mjs
       - if: ${{ github.event_name != 'pull_request' && steps.install.outcome == 'success' }}
         continue-on-error: true
@@ -478,7 +499,8 @@ jobs:
             node_modules
             packages/*/node_modules
           key: node-modules-${{ runner.os }}-node22.12-tested-packages-${{ env.ONNXRUNTIME_NODE_INSTALL }}-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', 'examples/*/package.json', 'scripts/install-tested-packages.mjs') }}
-      - run: node --version | grep -F v22.12.
+      - if: ${{ steps.needed.outputs.needed == 'true' }}
+        run: node --version | grep -F v22.12.
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
       - parallel:

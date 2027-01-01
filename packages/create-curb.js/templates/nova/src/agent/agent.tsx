@@ -1,6 +1,9 @@
 import { Agent, GlobalTools, SystemPrompt, Text, Tool, ToolInputError, createAgentStore, defineAgent, z } from "curb";
 import { kugelaudio } from "curb/providers";
-import { type Booking, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, bookingQuestion, freeList, freeTimes, menuFlavour, offerTimes, pastDate } from "./arena.js";
+import {
+  type Booking, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedLine, bookedReply, bookingQuestion,
+  freeList, freeTimes, menuFlavour, offerTimes, pastDate,
+} from "./arena.js";
 
 /**
  * Nova, who answers the phone for a made-up laser tag arena: free times, bookings and a birthday
@@ -10,10 +13,13 @@ import { type Booking, CAKE_FLAVOURS, START_TIMES, TIME_ZONE, bookArena, bookedL
 
 export const useArena = createAgentStore<{
   bookings: Booking[];
+  /** What booking `request` would give now, or why it cannot be booked; books nothing. */
+  quote: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   book: (request: Parameters<typeof bookArena>[1]) => ReturnType<typeof bookArena>;
   orderCake: (id: string, cake: string) => void;
 }>("nova", (set, get) => ({
   bookings: [],
+  quote: (request) => bookArena(get().bookings, request, new Date()),
   // Checks again against the bookings and the clock of this very moment: a time listed earlier may be gone.
   book: (request) => {
     const result = bookArena(get().bookings, request, new Date());
@@ -23,36 +29,37 @@ export const useArena = createAgentStore<{
   orderCake: (id, cake) => set((state) => ({ bookings: state.bookings.map((b) => (b.id === id ? { ...b, cake } : b)) })),
 }));
 
-const day = z.iso.date().describe("The day, as YYYY-MM-DD. Work it out from today's date in your context.");
-const players = z.number().int().min(0).max(12).describe("How many people will play, as the caller said it. 0 when they have not said a number: never guess one.");
+const day = z.iso.date().describe("YYYY-MM-DD from today's date in context.");
+const players = z.number().int().min(0).max(12).describe("Player count stated by caller; 0 if unknown (never guess).");
 
 const freeSchema = z.object({ date: day, players });
-const start = z.string().regex(/^\d{2}:00$/, "A start time as HH:00.");
+const start = z.string().regex(/^\d{2}:00$/, "HH:00");
 const offerSchema = z.object({
   date: day,
   players,
-  times: z.array(start).describe("The free start times to offer, 24-hour HH:00. Empty only when nothing is free that day."),
-  asked: start.optional().describe("The time the caller asked for, if they asked for one."),
-  name: z.string().optional().describe("The caller's name, only if they have said it."),
+  times: z.array(start).describe("Free HH:00 times to offer; empty only if full."),
+  asked: start.optional().describe("Specific HH:00 time caller asked for, if any."),
+  name: z.string().optional().describe("Caller's name, only if stated."),
 });
 const bookSchema = z.object({
   date: day,
-  time: z.string().describe("The start time, 24-hour HH:00, one of the free times."),
+  time: z.string().describe("Free start time, HH:00."),
   players,
-  name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
-  birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
+  name: z.string().min(1).describe("Booking name stated by caller; ask if missing."),
+  birthday: z.boolean().describe("True if someone has a birthday."),
   // Free text, checked against the menu in code: offered a list to choose from, a model can send a
   // flavour of the list that the caller did not say.
-  cake: z.string().optional().describe("What the caller has already said about a cake for this game. A flavour they named, in their word, is ordered with the booking; wanted: they want a cake but named no flavour; none: they want no cake. Leave it out when they said nothing about one. Never pick a flavour."),
+  cake: z.string().optional().describe("Caller's stated cake choice: named flavour, \"wanted\" (no flavour yet), or \"none\". Omit if unmentioned; never pick a flavour."),
 });
 const cakeSchema = z.object({
-  booking: z.string().describe("The booking number from your context, for example N-1."),
-  cake: z.string().describe("The flavour the caller named, in their word. Never pick one."),
+  booking: z.string().describe("Booking ID from context, e.g. N-1."),
+  cake: z.string().describe("Flavour stated by caller; never pick one."),
 });
 
 /** The bookings of this call, in Nova's context. */
 function Bookings() {
   const bookings = useArena((s) => s.bookings);
+  const quote = useArena((s) => s.quote);
   const book = useArena((s) => s.book);
   const orderCake = useArena((s) => s.orderCake);
 
@@ -71,7 +78,7 @@ function Bookings() {
         <Tool
           schema={offerSchema}
           name="offer_times"
-          description="Offer the caller free start times, or say that a day is full. It speaks the offer to the caller itself: call it at once and write no text with it."
+          description="Offer the caller free start times, or say that a day is full. It speaks the offer to the caller itself: call it at once and write no text with it. When the time they asked for is free and you know their name, call book_arena instead."
           onSubmit={(input) => offerTimes(bookings, input, new Date())}
         />
         <Tool
@@ -90,15 +97,14 @@ function Bookings() {
         <Tool
           schema={bookSchema}
           name="book_arena"
-          description="Book a game at a time offered with offer_times, once the caller picked it and gave a name. A cake flavour they already named goes in cake."
-          // The caller hears the whole booking read back, and it is booked only on their yes. An offer
-          // is not enough: the next words may be only a name, or name another time.
-          confirm={(input) => {
-            const result = bookArena(bookings, input, new Date());
-            if (!result.ok) throw new ToolInputError(result.message);
-            return bookingQuestion(input, new Date());
+          description="Book a game at a free time. It reads the booking back to the caller and books only on their yes, then tells them itself: write no text with it. A cake flavour they already named goes in cake."
+          // The yes is the framework's to check: it says this question, and onSubmit runs only after the
+          // caller heard all of it and agreed. A question cut off by their voice books nothing.
+          confirm={({ birthday, cake, ...request }) => {
+            const quoted = quote(request);
+            if (!quoted.ok) throw new ToolInputError(quoted.message);
+            return bookingQuestion({ ...quoted.booking, cake: menuFlavour(cake) }, new Date());
           }}
-          // After the yes the model words the result: a `say` in it is not spoken.
           onSubmit={({ birthday, cake, ...request }) => {
             const result = book(request);
             if (!result.ok) return result;
@@ -142,7 +148,7 @@ export function App() {
         - book a game,
         - order a birthday cake for a booked game.
 
-        The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words, not even to agree that a time they name is free: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Once the caller has picked an offered time and you know their name, call book_arena. An answer that names another time than the one you offered has not picked it: offer the time they named if the list shows it free for the group, otherwise say it is not free and ask whether they want another. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
+        The list of free start times in your context says what is free; check_free_times is only for a day that is not in it. Never tell the caller a free time in your own words, not even to agree that a time they name is free: as soon as you know the day and the group size, call offer_times with the times that fit, at once. Once you know the day, the group size, their name and a free time they want, call book_arena: it reads the booking back and asks for their yes, so never ask for that yes yourself. An answer that names another time than the one you offered has not picked it: offer the time they named if the list shows it free for the group, otherwise say it is not free and ask whether they want another. A game is booked only after book_arena answered. The arena is a demo: if the caller asks, say that nothing is really booked.
         The one exception: when the words leave open how many will play in all, call no tool yet and ask for the total first. "A friend wants to come with eight more people" can mean eight or nine. Use the number they then say.
         Offer a birthday cake when someone has a birthday, and ask which flavour before you order it: ${CAKE_FLAVOURS.join(", ")}. Be warm and brief: one or two sentences per reply, because the caller listens.
       `}</SystemPrompt>

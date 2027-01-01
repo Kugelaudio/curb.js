@@ -729,9 +729,8 @@ textTest("Nova's list of free times follows the bookings, and the booking checks
       nextYear: line([], "2027-01-02") !== undefined,
     };
   `);
-  const all = "14:00, 15:00, 16:00, 17:00, 18:00, 19:00, 20:00, 21:00";
-  assert.equal(out.before, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 12 players: ${all}`);
-  assert.equal(out.after, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 6 players: ${all}; 7 to 12 players: 14:00, 15:00, 16:00, 18:00, 19:00, 20:00, 21:00`);
+  assert.equal(out.before, "2026-12-28 (Mon 28 Dec, tomorrow): 1-12p: 14:00-21:00");
+  assert.equal(out.after, "2026-12-28 (Mon 28 Dec, tomorrow): 1-6p: 14:00-21:00; 7-12p: 14:00-16:00, 18:00-21:00");
   assert.deepEqual([out.again, out.passed, out.nextYear], [false, false, true]);
 });
 
@@ -749,16 +748,19 @@ textTest("Nova's offer names only free times, in words built from the checked va
       m.offerTimes([], { ...offer, times: [] }, now).ok,
       m.offerTimes([], { ...offer, date: "2026-12-26" }, now).ok,
       m.offerTimes([], { ...offer, players: 0 }, now).ok,
+      m.offerTimes([], { ...offer, asked: "17:00", name: "Ben" }, now).message,
     ];
   `);
   assert.deepEqual(out, [
-    { ok: true, times: ["17:00"], message: "Offered on 2026-12-28: 17:00.", say: "Tomorrow, 5 pm is free for 8 players. Under which name should I book it?" },
+    { ok: true, times: ["17:00"], message: "Offered on 2026-12-28: 17:00.", say: "Tomorrow, 5 pm is free for 8 players. Under which name shall I book it?" },
     false,
-    "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Shall I book it under Ben?",
+    "5 pm is not free. Tomorrow, 6 pm is free for 8 players. Would that work?",
     "Today, every hour from 6 pm to 9 pm is free for 1 player. Which time would you like?",
     false,
     false,
     false,
+    // With the time they asked for and a name there is nothing to offer: the booking asks.
+    "Not offered: 17:00 on 2026-12-28 is free and you have the name. Call book_arena: it asks the caller.",
   ]);
 });
 

@@ -383,7 +383,7 @@ describe("AgentSession", () => {
       expect(String(warn.mock.calls[0]?.[0])).toContain("only a stage direction");
     });
 
-    it("a text-then-tool step is never spoken; the step after the result is", async () => {
+    it("streams text deltas before a tool call and joins the next step with a space", async () => {
       const runtime = createInsuranceDemoRuntime();
       const { streamLlm } = scriptedStream([
         {
@@ -396,19 +396,18 @@ describe("AgentSession", () => {
 
       const turn = await streamTurn(session, "I want to log in");
 
-      expect(turn.heard).toBe("What's your work email?");
-      expect(turn.reply).toBe("What's your work email?");
-      // The transcript holds what was spoken, and nothing the caller never heard.
+      expect(turn.heard).toBe("Let me pull up the member portal for you. What's your work email?");
+      expect(turn.reply).toBe("Let me pull up the member portal for you. What's your work email?");
       expect(session.messages.map((message) => [message.role, message.content])).toEqual([
         ["user", "I want to log in"],
-        ["assistant", ""],
+        ["assistant", "Let me pull up the member portal for you."],
         ["tool", "Skill read."],
         ["assistant", "What's your work email?"],
       ]);
       expect(runtime.snapshot().context.path).toBe("/member-portal");
     });
 
-    it("a text-only step streams sentence by sentence while the model is still writing", async () => {
+    it("a text-only step streams deltas immediately while the model is still writing", async () => {
       let finished = false;
       const streamLlm: AgentLlmStreamStep = async function* () {
         yield { delta: "Your claim is open. ", text: "Your claim is open. " };
@@ -423,7 +422,7 @@ describe("AgentSession", () => {
 
       const stream = session.runTurnStream("what about my claim?", { spoken: true });
       const first = await stream.next();
-      // The first sentence is out once the second one started, before the step ended.
+      // The first delta is out immediately, before the second sentence or step end.
       expect(first.value).toEqual({ type: "delta", delta: "Your claim is open. ", text: "Your claim is open." });
       expect(finished).toBe(false);
       const rest: AgentTurnStreamEvent[] = [];
@@ -432,23 +431,31 @@ describe("AgentSession", () => {
       expect(rest).toEqual([
         {
           type: "delta",
-          delta: "An adjuster calls tomorrow.",
+          delta: "An adjuster",
+          text: "Your claim is open. An adjuster",
+        },
+        {
+          type: "delta",
+          delta: " calls tomorrow.",
           text: "Your claim is open. An adjuster calls tomorrow.",
         },
         { type: "done", reply: "Your claim is open. An adjuster calls tomorrow." },
       ]);
-      expect(live).toEqual(["Your claim is open.", "Your claim is open. An adjuster calls tomorrow."]);
+      expect(live).toEqual([
+        "Your claim is open.",
+        "Your claim is open. An adjuster",
+        "Your claim is open. An adjuster calls tomorrow.",
+      ]);
       expect(session.messages.at(-1)).toMatchObject({
         role: "assistant",
         content: "Your claim is open. An adjuster calls tomorrow.",
       });
     });
 
-    it("drops the held sentence when a tool call starts, and says nothing more of that step", async () => {
+    it("falls silent once a tool call starts, and says nothing more of that step", async () => {
       const streamLlm: AgentLlmStreamStep = async function* () {
         yield { delta: "One sec. ", text: "One sec. " };
         yield { type: "tool-input-start", toolName: "request_callback" };
-        // Text after the tool call opened: would release "Checking now." on its own.
         yield { delta: "Checking now. Done.", text: "One sec. Checking now. Done." };
         return {
           text: "One sec. Checking now. Done.",
@@ -463,8 +470,8 @@ describe("AgentSession", () => {
 
       const turn = await streamTurn(session, "call me back");
 
-      expect(turn.deltas).toEqual(["An advisor will call you back."]);
-      expect(session.messages[1]).toMatchObject({ role: "assistant", content: "" });
+      expect(turn.heard).toBe("One sec. An advisor will call you back.");
+      expect(session.messages[1]).toMatchObject({ role: "assistant", content: "One sec." });
     });
 
     it("keeps the words that were said before the tool call showed, joined to the answer with a space", async () => {
@@ -479,23 +486,20 @@ describe("AgentSession", () => {
 
       const turn = await streamTurn(session, "I want to log in");
 
-      // "Sure." was out before the tool call showed; "Let me check that for you." was held and dropped.
-      expect(turn.heard).toBe("Sure. What's your work email?");
-      expect(turn.reply).toBe("Sure. What's your work email?");
+      expect(turn.heard).toBe("Sure. Let me check that for you. What's your work email?");
+      expect(turn.reply).toBe("Sure. Let me check that for you. What's your work email?");
       expect(session.messages.filter((message) => message.role === "assistant").map((message) => message.content)).toEqual([
-        "Sure.",
+        "Sure. Let me check that for you.",
         "What's your work email?",
       ]);
     });
 
-    it("an end_call step says only its goodbye, once the call ran, never its own words", async () => {
+    it("an end_call step without text says its goodbye once the call ran", async () => {
       const runtime = createInsuranceDemoRuntime();
       const hangUp = vi.fn();
       runtime.setEndCallRequest(hangUp);
       const { streamLlm, requests } = scriptedStream([
         {
-          // The model narrating its plan in the step that hangs up: never said, never recorded.
-          text: "The caller is done, so I say goodbye and end the call.",
           toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help! Take care." } }],
         },
         { text: "should never run" },
@@ -522,13 +526,13 @@ describe("AgentSession", () => {
       const hangUp = vi.fn();
       runtime.setEndCallRequest(hangUp);
       const goodbye = "Glad I could help, Alex. Take care and see you Monday!";
-      // Of the step's text the first sentence is out before the tool call shows; the second is held and dropped.
-      const { streamLlm } = scriptedStream([{ text: goodbye, toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye } }] }]);
+      const { streamLlm } = scriptedStream([
+        { text: "Glad I could help, Alex.", toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye } }] },
+      ]);
       const session = new AgentSession(runtime, idleLlm, { streamLlm });
 
       const turn = await streamTurn(session, "No, that's everything. Thanks, bye.");
 
-      expect(turn.deltas).toEqual(["Glad I could help, Alex. ", "Take care and see you Monday."]);
       expect(turn.heard).toBe("Glad I could help, Alex. Take care and see you Monday.");
       expect(turn.reply).toBe("Glad I could help, Alex. Take care and see you Monday.");
       expect(hangUp).toHaveBeenCalledTimes(1);
@@ -546,14 +550,13 @@ describe("AgentSession", () => {
       runtime.setEndCallRequest(hangUp);
       const goodbye = "Glad I could help. Take care.";
       const { streamLlm, requests } = scriptedStream([
-        { text: `${goodbye} Have a lovely day.`, toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye } }] },
+        { text: goodbye, toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye } }] },
         { text: "should never run" },
       ]);
       const session = new AgentSession(runtime, idleLlm, { streamLlm });
 
       const turn = await streamTurn(session, "that's all, thanks, bye");
 
-      expect(turn.events.map((event) => event.type)).toEqual(["delta", "delta", "tool", "done"]);
       expect(turn.reply).toBe("Glad I could help. Take care.");
       expect(hangUp).toHaveBeenCalledTimes(1);
       expect(session.messages.map((message) => [message.role, message.content])).toEqual([
@@ -568,7 +571,7 @@ describe("AgentSession", () => {
       const runtime = createInsuranceDemoRuntime();
       runtime.setEndCallRequest(() => {});
       const { streamLlm } = scriptedStream([
-        { text: "Glad I could help, Alex. Bye for now.", toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help, Alex, and take care!" } }] },
+        { text: "Glad I could help, Alex.", toolCalls: [{ name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help, Alex, and take care!" } }] },
       ]);
       const session = new AgentSession(runtime, idleLlm, { streamLlm });
 
@@ -684,7 +687,8 @@ describe("AgentSession", () => {
 
       const turn = await streamTurn(session, "please have someone call me back");
 
-      expect(turn.heard).toBe("An advisor will call you back.");
+      expect(turn.heard).toBe("Sure. An advisor will call you back.");
+      expect(turn.heard).not.toContain("request_callback");
       expect(turn.errors).toEqual([]);
       expect(requests).toHaveLength(3);
       expect(notes(session)).toEqual([namedToolNote("request_callback")]);
@@ -743,7 +747,7 @@ describe("AgentSession", () => {
 
         expect(hangUp).not.toHaveBeenCalled();
         expect(requests).toHaveLength(2);
-        expect(reply).toBe("Hi, I'm Lisa. What can I do for you?");
+        expect(reply).toBe("Hi, I'm Lisa. I can help you with your policy. What can I do for you?");
         expect(session.messages.find((message) => message.role === "tool")).toMatchObject({
           toolName: END_CALL_TOOL_NAME,
           result: {
@@ -759,7 +763,7 @@ describe("AgentSession", () => {
 
       expect(hangUp).toHaveBeenCalledTimes(1);
       expect(requests).toHaveLength(1);
-      expect(reply).toBe(`Hi, I'm Lisa. ${goodbye}`);
+      expect(reply).toBe(`Hi, I'm Lisa. I can help you with your policy. ${goodbye}`);
     });
 
     it("lets a later turn hang up once the agent greeted, even if the caller stays silent", async () => {
@@ -1088,10 +1092,10 @@ describe("AgentSession", () => {
     const request = llm.mock.calls[0]![0];
     expect(request.systemPrompt).toContain("## Ending the call");
     // Neither a finished request nor a declined offer is a goodbye.
-    expect(request.systemPrompt).toContain("End the call only after the user has said goodbye");
-    expect(request.systemPrompt).toContain("neither is a no that names only what you offered");
+    expect(request.systemPrompt).toContain("Call end_call only after the caller says goodbye");
+    expect(request.systemPrompt).toContain("declining one offered item");
     const endCall = request.tools.find((tool) => tool.name === END_CALL_TOOL_NAME);
-    expect(endCall?.description).toContain("neither is a no to one thing you offered");
+    expect(endCall?.description).toContain('partial "no"');
     expect(endCall?.inputSchema).toMatchObject({ required: ["goodbye"] });
   });
 
@@ -1239,13 +1243,13 @@ describe("a spoken turn's sentences and their timing records", () => {
     return { order, records, requests: scripted.requests };
   }
 
-  it("never says the newest sentence early on a request that offers tools, a later tool call included", async () => {
+  it("streams text deltas before step end even when tools are offered", async () => {
     const { order, requests } = await play([
-      { text: "One moment. Let me check that.", toolCalls: [{ name: "read_skill", input: { skill: "/policy-questions" } }] },
       { text: "It is open." },
     ]);
     expect(requests[0]!.tools.length).toBeGreaterThan(0);
-    expect(order).toEqual(["One moment.", "step ended", "step ended", "It is open."]);
+    expect(order.indexOf("step ended")).toBeGreaterThan(0);
+    expect(order.filter((item) => item !== "step ended").join(" ")).toBe("It is open.");
   });
 
   it("records each model step with the tools it offered, and no words", async () => {
@@ -1253,10 +1257,7 @@ describe("a spoken turn's sentences and their timing records", () => {
     expect(records.map((record) => record.event)).toEqual([
       "llm_request",
       "llm_first_text",
-      "llm_first_sentence",
-      "sentence_held",
       "llm_step_end",
-      "sentence_released",
     ]);
     expect(records.every((record) => record.turn === 1 && record.step === 1)).toBe(true);
     expect(records[0]).toMatchObject({ toolsOffered: requests[0]!.tools.length });

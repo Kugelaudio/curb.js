@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME, LINUX_TESTS, RELEASE_ONLY_TESTS, RUNS_ON_CHANGE, leftToOthers, usesSystem } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs, windowsNeeded } from "./ci-key.mjs";
 import { SUITES } from "./affected.mjs";
 
 /** A small checkout: each path with a blob id. */
@@ -207,6 +207,46 @@ test("the Windows tests a pull request leaves out run every night in compat-nigh
   }
 });
 
+test("a pull request runs the Windows job only for a change to paths, processes or the filesystem", () => {
+  const src = "packages/framework/src/";
+  const sources = {
+    [`${src}a.ts`]: 'import { join } from "node:path";',
+    [`${src}b.ts`]: 'import fs from "fs/promises";',
+    [`${src}c.ts`]: "if (process.platform === 'x') run();",
+    [`${src}d.tsx`]: "export const D = () => process.env.NAME;",
+    [`${src}e.test.ts`]: 'import { mkdtemp } from "node:fs/promises";',
+    [`${src}f.test.ts`]: "expect(1).toBe(1);",
+    [`${src}g.ts`]: 'import { connect } from "node:net";',
+    [`${src}h.ts`]: 'import { WebSocketServer } from "ws";',
+    [`${src}i.ts`]: "process.stdout.write(text);",
+    [`${src}j.ts`]: 'const readline = await import("readline/promises");',
+    [`${src}k.ts`]: 'const tty = require("tty");',
+  };
+  const needed = (...changed) => windowsNeeded(changed, { exists: (file) => file in sources, read: (file) => sources[file] });
+  for (const file of ["a.ts", "b.ts", "c.ts", "e.test.ts", "deleted.ts", "g.ts", "h.ts", "i.ts", "j.ts", "k.ts"]) assert.ok(needed(`${src}${file}`), file);
+  for (const file of ["d.tsx", "f.test.ts"]) assert.ok(!needed(`${src}${file}`), file);
+  for (const file of [
+    "package-lock.json",
+    "examples/ops-agent/package.json",
+    "packages/framework/vitest.config.ts",
+    "packages/framework/bin/curb.js",
+    "packages/create-curb.js/index.js",
+    ".github/workflows/test.yml",
+    "scripts/ci-key.mjs",
+  ]) {
+    assert.ok(needed(file), file);
+  }
+  assert.ok(!needed("README.md", "website/package-lock.json", "packages/create-curb.js/templates/default/README.md", "website/src/guide.ts", "packages/framework/docs/agent-guide/hosting.md", `${src}d.tsx`));
+  assert.ok(needed("README.md", `${src}a.ts`), "one such file is enough");
+
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const windows = testYml.slice(testYml.indexOf("\n  windows:\n"), testYml.indexOf("\n  gate:\n"));
+  assert.match(windows, /- id: needed\n {8}run: node scripts\/ci-key\.mjs windows-needed\n/);
+  for (const id of ["decide", "node", "modules", "install"]) {
+    assert.match(windows, new RegExp(`- id: ${id}\\n {8,}if: .*steps\\.needed\\.outputs\\.needed == 'true'`), id);
+  }
+});
+
 test("what does not depend on the system runs on Linux with the Node floor and nowhere else in CI", () => {
   for (const path of LINUX_TESTS) assert.ok(existsSync(fileURLToPath(new URL(`../${path}`, import.meta.url))), path);
   assert.deepEqual(leftToOthers({ ci: true, platform: "linux", node: "24.1.0" }), LINUX_TESTS);
@@ -398,14 +438,14 @@ test("the release runs what a push to main leaves out, and nothing is published 
   const verifies = [...publishYml.matchAll(/^ {14}CI_SUITES: (.*)$/gm)].flatMap((match) => match[1].split(" "));
   const released = runSuites({ event: "push", changed: null, named: verifies });
   assert.deepEqual(dispatched, SUITES.filter((suite) => ![...RELEASE_ONLY, "browser"].includes(suite)));
-  // examples and smoke run in compat-nightly.yml; the static browser build runs in both verify and compat-nightly.
+  // examples and smoke run in compat-nightly.yml; the static browser build runs in compat-nightly, and in verify unless its inputs are proven.
   const nightlyYml = readFileSync(new URL("../.github/workflows/compat-nightly.yml", import.meta.url), "utf8");
   for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
     assert.match(nightlyYml, new RegExp(`npm run ${command}\\b`), command);
   }
   assert.match(publishYml, /run: npm run check:browser\n/);
   // So are the starter templates and the framework's integration tests.
-  for (const suite of ["scaffolders", "framework"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
+  for (const suite of ["scaffolders", "framework", "browser"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
   assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
