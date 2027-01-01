@@ -213,6 +213,48 @@ describe("checkProviders", () => {
     expect(problems[0]!.message).toMatch(/10\.0\.0\.9:8000/);
   });
 
+  it("asks again when a connection drops, so one lost socket does not refuse a working agent", async () => {
+    let dropped = false;
+    const fetch = network((url) => {
+      if (dropped || !url.includes("/v1/ai/models/")) return 200;
+      dropped = true;
+      return new TypeError("fetch failed", { cause: { code: "UND_ERR_SOCKET" } });
+    });
+    expect(await checkProviders({ providers: kugel, env: { KUGELAUDIO_API_KEY: KEY }, fetch })).toEqual([]);
+    expect(fetch.seen.filter((request) => request.url.includes("/v1/ai/models/"))).toHaveLength(2);
+  });
+
+  it("reports a provider that never answers after three requests, and a refused key after one", async () => {
+    const down = network(() => new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    const providers = { llm: openai("gpt-5-mini"), stt: openai.stt(), tts: openai.tts() };
+    const problems = await checkProviders({ providers, env: { OPENAI_API_KEY: KEY }, fetch: down });
+    expect(problems).toEqual([expect.objectContaining({ reason: "unreachable" })]);
+    expect(problems[0]!.message).toContain("ECONNREFUSED");
+    const timesAsked = (asked: typeof down, part: string) => asked.seen.filter(({ url }) => url.endsWith(part)).length;
+    expect(timesAsked(down, "/v1/models/gpt-5-mini")).toBe(3);
+
+    const refused = network(() => 401);
+    await checkProviders({ providers, env: { OPENAI_API_KEY: KEY }, fetch: refused });
+    expect(timesAsked(refused, "/v1/models/gpt-5-mini")).toBe(1);
+  });
+
+  it("gives all requests to one provider the one time limit", async () => {
+    let asked = 0;
+    const silent = ((_url: string, init: { signal: AbortSignal }) => {
+      asked += 1;
+      if (asked === 1) return Promise.reject(new TypeError("fetch failed", { cause: { code: "UND_ERR_SOCKET" } }));
+      return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+    }) as unknown as StartupFetch;
+    const problems = await checkProviders({
+      providers: { llm: openai("gpt-5-mini") },
+      env: { OPENAI_API_KEY: KEY },
+      fetch: silent,
+      timeoutMs: 400,
+    });
+    expect(asked).toBe(2);
+    expect(problems[0]!.message).toContain("no answer within 0.4 s");
+  });
+
   it("checks Azure's key in the region it is used in", async () => {
     const fetch = network();
     await checkProviders({

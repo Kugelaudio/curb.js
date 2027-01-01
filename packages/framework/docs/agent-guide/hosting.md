@@ -432,7 +432,9 @@ The `curb-startup-check` line is for your deployment tooling. `reason` is one of
 `rejected` (the provider refused the key), `not_found` (no such model or voice),
 `unreachable` (the provider's address did not answer in time) or `invalid_agent`, and
 `setting` names what to change. Key values never appear in the output. A provider that is
-reachable but having an outage of its own does not stop the agent.
+reachable but having an outage of its own does not stop the agent. A connection that drops
+before the provider answers is tried again, up to three requests within the same 5 seconds,
+before the check reports `unreachable`.
 
 To check a deployment before it takes traffic, run the artifact as a probe with the keys it
 will run with:
