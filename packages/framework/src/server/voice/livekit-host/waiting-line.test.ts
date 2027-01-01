@@ -11,7 +11,11 @@ import { waitingWording, type WaitingWording } from "./waiting-lines.js";
  * that takes its time, and the reply's audio arriving on the session's output.
  */
 
-const WORDING: WaitingWording = { waiting: ["One moment.", "Still with you."], apology: "Sorry, this takes long." };
+const WORDING: WaitingWording = {
+  opening: ["One moment.", "Let me check."],
+  still: ["Still with you.", "Still checking."],
+  apology: "Sorry, this takes long.",
+};
 const LINE_MS = 1000;
 const RATE = 16_000;
 
@@ -146,21 +150,97 @@ describe("the waiting line", () => {
     vi.useRealTimers();
   });
 
-  it("speaks 1.5 s after the last word, a different line later, one apology, then nothing", async () => {
-    await callerAsks();
+  it("speaks 1.5 s after the last word and goes on, never more than 4 s quiet, until the answer", async () => {
+    const turn = await callerAsks();
     await pass(999);
     expect(played).toEqual([]);
-    await pass(60_000);
+    await pass(26_500);
+    const every = LINE_MS + 4000;
     expect(played.map(({ text, atMs }) => [text, atMs])).toEqual([
       ["One moment.", 1500],
-      ["Still with you.", 1500 + LINE_MS + 4000],
-      ["Sorry, this takes long.", 1500 + 2 * (LINE_MS + 4000)],
+      ["Still with you.", 1500 + every],
+      ["Sorry, this takes long.", 1500 + 2 * every],
+      ["Still checking.", 1500 + 3 * every],
+      ["Still with you.", 1500 + 4 * every],
+      ["Still checking.", 1500 + 5 * every],
     ]);
-    expect(reported.map((event) => event.data)).toEqual([
+    expect(reported.slice(0, 3).map((event) => event.data)).toEqual([
       { line: 1, kind: "waiting", sinceCallerMs: 1500 },
       { line: 2, kind: "waiting", sinceCallerMs: 6500 },
       { line: 3, kind: "apology", sinceCallerMs: 11500 },
     ]);
+    // The answer ends them.
+    await (await speak(turn, 500)).sent;
+    await finish(turn);
+    await pass(30_000);
+    expect(played).toHaveLength(6);
+  });
+
+  it("opens every turn with an opening line, and never says 'still' first", async () => {
+    for (let asked = 0; asked < 3; asked++) {
+      const turn = await callerAsks();
+      await pass(7000);
+      const { sent } = await speak(turn, 100);
+      await pass(LINE_MS + 500);
+      await sent;
+      await finish(turn);
+      await pass(100);
+    }
+    expect(played.map(({ text }) => text)).toEqual([
+      "One moment.", "Still with you.",
+      "Let me check.", "Still checking.",
+      "One moment.", "Still with you.",
+    ]);
+  });
+
+  it("starts no line once the answer's text is arriving", async () => {
+    const turn = await callerAsks();
+    turn.text("Here it is.");
+    await pass(2000);
+    expect(played).toEqual([]);
+    await (await speak(turn, 500)).sent;
+    await finish(turn);
+    await pass(30_000);
+    expect(played).toEqual([]);
+  });
+
+  it("still speaks within 5 s of the last word when text arrives and no audio follows", async () => {
+    const turn = await callerAsks();
+    await pass(900);
+    turn.text("Here it is.");
+    await pass(30_000);
+    expect(played[0]!.atMs).toBe(1400 + 3000);
+    expect(played[0]!.atMs).toBeLessThan(5000);
+  });
+
+  it("does not hold a line back for text said before a tool call", async () => {
+    const turn = await callerAsks();
+    turn.text("Let me look that up.");
+    await pass(0);
+    turn.tool("find_order");
+    await pass(1000);
+    expect(played.map(({ atMs }) => atMs)).toEqual([1500]);
+  });
+
+  it("keeps a short pause between a line and the answer behind it", async () => {
+    const turn = await callerAsks();
+    await pass(1200);
+    const { sent } = await speak(turn, 500);
+    // The line started at 1.5 s and ends a second later.
+    await pass(2500 + 349 - 1700);
+    expect(sink.frames).toBe(0);
+    await pass(1);
+    await sent;
+    expect(sink.frames).toBe(1);
+  });
+
+  it("stops after two more lines when the model is done and no audio ever comes", async () => {
+    const turn = await callerAsks();
+    turn.text("Here it is.");
+    turn.end();
+    await turn.consumed;
+    await pass(60_000);
+    expect(played).toHaveLength(2);
   });
 
   it("says nothing before a quick reply", async () => {
@@ -284,12 +364,12 @@ describe("the waiting line", () => {
     const { sent } = await speak(turn, 500);
     await pass(0);
     expect(sink.frames).toBe(0);
-    await pass(LINE_MS);
+    await pass(LINE_MS + 350);
     await sent;
     await finish(turn);
     expect(sink.frames).toBe(1);
     expect(played).toMatchObject([{ cut: false }]);
-    expect(reported.at(-1)).toEqual({ name: "voice_waiting_ended", data: { lines: 1, sinceCallerMs: 2500 } });
+    expect(reported.at(-1)).toEqual({ name: "voice_waiting_ended", data: { lines: 1, sinceCallerMs: 2850 } });
     await pass(30_000);
     expect(played).toHaveLength(1);
   });
@@ -332,10 +412,10 @@ describe("the waiting line", () => {
     turn.text("Here it is.");
     turn.end();
     await turn.consumed;
-    await pass(1100);
+    await pass(3000);
     expect(played).toHaveLength(1);
     const sent = output.captureFrame(audio(500));
-    await pass(LINE_MS);
+    await pass(LINE_MS + 350);
     await sent;
     output.flush();
     await pass(30_000);
@@ -385,12 +465,12 @@ describe("the waiting line", () => {
       const turn = await callerAsks();
       await pass(1100);
       const { sent } = await speak(turn, 100);
-      await pass(LINE_MS);
+      await pass(LINE_MS + 350);
       await sent;
       await finish(turn);
       await pass(100);
     }
-    expect(played.map(({ text }) => text)).toEqual(["One moment.", "Still with you.", "One moment."]);
+    expect(played.map(({ text }) => text)).toEqual(["One moment.", "Let me check.", "One moment."]);
   });
 
   it("measures from the last word, not from the turn's start", async () => {
@@ -461,8 +541,8 @@ describe("the lines", () => {
   const of = (tts?: string, stt?: string) => waitingWording({ tts: { language: tts }, stt: { language: stt } });
 
   it("are in the call's language", () => {
-    expect(of("de-DE")!.waiting[0]).toBe("Einen Moment, bitte.");
-    expect(of("en-US")!.waiting[0]).toBe("One moment, please.");
+    expect(of("de-DE")!.opening[0]).toBe("Einen Moment, bitte.");
+    expect(of("en-US")!.opening[0]).toBe("One moment, please.");
     expect(of(undefined, "de-DE,en-US")).toBe(of("de"));
     // Neither set: English, as the default voice is.
     expect(of()).toBe(of("en"));
@@ -475,7 +555,8 @@ describe("the lines", () => {
   it("differ from each other in every language", () => {
     for (const language of ["en", "de", "fr", "it", "es", "pt", "nl", "pl", "ro"]) {
       const wording = of(language)!;
-      expect(new Set([...wording.waiting, wording.apology]).size).toBe(3);
+      const all = [...wording.opening, ...wording.still, wording.apology];
+      expect(new Set(all).size).toBe(all.length);
     }
   });
 });

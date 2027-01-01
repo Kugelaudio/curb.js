@@ -57,16 +57,19 @@ The setting is read once, when the call's voice session starts. What the call al
 such as `useClient()` or `useVariant()` on a hosted call, can switch it for that call; a change
 later in the call does nothing.
 
-**When.** The first line starts `afterMs` after the caller's last word, if none of the reply has
-played by then. If the wait goes on, a second, different line starts `againAfterMs` after the
-first one ended, then one apology that says there is no answer yet, and after that nothing more
-for this turn. The same clock runs after part of a reply, such as the words a model says before it
-calls a slow tool. A quick reply gets no line: audio that is ready before a line starts replaces it.
+**When.** The first line starts `afterMs` after the caller's last word, if the reply has not begun
+to arrive by then. While the wait goes on, a further line starts `againAfterMs` after the one before
+ended, until the answer or the error reaches the caller. The same clock runs after part of a reply,
+such as the words a model says before it calls a slow tool. A quick reply gets no line: once the
+reply's text arrives, Curb waits up to three seconds for its audio, and no longer than five seconds
+of silence unless `afterMs` or `againAfterMs` asks for more.
 
 **What it says.** Fixed lines, made with the call's voice and without a model request, in the
 language of `tts` (else of `stt`, else English): English, German, French, Italian, Spanish,
-Portuguese, Dutch, Polish and Romanian. A call in another language gets no line. No line says
-that anything worked or failed, and the same one is never said twice in a row.
+Portuguese, Dutch, Polish and Romanian. A call in another language gets no line. A turn opens with
+a line such as "One moment, please."; later ones say the work goes on, and the third says that it
+takes longer than it should and there is no answer yet. No line says that anything worked or
+failed, and the same one is never said twice in a row.
 
 **What it does not change.** A line is not a reply. It calls no tool, and it is in neither the
 transcript the model reads nor the recorded turns: the record has it as
@@ -74,15 +77,16 @@ transcript the model reads nor the recorded turns: the record has it as
 the first line and the first audio of the answer are timed apart. Latency figures, read-back
 confirmation, `skip_turn`, `end_call` and the silence check-in go on as without it.
 
-**A long wait.** After the third line the caller hears nothing until the answer arrives or the
-model request times out, and only then the fallback line. The limit is `AGENT_LLM_TIMEOUT_MS`,
-60 seconds by default ([Configuration](./configuration.md)): consider a shorter one for an agent
-that uses `waitingLine`. It limits each model request, not a tool that is running.
+**A long wait.** The lines go on until the answer arrives or the model request times out, and then
+the caller hears the fallback line. The limit is `AGENT_LLM_TIMEOUT_MS`, 60 seconds by default
+([Configuration](./configuration.md)): consider a shorter one for an agent that uses `waitingLine`.
+It limits each model request, not a tool that is running, so give a tool that can hang a time limit
+of its own.
 
 **Interrupting.** The caller's voice stops a line once it has gone on long enough to stop a reply,
 or when speech-to-text has words for it. A cough or a short noise does not. A tool that is running
 keeps running. A line that is playing when the answer is ready is heard to its end, and the answer
-follows it. In `curb dev` and on relay calls, a line said between two parts of one reply is stopped
+follows it after a short pause. In `curb dev` and on relay calls, a line said between two parts of one reply is stopped
 only together with that reply.
 
 **When there is none.**

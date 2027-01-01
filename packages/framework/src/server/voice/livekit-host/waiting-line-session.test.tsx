@@ -325,7 +325,8 @@ describe("the waiting line on the real voice session", { timeout: 30_000 }, () =
       expect(cancelled).toEqual([]);
       slow.open();
       await waitFor(() => expect(transcript(call)).toContain("Shall I cancel order A1?"));
-      await sleep(600);
+      // The line ends, the pause after it passes and the read-back plays.
+      await sleep(1000);
       await call.callerSays("Yes.");
       await waitFor(() => expect(cancelled).toEqual(["A1"]));
     } finally {
