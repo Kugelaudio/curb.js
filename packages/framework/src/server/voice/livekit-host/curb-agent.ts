@@ -260,6 +260,7 @@ export class CurbVoiceAgent extends voice.Agent {
         try {
           generator = runTurn(input, turnCancel.signal);
           let skipped: { askedToWait: boolean } | null = null;
+          let askedToWait = false;
           let firstDeltaAt: number | null = null;
           let deltas = 0;
           // Accumulated so the reply can be reported as ONE turn. Deltas are a streaming
@@ -276,7 +277,9 @@ export class CurbVoiceAgent extends voice.Agent {
             }
             reportTurnEvent(reporter, event);
             if (event.type === "tool" && event.toolCall.name === SKIP_TURN_TOOL_NAME) {
-              skipped = { askedToWait: event.toolCall.input.asked_to_wait === true };
+              // A refused skip_turn ends nothing, but what it says of the caller still holds.
+              askedToWait ||= event.toolCall.input.asked_to_wait === true;
+              if (event.ok) skipped = { askedToWait };
             }
           }
           // Reported after the stream closes, so an interrupted reply carries the words

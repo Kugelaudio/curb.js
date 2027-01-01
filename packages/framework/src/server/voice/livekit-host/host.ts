@@ -119,6 +119,9 @@ try {
 /** Synthetic input for the silence follow-up (same contract as before). */
 const SILENCE_FOLLOWUP_PROMPT =
   "(The user has said nothing since you skipped your turn. If what they said before holds a request or a question you have not answered, answer it now, without mentioning the silence. Otherwise check in with one short, natural line — vary it, never reuse an earlier check-in: if they had asked you to wait, something like \"No rush — I'm here.\", else something like \"Still there?\". Do not call skip_turn.)";
+/** The check-in after a skipped turn while a tool's result is still untold. */
+const OWED_ANSWER_PROMPT =
+  "(The user has said nothing since you skipped your turn, and they have not heard the result of your last tool call. Tell them that result now, without mentioning the silence, unless they said they no longer want it. Do not call skip_turn, and do not run that tool again.)";
 
 /**
  * How long the agent waits for a caller who has never arrived.
@@ -357,7 +360,7 @@ async function startCascadedCall(
     delayMs: skipFollowupDelayMs(env, false),
     handedOff: () => handoff.handedOff(),
     callerAway: () => callerSide(room.participants()).length === 0,
-    reply: () => session?.generateReply({ userInput: SILENCE_FOLLOWUP_PROMPT }),
+    reply: () => session?.generateReply({ userInput: bundle.session.answerOwed ? OWED_ANSWER_PROMPT : SILENCE_FOLLOWUP_PROMPT }),
     onError: (error) => {
       const detail = error instanceof Error ? error.message : String(error);
       logError("voice", `${options.roomName}: silence check-in failed: ${detail}`);
@@ -390,9 +393,9 @@ async function startCascadedCall(
       }),
   });
 
-  /** Segments of agent audio that went out, counted when the output is wired to report them. */
-  let replyAudioStarts = 0;
-  let replyAudioReported = false;
+  /** The speech LiveKit created last, and the one the newest turn ran on. */
+  let newestSpeech: voice.SpeechHandle | null = null;
+  let turnSpeech: voice.SpeechHandle | null = null;
 
   /** One spoken turn on the shared session. Typed and synthetic inputs claim
    * no user clips; STT turns claim the final ordinals they merged. */
@@ -402,19 +405,27 @@ async function startCascadedCall(
     if (typed) pendingTyped.splice(typedAt, 1);
     const synthetic =
       userText === SILENCE_FOLLOWUP_PROMPT ||
+      userText === OWED_ANSWER_PROMPT ||
       userText === AGENT_FIRST_TURN_PROMPT ||
       userText === transferPrompt;
     const from = finalsConsumed;
     const to = finalsSeen - 1;
     if (!typed && !synthetic) finalsConsumed = finalsSeen;
-    const startsBefore = replyAudioStarts;
+    // The last turn's reply was cut: when none of its audio could have reached the caller, what it
+    // answers is still owed and the transcript says they heard none of it. LiveKit may report no item for one cut in its first sentence, and can report that
+    // speech done only after this turn has run, so it is asked here. The session applies it once
+    // that turn, which may still be unwinding, is over.
+    const before = turnSpeech;
+    turnSpeech = newestSpeech;
+    const cutReply =
+      before && before !== turnSpeech && before.interrupted ? (replyAudio.reached(before.id) ? "heard" : "unheard") : undefined;
     try {
       yield* bundle.session.runTurnStream(userText, {
         spoken: true,
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
-        ...(replyAudioReported ? { replyStarted: () => replyAudioStarts > startsBefore } : {}),
+        ...(cutReply ? { cutReply } : {}),
         // Joins the call's other timing records: same call id and clock (guard-trace.ts).
         ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
@@ -463,7 +474,7 @@ async function startCascadedCall(
       clips,
       reporter: options.reporter,
       echo,
-      callbacks: { onSkipTurn: (askedToWait) => silence.arm(skipFollowupDelayMs(env, askedToWait)) },
+      callbacks: { onSkipTurn: (askedToWait) => silence.arm(skipFollowupDelayMs(env, askedToWait, bundle.session.answerOwed)) },
       ...swap,
     });
   const agent = createAgent({ id: "curb_agent_0" });
@@ -625,7 +636,6 @@ async function startCascadedCall(
     paused: () => cuts.paused(currentSpeech()),
     resumed: () => cuts.resumed(),
     started: ({ replyId, speechId }) => {
-      replyAudioStarts += 1;
       options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
       bindReplyTrack(replyId);
       room.replyAudioStarting?.(replyId);
@@ -707,6 +717,7 @@ async function startCascadedCall(
   let currentReply: PlayingReply | null = null;
   session.on(voice.AgentSessionEventTypes.SpeechCreated, (event) => {
     currentReply = event.speechHandle;
+    newestSpeech = event.speechHandle;
     replyAudio.speechCreated(event.speechHandle);
     cuts.speechCreated(event.speechHandle);
     // LiveKit commits an interrupted reply only when it knows a word of it was heard. Kugel TTS
@@ -737,10 +748,7 @@ async function startCascadedCall(
     },
   });
   // The room set its output above, and nothing has been said yet.
-  if (session.output.audio) {
-    session.output.audio = replyAudio.output(echo.output(session.output.audio));
-    replyAudioReported = true;
-  }
+  if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
   room.filterMicrophone?.((frame) => echoGuard.microphone(frame));
   // From here on the caller's voice can stop a reply: the session hears them and its output is
   // wired. The threshold is the session's own, after the project's pipeline had its say.

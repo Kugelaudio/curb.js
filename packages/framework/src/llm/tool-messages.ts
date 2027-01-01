@@ -26,7 +26,8 @@ export function formatToolMessage(name: string, result: ToolResult): string {
     return `read_skill failed: ${result.message ?? "Unknown error."}`;
   }
 
-  if (name === SKIP_TURN_TOOL_NAME) {
+  // A refused skip_turn (an answer is still owed) shows like any refusal.
+  if (name === SKIP_TURN_TOOL_NAME && result.ok) {
     return "Turn ended silently — no reply was sent.";
   }
 
