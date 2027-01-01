@@ -15,6 +15,8 @@ export {
 export type { McpProps } from "./components.js";
 export { Procedure, Step } from "./blocks/procedure/index.js";
 export type { ProcedureProps, StepProps } from "./blocks/procedure/index.js";
+export { Decide, Do, Situation } from "./blocks/situation/index.js";
+export type { DecideProps, DoProps, SituationProps } from "./blocks/situation/index.js";
 export {
   McpManager,
   configureMcp,

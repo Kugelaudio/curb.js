@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { FlaskConicalIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge.js";
 import type { AgentChatMessage } from "../llm/types.js";
 import type { CompiledContext, LoadedSkill } from "../types.js";
@@ -7,8 +6,6 @@ import type { CompiledContext, LoadedSkill } from "../types.js";
 /**
  * What the agent has in view, and what entered it since the caller's last message: the
  * Context tab marks those skills, tools and instructions "New" until the next message.
- * People meeting the preview first took the context for settings to edit, so the skill
- * sheet also says which copy of a skill it shows.
  */
 
 /** What the model has in view: the skills in its context, the tools it can call and the
@@ -17,6 +14,8 @@ export type AgentViewSnapshot = {
   skills: readonly string[];
   tools: readonly string[];
   instructions: string;
+  /** Skills it has a link to. */
+  links: readonly string[];
 };
 
 /** What entered the agent's view since the caller's last message. */
@@ -27,6 +26,8 @@ export type NewSinceLastMessage = {
   tools: readonly string[];
   /** Its instructions read differently now. */
   instructions: boolean;
+  /** Skills it can open now that it had no link to then. */
+  links: readonly string[];
 };
 
 /** The framework's own tools (read_skill, skip_turn, end_call) are plumbing, not
@@ -36,11 +37,12 @@ function authoredToolNames(context: CompiledContext): string[] {
 }
 
 export function agentViewSnapshot(context: CompiledContext | null): AgentViewSnapshot {
-  if (!context) return { skills: [], tools: [], instructions: "" };
+  if (!context) return { skills: [], tools: [], instructions: "", links: [] };
   return {
     skills: context.loadedSkills.map((skill) => skill.path),
     tools: authoredToolNames(context),
     instructions: context.systemPrompt ?? "",
+    links: context.links.map((link) => link.to),
   };
 }
 
@@ -51,6 +53,7 @@ export function newSince(before: AgentViewSnapshot, context: CompiledContext): N
     skills: context.loadedSkills.filter((skill) => !skills.has(skill.path)),
     tools: authoredToolNames(context).filter((name) => !tools.has(name)),
     instructions: (context.systemPrompt ?? "") !== before.instructions,
+    links: context.links.map((link) => link.to).filter((path) => !before.links.includes(path)),
   };
 }
 
@@ -95,7 +98,7 @@ export function useNewSinceLastMessage(
   return newSince(current.view, context);
 }
 
-/** The skill page the sheet shows, and whether it is the conversation's own. */
+/** The skill page the panel shows, and whether it is the conversation's own. */
 export type SkillPage = {
   context: CompiledContext;
   /** The page IS what the model gets: the conversation's compile of its current skill. */
@@ -134,69 +137,10 @@ export function skillPage(
   };
 }
 
-/** What a skill page can honestly say about itself. */
-export type SkillPageStatus =
-  /** The conversation's own page of the skill the agent is on. */
-  | "live"
-  /** The agent's skill, shown from the copy because the viewer tried a tool on it. */
-  | "tested"
-  /** In the model's context from earlier, shown from the copy. */
-  | "earlier"
-  /** Not in the model's context. */
-  | "unused";
-
-export function skillPageStatus(page: { showsLive: boolean; current: boolean; inUse: boolean }): SkillPageStatus {
-  if (page.showsLive) return "live";
-  if (!page.inUse) return "unused";
-  return page.current ? "tested" : "earlier";
-}
-
 export function NewBadge() {
   return (
     <Badge variant="secondary" className="h-5 px-2 text-[0.72rem]" title="New since your last message">
       New
     </Badge>
-  );
-}
-
-const STATUS_TEXT: Record<SkillPageStatus, string> = {
-  live: "In use right now: this is what the model gets.",
-  tested: "In use right now, but this page shows your test runs, not what the model gets.",
-  earlier: "In use from earlier. Shown as written, without the conversation's changes.",
-  unused: "Not in use right now: the agent reads this skill when the conversation needs it.",
-};
-
-/** What the page on screen is: the model's own view of the skill, or the preview's
- * copy. When the copy carries the viewer's test runs, it says so: they never reach
- * the agent in the conversation, but a page saying "Signed in" can read as if they did. */
-export function SkillLiveStatus({
-  status,
-  isNew,
-  tried,
-}: {
-  status: SkillPageStatus;
-  isNew: boolean;
-  tried: boolean;
-}) {
-  const showsNew = isNew && status === "live";
-  return (
-    <div className="flex flex-col gap-1.5 text-[0.8125rem] text-muted-foreground">
-      <p className="m-0 flex items-center gap-2 [text-wrap:pretty]" data-in-use={status === "unused" ? "false" : "true"}>
-        {showsNew ? (
-          <NewBadge />
-        ) : status === "unused" ? null : (
-          <span className="size-[7px] shrink-0 rounded-full bg-success" aria-hidden="true" />
-        )}
-        {showsNew
-          ? "The agent read this after your last message. This is what the model gets now."
-          : STATUS_TEXT[status]}
-      </p>
-      {tried && (status === "earlier" || status === "unused") ? (
-        <p className="m-0 flex items-center gap-2">
-          <FlaskConicalIcon className="size-3.5" aria-hidden="true" />
-          Your test runs changed this preview, not the agent in the conversation.
-        </p>
-      ) : null}
-    </div>
   );
 }

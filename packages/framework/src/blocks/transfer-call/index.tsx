@@ -5,6 +5,7 @@ import type { AgentInfo, AgentInfoStore } from "../../info-store.js";
 import { useAgentInfoStore } from "../../info-context.js";
 import { useAppMessages, type AppMessages } from "../../messages.js";
 import { isPhoneCall } from "../../phone-call.js";
+import { afterPerson, type CallPath } from "../call-path.js";
 import {
   checkTransferEndedOption,
   trackTransfer,
@@ -27,6 +28,7 @@ import {
   transferResults,
 } from "./protocol.js";
 import {
+  DEFAULT_CONSULT_TIMEOUT_SECONDS,
   MAX_CONSULT_TIMEOUT_SECONDS,
   MIN_CONSULT_TIMEOUT_SECONDS,
   warmTransfer,
@@ -454,6 +456,14 @@ export function transferToolResult(outcome: TransferOutcome, warm = false): Tool
   }
 }
 
+declare module "react" {
+  namespace JSX {
+    interface IntrinsicElements {
+      "agent-block-transfer-call": { path: CallPath; children?: import("react").ReactNode };
+    }
+  }
+}
+
 /** `<TransferCallTool>`: a ready tool the model calls to put the caller through to `to`. */
 export interface TransferCallToolProps {
   /** The number the caller is put through to, international format: "+493012345678". */
@@ -523,61 +533,88 @@ export function TransferCallTool({ to, name, description, ringTimeoutSeconds, on
   }
   const ring = ringTimeoutSeconds ?? DEFAULT_TRANSFER_RING_TIMEOUT_SECONDS;
   const toolName = name ?? "transfer_call";
+  const path: CallPath = {
+    title: "Transfer call",
+    note: name ?? "A direct line to one number",
+    tool: toolName,
+    tools: [toolName],
+    startsWhen: [description ?? "The caller wants to speak to a person"],
+    ring: asksFirst
+      ? {
+          title: `Asks ${to} first`,
+          note:
+            `The caller waits on hold. It rings up to ${ring} seconds, then the person has ` +
+            `${consultTimeoutSeconds ?? DEFAULT_CONSULT_TIMEOUT_SECONDS} seconds to answer.`,
+        }
+      : { title: `Rings ${to}`, note: `Up to ${ring} seconds, at any time` },
+    taken: {
+      when: asksFirst ? "They say yes" : "Someone answers",
+      title: "The caller is put through",
+      note: afterPerson(onEnded),
+    },
+    notTaken: {
+      when: asksFirst ? "No, or no reply" : "No answer",
+      title: "The agent is back",
+      note: "It tells the caller what happened.",
+    },
+  };
   // The JSON Schema is written out, as end_call's is, so a missing or blank announcement gets
   // a refusal that says what to send instead of a generic missing-field line.
   return (
-    <agent-tool
-      name={toolName}
-      description={
-        description ??
-        (asksFirst
-          ? "Put the caller through to a person, asking them first. The tool says your announcement to the caller, " +
-            `who then hears hold audio while it calls the transfer number (it rings up to ${ring} seconds) and says ` +
-            "your brief to the person. If they agree, they take over the call and you stop speaking; if not, you are " +
-            "back with the caller and told what happened. Call it only when the caller wants to speak to a person."
-          : "Put the caller through to a person. The tool says your announcement to the caller, who then hears a " +
-            `ringback while the transfer number rings (up to ${ring} seconds); when someone answers they take over ` +
-            "the call and you stop speaking. Call it only when the caller wants to speak to a person.")
-      }
-      inputSchema={{
-        type: "object",
-        properties: {
-          announce: {
-            type: "string",
-            description:
-              "The one sentence the tool says to the caller before connecting them, in their language, " +
-              'for example "One moment, I am connecting you to our sales team." Pass it here and do not say it ' +
-              "yourself: the caller hears it in full before the dial starts.",
+    <agent-block-transfer-call path={path}>
+      <agent-tool
+        name={toolName}
+        description={
+          description ??
+          (asksFirst
+            ? "Put the caller through to a person, asking them first. The tool says your announcement to the caller, " +
+              `who then hears hold audio while it calls the transfer number (it rings up to ${ring} seconds) and says ` +
+              "your brief to the person. If they agree, they take over the call and you stop speaking; if not, you are " +
+              "back with the caller and told what happened. Call it only when the caller wants to speak to a person."
+            : "Put the caller through to a person. The tool says your announcement to the caller, who then hears a " +
+              `ringback while the transfer number rings (up to ${ring} seconds); when someone answers they take over ` +
+              "the call and you stop speaking. Call it only when the caller wants to speak to a person.")
+        }
+        inputSchema={{
+          type: "object",
+          properties: {
+            announce: {
+              type: "string",
+              description:
+                "The one sentence the tool says to the caller before connecting them, in their language, " +
+                'for example "One moment, I am connecting you to our sales team." Pass it here and do not say it ' +
+                "yourself: the caller hears it in full before the dial starts.",
+            },
+            ...(asksFirst ? { brief: { type: "string", description: BRIEF_DESCRIPTION } } : {}),
           },
-          ...(asksFirst ? { brief: { type: "string", description: BRIEF_DESCRIPTION } } : {}),
-        },
-        required: asksFirst ? ["announce", "brief"] : ["announce"],
-        additionalProperties: false,
-      }}
-      onCall={async (input) => {
-        const announce = transferAnnouncement(input);
-        if (!announce) {
-          throw new ToolInputError(
-            `${toolName} needs announce: the one sentence the tool says to the caller before connecting them, in their language, ` +
-              `for example "One moment, I am connecting you to our sales team." Nobody was called; call ${toolName} again with it.`,
+          required: asksFirst ? ["announce", "brief"] : ["announce"],
+          additionalProperties: false,
+        }}
+        onCall={async (input) => {
+          const announce = transferAnnouncement(input);
+          if (!announce) {
+            throw new ToolInputError(
+              `${toolName} needs announce: the one sentence the tool says to the caller before connecting them, in their language, ` +
+                `for example "One moment, I am connecting you to our sales team." Nobody was called; call ${toolName} again with it.`,
+            );
+          }
+          if (!asksFirst) return transferToolResult(await transfer({ ...request, announce }));
+          const brief = typeof input.brief === "string" ? input.brief.trim() : "";
+          if (!brief) {
+            throw new ToolInputError(
+              `${toolName} needs brief: ${BRIEF_DESCRIPTION} Nobody was called; call ${toolName} again with it.`,
+            );
+          }
+          return transferToolResult(
+            await transfer({
+              ...request,
+              announce,
+              warm: { brief, ...(consultTimeoutSeconds === undefined ? {} : { consultTimeoutSeconds }) },
+            }),
+            true,
           );
-        }
-        if (!asksFirst) return transferToolResult(await transfer({ ...request, announce }));
-        const brief = typeof input.brief === "string" ? input.brief.trim() : "";
-        if (!brief) {
-          throw new ToolInputError(
-            `${toolName} needs brief: ${BRIEF_DESCRIPTION} Nobody was called; call ${toolName} again with it.`,
-          );
-        }
-        return transferToolResult(
-          await transfer({
-            ...request,
-            announce,
-            warm: { brief, ...(consultTimeoutSeconds === undefined ? {} : { consultTimeoutSeconds }) },
-          }),
-          true,
-        );
-      }}
-    />
+        }}
+      />
+    </agent-block-transfer-call>
   );
 }

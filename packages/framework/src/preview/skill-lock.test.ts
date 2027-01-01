@@ -1,53 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { parseSkillBlueprint } from "./skill-blueprint.js";
-import { lockReasons } from "./skill-lock.js";
+import { skillLocks } from "./skill-lock.js";
+
+const locksOf = (path: string, source: string) => skillLocks(path, new Map([["/from", parseSkillBlueprint(source)]]));
 
 describe("why a skill is locked", () => {
-  it("names the skill that links to it and the condition the link waits for", () => {
-    const blueprints = new Map([
-      [
-        "/member-portal",
-        parseSkillBlueprint(
-          `export default function P() { const [verified] = useState(false);
-            return verified ? <Skill path="/member-portal/priority-claim">Priority claim</Skill> : <Text>Locked</Text>; }`,
-        ),
-      ],
-      [
-        "/claim-status",
-        parseSkillBlueprint(
-          `export default function S() { const found = useLookup();
-            return <>{!found ? <Skill path="/member-portal/priority-claim">Priority claim</Skill> : null}</>; }`,
-        ),
-      ],
-    ]);
-
-    expect(lockReasons("/member-portal/priority-claim", blueprints)).toEqual([
-      { from: "/member-portal", when: { kind: "condition", source: "verified", holds: true } },
-      { from: "/claim-status", when: { kind: "condition", source: "found", holds: false } },
+  it("names the tool that sets what the link waits for", () => {
+    const source = `export default function P() { const [verified, setVerified] = useState(false);
+      return <><Tool name="verify_member" onSubmit={() => setVerified(true)} />
+        {verified ? <Skill path="/claim">Claim</Skill> : <Text>Not yet</Text>}</>; }`;
+    expect(locksOf("/claim", source)).toEqual([
+      { from: "/from", sentence: "Unlocks with verify_member.", unlockedBy: ["verify_member"] },
     ]);
   });
 
-  it("names the part of a block a link sits in when no condition is involved", () => {
-    const blueprints = new Map([
-      [
-        "/claims",
-        parseSkillBlueprint(
-          `export default () => <Procedure title="File a claim">
-            <Step title="Safety"><Text>Is everyone safe?</Text></Step>
-            <Step title="Intake"><Skill path="/claims/upload">Upload</Skill></Step>
-          </Procedure>;`,
-        ),
-      ],
-    ]);
-
-    const reasons = lockReasons("/claims/upload", blueprints);
-    expect(reasons).toHaveLength(1);
-    expect(reasons[0].from).toBe("/claims");
-    expect(reasons[0].when.kind).toBe("section");
+  it("says a plain condition in words and never shows code", () => {
+    const source = (condition: string) => `export default function P() { const identityVerified = useLookup();
+      return ${condition} ? <Skill path="/claim">Claim</Skill> : null; }`;
+    expect(locksOf("/claim", source("identityVerified"))[0].sentence).toBe("Unlocks once identity verified.");
+    expect(locksOf("/claim", source("identityVerified.level > 2"))[0].sentence).toBe("Unlocks later in the conversation.");
   });
 
-  it("finds nothing for a skill linked without a condition", () => {
-    const blueprints = new Map([["/", parseSkillBlueprint(`export default () => <Skill path="/faq">FAQ</Skill>;`)]]);
-    expect(lockReasons("/faq", blueprints)).toEqual([]);
+  it("names the step of a procedure a link sits in", () => {
+    const source = `export default () => <Procedure title="File a claim">
+      <Step title="Safety"><Text>Is everyone safe?</Text></Step>
+      <Step title="Intake"><Skill path="/claims/upload">Upload</Skill></Step>
+    </Procedure>;`;
+    expect(locksOf("/claims/upload", source).map((lock) => lock.sentence)).toEqual(["Unlocks at the step \u201cIntake\u201d."]);
+  });
+
+  it("finds nothing for a link without a condition, or behind a fact known from the start", () => {
+    expect(locksOf("/faq", `export default () => <Skill path="/faq">FAQ</Skill>;`)).toEqual([]);
+    const fact = `export default function P() { const { open } = useAgentInfo();
+      return open ? <Skill path="/faq">FAQ</Skill> : null; }`;
+    expect(locksOf("/faq", fact)).toEqual([]);
   });
 });

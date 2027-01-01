@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AUTHORING_DIAGNOSTIC_CODES, AgentAuthoringError } from "../../authoring.js";
 import { callTraceOf, type HandoffRecord } from "../../call-trace.js";
+import { afterPerson, hoursInWords, type CallPath } from "../call-path.js";
 import { checkHandoffHours, isWithinHours, type HandoffHours } from "./hours.js";
 import { useAgentInfoStore } from "../../info-context.js";
 import { callingNumber } from "../../phone-call.js";
@@ -17,6 +18,14 @@ import {
 import type { TransferEndedOption } from "../transfer-call/ended.js";
 import { HANDOFF_BLOCK, HANDOFF_TOOL_NAMES, type HandoffToolMark } from "./trigger.js";
 import { ToolInputError, type ToolResult } from "../../types.js";
+
+declare module "react" {
+  namespace JSX {
+    interface IntrinsicElements {
+      "agent-block-handoff": { path: CallPath; children?: import("react").ReactNode };
+    }
+  }
+}
 
 /**
  * `<Handoff>`: one way for an agent to hand its caller to a person.
@@ -208,8 +217,30 @@ export function Handoff({
   };
   const callbackMark: HandoffToolMark = { block: HANDOFF_BLOCK, kind: "callback" };
 
+  const hoursNote = hoursInWords(hours);
+  const path: CallPath = {
+    title: "Handoff",
+    note: "The general way to a person",
+    tool: name,
+    tools: open === null ? [name] : [name, callbackName],
+    startsWhen: [
+      "The caller asks for a person",
+      "The agent cannot help",
+      ...(afterErrors === false ? [] : [afterErrors === 1 ? "An error or a missed reply" : `${afterErrors} errors or missed replies in a row`]),
+      ...(afterFailedAttempts === false ? [] : [afterFailedAttempts === 1 ? "A failed attempt" : `${afterFailedAttempts} failed attempts in a row`]),
+    ],
+    ring: { title: `Rings ${to}`, note: `Up to ${ring} seconds${hoursNote ? `, ${hoursNote}` : ", at any time"}` },
+    taken: { when: "Someone answers", title: "The person takes over", note: afterPerson(onEnded) },
+    notTaken: {
+      when: hours === undefined ? "No answer" : "Closed or no answer",
+      title: "The agent offers a callback",
+      note: "It takes a name and a number.",
+    },
+    notTakenNow: open !== null,
+  };
+
   return (
-    <>
+    <agent-block-handoff path={path}>
       <agent-tool
         name={name}
         mark={handoffMark}
@@ -261,7 +292,7 @@ export function Handoff({
           onCall={requestCallback}
         />
       )}
-    </>
+    </agent-block-handoff>
   );
 }
 

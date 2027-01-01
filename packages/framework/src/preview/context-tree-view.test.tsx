@@ -8,18 +8,18 @@ function tool(name: string): TreeTool {
 }
 
 function skill(path: string, label: string, more: Partial<SkillNode> = {}): SkillNode {
-  return { path, label, interactive: true, state: null, isNew: false, tools: [], children: [], ...more };
+  return { path, label, interactive: true, state: null, reachable: true, locks: [], tools: [], children: [], ...more };
 }
 
-function tree(skills: SkillNode[], open: string[] = []): string {
+function tree(skills: SkillNode[]): string {
   return renderToStaticMarkup(
     <ContextTreeView
       instructions={{ firstSentence: "You are Nora.", size: "4 sections", isNew: false, empty: false }}
       tools={[]}
+      blocks={[]}
+      blockApi={{ toolErrors: {}, onToolSubmit: async () => {}, canTry: () => true, onTry: () => {} }}
       mcp={[]}
       skills={skills}
-      initiallyOpen={new Set(open)}
-      liveSkillPath=""
       builtIn={[]}
       onOpenInstructions={() => {}}
       onOpenSkill={() => {}}
@@ -93,24 +93,28 @@ describe("a skill card in the context tree", () => {
     const html = tree([claims]);
     const card = openButton(html, "Schaden melden");
 
-    expect(attributeOf(card, "aria-haspopup")).toBe("dialog");
+    expect(attributeOf(card, "aria-haspopup")).toBeUndefined();
     expect(attributeOf(card, "class")).toContain("focus-visible:ring-3");
     expect(accessible(html, card).description).toBe("Einstieg in die Schadenmeldung, verzweigt in die passende Sparte.");
-    expect(trailingIcon(card)).toContain("lucide-chevron-right");
-    expect(trailingIcon(card)).toBe(trailingIcon(buttonsIn(html)[0]));
+    expect(trailingIcon(openButton(html, "2 skills inside Schaden melden"))).toContain("lucide-chevron-right");
   });
 
-  it("says how many skills are inside, and shows them once opened", () => {
-    const closed = tree([claims]);
-    const toggle = openButton(closed, "2 skills inside Schaden melden");
-    expect(attributeOf(toggle, "aria-expanded")).toBe("false");
-    expect(trailingIcon(toggle)).toContain("lucide-chevron-down");
-    expect(closed).not.toContain("Hausrat");
+  it("says how many skills are inside and lists only those that matter now", () => {
+    expect(tree([claims])).not.toContain("Hausrat");
 
-    const open = tree([claims], ["/schaden"]);
-    expect(attributeOf(openButton(open, "2 skills inside Schaden melden"), "aria-expanded")).toBe("true");
-    expect(accessible(open, openButton(open, "Kfz")).description).toBe("Unfall und Glasbruch am Fahrzeug.");
-    expect(accessible(open, openButton(open, "Hausrat")).description).toBeUndefined();
+    const [kfz, sach] = claims.children;
+    const html = tree([{ ...claims, state: "read", children: [{ ...kfz, state: "unlocked" }, sach] }]);
+    expect(accessible(html, openButton(html, "Kfz")).description).toBe("Just unlocked");
+    expect(html).toContain("Try kfz_schaden_aufnehmen");
+    expect(html).not.toContain("Hausrat");
+    expect(openButton(html, "2 skills inside Schaden melden")).toBeDefined();
+  });
+
+  it("nests to any depth, along the way to the skill in use", () => {
+    const deep = skill("/a/b/c", "Deep", { state: "in-use" });
+    const html = tree([skill("/a", "Top", { children: [skill("/a/b", "Middle", { children: [deep] })] })]);
+    expect(openButton(html, "Middle")).toBeDefined();
+    expect(accessible(html, openButton(html, "Deep")).description).toBe("In use");
   });
 
   it("shows a skill's tools as buttons without opening anything first", () => {
@@ -133,16 +137,25 @@ describe("a skill card in the context tree", () => {
     expect(openButton(html, "3 more")).toBeDefined();
   });
 
-  it("says when a skill is in use, read or locked, and shows the words of the one in use", () => {
+  it("says where a skill stands, and for a locked one what it waits for", () => {
     const html = tree([
-      skill("/live", "Live", { state: "in-use", words: "Ask for the number plate." }),
+      skill("/live", "Live", { state: "in-use" }),
       skill("/read", "Earlier", { state: "read" }),
-      skill("/locked", "Later", { state: "locked" }),
+      skill("/locked", "Later", {
+        state: "locked",
+        locks: [{ sentence: "Unlocks with verify_member.", from: "/live", unlockedBy: ["verify_member"] }],
+        tools: [tool("pay_out")],
+      }),
     ]);
 
     expect(accessible(html, openButton(html, "Live")).description).toBe("In use");
-    expect(accessible(html, openButton(html, "Earlier")).description).toBe("Read");
-    expect(accessible(html, openButton(html, "Later")).description).toBe("Locked");
-    expect(html).toContain("Ask for the number plate.");
+    expect(accessible(html, openButton(html, "Earlier")).description).toBe("Read earlier");
+    expect(accessible(html, openButton(html, "Later")).description).toBe("Locked. Unlocks with verify_member.");
+    expect(html).not.toContain("pay_out");
+  });
+
+  it("marks a tool the skill in use does not have yet", () => {
+    const html = tree([skill("/live", "Live", { state: "in-use", tools: [tool("pay_out")] })]);
+    expect(openButton(html, "Try pay_out, not available yet")).toBeDefined();
   });
 });

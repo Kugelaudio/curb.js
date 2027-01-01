@@ -7,10 +7,7 @@ import {
   beforePicture,
   callerMessageCount,
   newSince,
-  SkillLiveStatus,
   skillPage,
-  skillPageStatus,
-  type SkillPageStatus,
 } from "./agent-view.js";
 
 function tool(name: string, scope: ToolDefinition["scope"] = "page", fields: string[] = []): ToolDefinition {
@@ -131,35 +128,4 @@ describe("which compile a skill page shows", () => {
     expect(tested.context).toBe(lockedCopy);
     expect(tested.showsLive).toBe(false);
   });
-
-  it("never claims a copy is what the model gets", () => {
-    expect(skillPageStatus({ showsLive: true, current: true, inUse: true })).toBe("live");
-    expect(skillPageStatus({ showsLive: false, current: true, inUse: true })).toBe("tested");
-    expect(skillPageStatus({ showsLive: false, current: false, inUse: true })).toBe("earlier");
-    expect(skillPageStatus({ showsLive: false, current: false, inUse: false })).toBe("unused");
-  });
 });
-
-describe("a skill page's status", () => {
-  const status = (value: SkillPageStatus, isNew = false, tried = false) =>
-    renderToStaticMarkup(<SkillLiveStatus status={value} isNew={isNew} tried={tried} />);
-
-  it("says what the page is", () => {
-    expect(status("live")).toContain("In use right now: this is what the model gets.");
-    expect(status("live", true)).toContain("after your last message");
-    expect(status("tested")).toContain("this page shows your test runs, not what the model gets");
-    expect(status("earlier")).toContain("In use from earlier. Shown as written");
-    expect(status("unused")).toContain("Not in use right now");
-  });
-
-  // A test run that signs in on the preview's copy makes the page say "Signed in";
-  // the page has to say that the agent in the conversation is not.
-  it("says when test runs changed the preview and not the agent", () => {
-    expect(status("unused")).not.toContain("test runs");
-    expect(status("unused", false, true)).toContain(
-      "Your test runs changed this preview, not the agent in the conversation.",
-    );
-    expect(status("live", false, true)).not.toContain("Your test runs");
-  });
-});
-

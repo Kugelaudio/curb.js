@@ -16,6 +16,9 @@ Everything an agent renders, imported from `curb`.
 | [`ErrorMessage`](./components/error-message.md) | An error the model reads in its context |
 | [`Procedure`](./components/procedure.md) | An ordered flow of steps |
 | [`Step`](./components/step.md) | One step of a `Procedure` |
+| [`Situation`](./components/situation.md) | What the agent does in one situation, step by step |
+| [`Do`](./components/do.md) | One step of a `Situation` |
+| [`Decide`](./components/decide.md) | A step of a `Situation` that can go several ways |
 | [`Mcp`](./components/mcp.md) | Tools from an MCP server |
 | [`TransferCallTool`](./components/transfer-call-tool.md) | A ready tool that puts the caller through to a number |
 | [`Handoff`](./components/handoff.md) | Hands the caller to a person, or takes a callback request when nobody is there |

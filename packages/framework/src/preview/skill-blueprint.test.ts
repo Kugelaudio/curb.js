@@ -397,9 +397,11 @@ describe("parseSkillBlueprint", () => {
     ).toBe(true);
   });
 
-  it("classifies skill links: inside any block section = conditional", () => {
+  it("calls a skill link conditional only when it waits for something that can change", () => {
     const source = `
       export default function P() {
+        const [verified] = useState(false);
+        const { isBusinessHours } = useAgentInfo();
         return (
           <Page title="Member portal">
             <Skill path="/policy-questions">Policy questions</Skill>
@@ -412,10 +414,10 @@ describe("parseSkillBlueprint", () => {
       }
     `;
     const { conditional, unconditional } = skillLinkAvailability(
-      parseSkillBlueprint(source).nodes,
+      parseSkillBlueprint(source),
     );
-    expect(unconditional).toEqual(new Set(["/policy-questions"]));
-    expect(conditional).toEqual(new Set(["/callback", "/member-portal/priority-claim"]));
+    expect(unconditional).toEqual(new Set(["/policy-questions", "/callback"]));
+    expect(conditional).toEqual(new Set(["/member-portal/priority-claim"]));
   });
 
   it("returns an empty blueprint for unparseable source instead of throwing", () => {

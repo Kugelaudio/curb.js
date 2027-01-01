@@ -24,9 +24,8 @@ export type AgentOutline = {
   /** Skills whose pages are interactive (state, tools, procedures, sub-skill links)
    * rather than static text: the skill's icon. */
   interactivePaths: ReadonlySet<string>;
-  /** Skills only ever linked from inside conditional areas (a block section such as a
-   * gate's unlocked content, or a source condition), never unconditionally: shown as
-   * locked until the conversation opens them. */
+  /** Skills every link to which waits for something to happen in the conversation (a later
+   * step of a procedure, a condition a tool changes): locked until it does. */
   gatedPaths: ReadonlySet<string>;
   /** Each skill's static blueprint (every affordance and its gate, inactive branches
    * included): the tree's tools, the lock reasons and the graph. */
@@ -42,8 +41,9 @@ export function agentOutline(agent: PreviewAgent): AgentOutline {
   const blueprints = new Map(agent.skills.map((skill) => [skill.path, parseSkillBlueprint(skill.source)]));
   const conditional = new Set<string>();
   const unconditional = new Set<string>();
-  for (const blueprint of blueprints.values()) {
-    const links = skillLinkAvailability(blueprint.nodes);
+  const agentBlueprint = parseSkillBlueprint(agent.source);
+  for (const blueprint of [agentBlueprint, ...blueprints.values()]) {
+    const links = skillLinkAvailability(blueprint);
     for (const to of links.conditional) conditional.add(to);
     for (const to of links.unconditional) unconditional.add(to);
   }
@@ -54,7 +54,7 @@ export function agentOutline(agent: PreviewAgent): AgentOutline {
     ),
     gatedPaths: new Set([...conditional].filter((path) => !unconditional.has(path))),
     blueprints,
-    agentBlueprint: parseSkillBlueprint(agent.source),
+    agentBlueprint,
     skillMetadata: new Map(
       agent.skills.map((skill) => [
         skill.path,

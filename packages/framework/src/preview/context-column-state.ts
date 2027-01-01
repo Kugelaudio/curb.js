@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { PreviewView } from "./preview-route.js";
 
 /** Where the person's choice to show or hide the Context column is kept, per browser. */
 export const CONTEXT_COLUMN_STORAGE_KEY = "curb.preview.contextColumn";
@@ -39,9 +40,10 @@ export function contextOverlays(viewportWidth: number): boolean {
   return viewportWidth < OVERLAY_VIEWPORT_PX;
 }
 
-/** The width the column has until the person drags it: a little over a third of the window. */
+/** The width the column has until the person drags it: wide enough to read a skill in, and
+ * never more than half the window. */
 export function defaultContextWidth(viewportWidth: number): number {
-  return Math.round(Math.min(616, Math.max(440, viewportWidth * 0.36667)));
+  return Math.round(Math.min(600, Math.max(440, viewportWidth * 0.5)));
 }
 
 export function maxContextWidth(viewportWidth: number): number {
@@ -158,11 +160,28 @@ export type ContextColumnState = {
   /** The open column lies over the conversation (a narrow window). */
   overlay: boolean;
   toggle: () => void;
+  /** Opens it for something that shows inside it; the person's remembered choice stays. */
+  reveal: () => void;
   /** Applies where a drag or a key landed, and remembers it. */
   apply: (layout: ContextLayout) => void;
   /** Back to the default width, which follows the window, and open. */
   resetWidth: () => void;
 };
+
+/** The skill whose page `view` shows inside the column, if any. */
+function skillPathOf(view: PreviewView): string | null {
+  return view.overlay?.kind === "skill" ? view.overlay.path : null;
+}
+
+/**
+ * Whether going from `current` to `next` opens the column: a skill's page lives inside it, so
+ * whatever opens one must show it. Showing the same page again on its own (the agent reloaded)
+ * leaves a column the person hid meanwhile hidden; the person asking for it again does not.
+ */
+export function revealsColumn(current: PreviewView, next: PreviewView, byPerson: boolean): boolean {
+  const path = skillPathOf(next);
+  return path !== null && (byPerson || path !== skillPathOf(current));
+}
 
 /** The Context column's visibility and width, remembered across reloads. */
 export function useContextColumn(): ContextColumnState {
@@ -195,6 +214,8 @@ export function useContextColumn(): ContextColumnState {
     });
   }, []);
 
+  const reveal = useCallback(() => setOpen(true), []);
+
   const width = effectiveContextWidth(preferred, viewportWidth);
 
   const apply = useCallback(
@@ -224,5 +245,5 @@ export function useContextColumn(): ContextColumnState {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [toggle]);
 
-  return { open, width, viewportWidth, overlay: contextOverlays(viewportWidth), toggle, apply, resetWidth };
+  return { open, width, viewportWidth, overlay: contextOverlays(viewportWidth), toggle, reveal, apply, resetWidth };
 }

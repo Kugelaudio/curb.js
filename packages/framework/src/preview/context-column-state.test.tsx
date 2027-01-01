@@ -15,6 +15,7 @@ import {
   MIN_CONTEXT_WIDTH,
   NARROW_VIEWPORT_PX,
   parseStoredWidth,
+  revealsColumn,
   type ContextColumnState,
 } from "./context-column-state.js";
 import { TopBar } from "./top-bar.js";
@@ -30,6 +31,21 @@ describe("the Context column", () => {
     expect(initialContextOpen("open", 640)).toBe(true);
     expect(initialContextOpen("closed", 1600)).toBe(false);
     expect(initialContextOpen("something else", 1600)).toBe(true);
+  });
+
+  it("opens for a skill's page, whatever opened it", () => {
+    const overview = { overlay: null };
+    const claims = { overlay: { kind: "skill" as const, path: "/claims" } };
+    const refunds = { overlay: { kind: "skill" as const, path: "/refunds" } };
+    // A click, back and forward, and the page's own start at a skill's URL.
+    expect(revealsColumn(overview, claims, true)).toBe(true);
+    expect(revealsColumn(claims, claims, true)).toBe(true);
+    expect(revealsColumn(overview, claims, false)).toBe(true);
+    expect(revealsColumn(claims, refunds, false)).toBe(true);
+    // The agent reloaded under a page the person had hidden, and views outside the column.
+    expect(revealsColumn(claims, claims, false)).toBe(false);
+    expect(revealsColumn(claims, overview, true)).toBe(false);
+    expect(revealsColumn(overview, { overlay: { kind: "graph" } }, true)).toBe(false);
   });
 
   it("has a toggle in the top bar that says what it does", () => {
@@ -61,11 +77,11 @@ describe("the Context column", () => {
     expect(clampContextWidth(900, 800)).toBe(480);
   });
 
-  it("starts at the width it always had, a little over a third of the window", () => {
-    expect(defaultContextWidth(1440)).toBe(528);
-    expect(defaultContextWidth(1024)).toBe(440);
-    expect(defaultContextWidth(2400)).toBe(616);
-    expect(effectiveContextWidth(null, 1440)).toBe(528);
+  it("starts 600 px wide, and narrower where that would take over half the window", () => {
+    expect(defaultContextWidth(1440)).toBe(600);
+    expect(defaultContextWidth(1024)).toBe(512);
+    expect(defaultContextWidth(2400)).toBe(600);
+    expect(effectiveContextWidth(null, 1440)).toBe(600);
   });
 
   it("remembers a dragged width and fits it to a window that got smaller", () => {
@@ -131,6 +147,7 @@ describe("the Context column", () => {
       viewportWidth: 1600,
       overlay: false,
       toggle: () => undefined,
+      reveal: () => undefined,
       apply: () => undefined,
       resetWidth: () => undefined,
     });

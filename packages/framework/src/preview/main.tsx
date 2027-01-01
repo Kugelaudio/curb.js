@@ -9,19 +9,20 @@ import type { ToolDefinition } from "../types.js";
 import { AgentGraphDialog } from "./agent-graph.js";
 import { agentOutline } from "./agent-outline.js";
 import { agentName } from "./agent-sphere.js";
-import { skillPage, skillPageStatus, useNewSinceLastMessage } from "./agent-view.js";
+import { skillPage, useNewSinceLastMessage } from "./agent-view.js";
 import { ContextColumn, ContextColumnLayout } from "./context-column.js";
-import { useContextColumn } from "./context-column-state.js";
+import { revealsColumn, useContextColumn } from "./context-column-state.js";
 import {
   alwaysAvailableTools,
   builtInAbilities,
-  initiallyExpanded,
   instructionsSummary,
   isMcpTool,
   mcpGroups,
   skillLabel,
   skillTools,
+  skillTrail,
   skillTree,
+  unlockToolsOf,
   type ContextTreeInput,
   type TreeTool,
 } from "./context-tree.js";
@@ -49,8 +50,7 @@ import {
   readProblemsSeen,
   writeProblemsSeen,
 } from "./problems.js";
-import { lockReasons } from "./skill-lock.js";
-import { SkillSheet } from "./skill-sheet.js";
+import { SkillPageView } from "./skill-page.js";
 import { TopBar } from "./top-bar.js";
 import {
   buildCodingAgentTranscript,
@@ -142,6 +142,7 @@ function App() {
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   // Hidden by default in a narrow window (the hosted editor's preview pane), remembered after.
   const contextColumn = useContextColumn();
+  const revealColumn = contextColumn.reveal;
 
   const context = state.context;
   const activeAgent = state.activeAgent;
@@ -161,6 +162,7 @@ function App() {
 
   /** Show `next` and write its URL. A skill's sheet compiles that skill on the preview's copy. */
   const navigate = (next: PreviewView, history: "push" | "replace" = "push") => {
+    if (revealsColumn(viewRef.current, next, history === "push")) revealColumn();
     setView(next);
     const url = `${pathForRoute(routeForView(next), pageBase())}${window.location.search}`;
     if (!hostTransport && `${window.location.pathname}${window.location.search}` !== url) {
@@ -216,12 +218,13 @@ function App() {
     if (!outline) return;
     const onPopState = () => {
       const next = viewForRoute(routeFromPath(window.location.pathname, outline.skillPaths, pageBase()));
+      if (revealsColumn(viewRef.current, next, true)) revealColumn();
       setView(next);
       if (next.overlay?.kind === "skill") client.inspectSkill(next.overlay.path);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [outline, client]);
+  }, [outline, client, revealColumn]);
 
   // What entered the agent's view since the caller's last message: marked New in the tree.
   const changes = useNewSinceLastMessage(state.messages, state.context, state.activeConversation);
@@ -287,7 +290,7 @@ function App() {
     agentBlueprint: outline.agentBlueprint,
     interactivePaths: outline.interactivePaths,
     gatedPaths: outline.gatedPaths,
-    newSkillPaths: new Set(changes?.skills.map((skill) => skill.path)),
+    newLinkPaths: new Set(changes?.links),
     newToolNames: new Set(changes?.tools),
   };
   const skills = skillTree(treeInput);
@@ -307,7 +310,7 @@ function App() {
   const tryDefinition = (tool: ToolDefinition) =>
     tryTool({ name: tool.name, skillPath: tool.scope === "page" ? tool.skillPath : undefined, definition: tool });
 
-  // The skill sheet: the conversation's own page for the skill the agent is on, the
+  // The skill page: the conversation's own page for the skill the agent is on, the
   // preview's copy for any other (and for that one once a tool was tried on it).
   const sheetPath = view.overlay?.kind === "skill" ? view.overlay.path : null;
   const sheetLive = sheetPath === context.path && !testedSkillPaths.has(context.path);
@@ -315,7 +318,7 @@ function App() {
     sheetPath && (sheetLive || state.inspectedContext?.path === sheetPath)
       ? skillPage(context, state.inspectedContext, sheetPath, testedSkillPaths)
       : null;
-  const sheetNode = sheetPath ? findSkill(skills, sheetPath) : null;
+  const sheetTrail = sheetPath ? skillTrail(skills, sheetPath) : null;
 
   const notices: ComposerNotice[] = [];
   const reloading = reloadNotice(state.reload);
@@ -373,16 +376,49 @@ function App() {
           column={contextColumn}
           aside={
             <ContextColumn
+              page={sheetPath}
               connected={state.connected}
               onOpenGraph={skills.length > 0 ? () => navigate({ overlay: { kind: "graph" } }) : undefined}
             >
+              {sheetPath && sheetTrail ? (
+                <SkillPageView
+                  trail={sheetTrail}
+                  page={sheetPage?.context ?? null}
+                  blueprint={outline.blueprints.get(sheetPath) ?? null}
+                  sourceToolNames={skillTools(treeInput, sheetPath).map((tool) => tool.name)}
+                  newToolNames={treeInput.newToolNames}
+                  untryable={sheetPage?.untryable ?? new Set()}
+                  unlockTools={unlockToolsOf(treeInput, skills, sheetPath)}
+                  blockApi={{
+                    toolErrors: sheetPage?.context.toolErrors ?? {},
+                    onToolSubmit: async (name, toolInput) => {
+                      setTestedSkillPaths((paths) => new Set(paths).add(sheetPath));
+                      client.callTool(name, toolInput);
+                    },
+                  }}
+                  canUndo={state.inspectCanUndo}
+                  onUndo={() => client.inspectUndo()}
+                  onTry={tryDefinition}
+                  onTryTreeTool={tryTreeTool}
+                  onOpenSkill={openSkill}
+                  onBack={closeOverlay}
+                />
+              ) : (
               <ContextTreeView
                 instructions={{ ...summary, isNew: changes?.instructions ?? false, empty: !context.systemPrompt?.trim() }}
                 tools={alwaysAvailableTools(treeInput)}
+                blocks={context.agentBlocks ?? []}
+                blockApi={{
+                  toolErrors: context.toolErrors,
+                  onToolSubmit: async (name, toolInput) => client.callTool(name, toolInput),
+                  canTry: (name) => context.tools.some((tool) => tool.name === name),
+                  onTry: (name) => {
+                    const tool = context.tools.find((candidate) => candidate.name === name);
+                    if (tool) tryDefinition(tool);
+                  },
+                }}
                 mcp={mcpGroups(state.mcpServers, context)}
                 skills={skills}
-                initiallyOpen={initiallyExpanded(skills)}
-                liveSkillPath={context.path}
                 builtIn={builtInAbilities(context)}
                 onOpenInstructions={() => navigate({ overlay: { kind: "instructions" } })}
                 onOpenSkill={openSkill}
@@ -391,6 +427,7 @@ function App() {
                 onMcpDisconnect={(id) => client.mcpDisconnect(id)}
                 onMcpRemove={(id) => client.mcpRemove(id)}
               />
+              )}
             </ContextColumn>
           }
         >
@@ -475,45 +512,6 @@ function App() {
         </ContextColumnLayout>
       </div>
 
-      <SkillSheet
-        skill={
-          sheetPath
-            ? {
-                path: sheetPath,
-                label: labelOf(sheetPath),
-                description: sheetNode?.description,
-                icon: sheetNode?.icon,
-                interactive: outline.interactivePaths.has(sheetPath),
-                isNew: treeInput.newSkillPaths.has(sheetPath),
-              }
-            : null
-        }
-        page={sheetPage?.context ?? null}
-        status={skillPageStatus({
-          showsLive: sheetPage?.showsLive ?? false,
-          current: sheetPath === context.path,
-          inUse: context.loadedSkills.some((skill) => skill.path === sheetPath),
-        })}
-        tried={state.inspectCanUndo}
-        canUndo={state.inspectCanUndo}
-        onUndo={() => client.inspectUndo()}
-        lockReasons={sheetPath && outline.gatedPaths.has(sheetPath) ? lockReasons(sheetPath, outline.blueprints) : []}
-        skillLabel={labelOf}
-        blueprint={sheetPath ? (outline.blueprints.get(sheetPath) ?? null) : null}
-        sourceToolNames={sheetPath ? skillTools(treeInput, sheetPath).map((tool) => tool.name) : []}
-        newToolNames={treeInput.newToolNames}
-        untryable={sheetPage?.untryable ?? new Set()}
-        blockApi={{
-          toolErrors: sheetPage?.context.toolErrors ?? {},
-          onToolSubmit: async (name, toolInput) => {
-            if (sheetPath) setTestedSkillPaths((paths) => new Set(paths).add(sheetPath));
-            client.callTool(name, toolInput);
-          },
-        }}
-        onTry={tryDefinition}
-        onOpenSkill={openSkill}
-        onClose={closeOverlay}
-      />
       <AgentGraphDialog
         open={view.overlay?.kind === "graph"}
         onOpenChange={(open) => (open ? undefined : closeOverlay())}
@@ -569,16 +567,7 @@ function App() {
   );
 }
 
-function findSkill<T extends { path: string; children: T[] }>(nodes: readonly T[], path: string): T | null {
-  for (const node of nodes) {
-    if (node.path === path) return node;
-    const child = findSkill(node.children, path);
-    if (child) return child;
-  }
-  return null;
-}
-
-// Fill the browser-side markdown cache before the first render, so a skill's sheet can open
+// Fill the browser-side markdown cache before the first render, so a skill's page can open
 // any `<Text src>` document, including ones whose branch is not rendered yet.
 await preloadPublicMarkdown(markdownBase);
 
