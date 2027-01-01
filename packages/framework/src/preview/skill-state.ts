@@ -1,19 +1,28 @@
+import type { StoreFlag } from "../agent-state.js";
+import { holdsAtStart, startValue, StoreState, UNKNOWN, type Lookup } from "./start-value.js";
+
 /**
  * Which names in a skill's source can change during a conversation, and which tools change
  * them. A link behind such a name waits for something to happen; a link behind a fact the
  * conversation starts with (`useAgentInfo(...)`, a constant) does not wait for anything.
  *
  * Static and best-effort, like the blueprint it belongs to: it follows local declarations in
- * one module and never evaluates anything.
+ * one module. Of values it knows only what the conversation starts with (`start-value.ts`).
  */
 export type SkillStateNames = {
   /** Names whose value can change while the conversation runs. */
   changing: ReadonlySet<string>;
   /** For a changing name, the tools whose code sets it. */
   setBy: ReadonlyMap<string, readonly string[]>;
+  /** Whether a condition holds before anything happened; undefined when the source does not
+   * show it. */
+  holdsAtStart: (condition: string) => boolean | undefined;
+  /** The same source read with what the shared stores hold now in place of their start. */
+  withStore: (flags: StoreFlags) => SkillStateNames;
 };
 
-export const NO_STATE: SkillStateNames = { changing: new Set(), setBy: new Map() };
+/** What the page knows of the shared stores' fields, by field name. */
+export type StoreFlags = Readonly<Record<string, StoreFlag>>;
 
 interface AstNode {
   type: string;
@@ -33,17 +42,27 @@ export function readSkillState(ast: AstNode): SkillStateNames {
   /** `setVerified` -> `verified`. */
   const setters = new Map<string, string>();
   const tools: { name: string; mentions: Set<string> }[] = [];
+  /** Each local name with its declaration; null for one that is not declared once, or is given. */
+  const declared = new Map<string, AstNode | null>();
 
   const addParams = (fn: AstNode) => {
     // What a component is given can change: whoever renders it may hold it as state.
-    for (const param of (fn.params as AstNode[] | undefined) ?? []) for (const name of boundNames(param)) changing.add(name);
+    for (const param of (fn.params as AstNode[] | undefined) ?? []) {
+      for (const name of boundNames(param)) {
+        changing.add(name);
+        declared.set(name, null);
+      }
+    }
   };
 
   visit(ast, (node) => {
     if (node.type === "VariableDeclarator" && isNode(node.id) && isNode(node.init)) {
       const names = boundNames(node.id);
       const used = mentionedNames(node.init);
-      for (const name of names) mentions.set(name, used);
+      for (const name of names) {
+        mentions.set(name, used);
+        declared.set(name, declared.has(name) ? null : node);
+      }
       const hook = hookOf(node.init);
       if (hook && !FACT_HOOKS.has(hook)) {
         for (const name of names) changing.add(name);
@@ -93,7 +112,54 @@ export function readSkillState(ast: AstNode): SkillStateNames {
     const by = setByTool.filter((tool) => intersects(tool.sets, sources)).map((tool) => tool.name);
     if (by.length > 0) setBy.set(name, [...new Set(by)]);
   }
-  return { changing, setBy };
+  const withStore = (flags: StoreFlags): SkillStateNames => {
+    const lookup = startValues(declared, flags);
+    const known = new Map<string, boolean | undefined>();
+    return {
+      changing,
+      setBy,
+      holdsAtStart: (condition) => {
+        if (!known.has(condition)) known.set(condition, holdsAtStart(condition, lookup));
+        return known.get(condition);
+      },
+      withStore,
+    };
+  };
+  return withStore({});
+}
+
+/** What each declared name is worth when the conversation starts. */
+function startValues(declared: ReadonlyMap<string, AstNode | null>, flags: StoreFlags): Lookup {
+  const values = new Map<string, unknown>();
+  const lookup: Lookup = Object.assign((name: string): unknown => {
+    if (values.has(name)) return values.get(name);
+    values.set(name, UNKNOWN);
+    const declaration = declared.get(name);
+    if (declaration) values.set(name, declaredValue(declaration, name, lookup));
+    return values.get(name);
+  }, { store: new StoreState(flags) });
+  return lookup;
+}
+
+function declaredValue({ id, init }: AstNode, name: string, lookup: Lookup): unknown {
+  const pattern = id as AstNode;
+  const value = startValue(init as AstNode, lookup);
+  if (pattern.type === "Identifier") return value;
+  if (pattern.type === "ArrayPattern") {
+    const at = (pattern.elements as (AstNode | null)[]).findIndex(
+      (element) => element?.type === "Identifier" && element.name === name,
+    );
+    return Array.isArray(value) && at >= 0 && at < value.length ? value[at] : UNKNOWN;
+  }
+  if (pattern.type !== "ObjectPattern" || !(value instanceof StoreState)) return UNKNOWN;
+  const property = (pattern.properties as AstNode[]).find(
+    (candidate) =>
+      candidate.type === "ObjectProperty" &&
+      !candidate.computed &&
+      (candidate.value as AstNode).type === "Identifier" &&
+      (candidate.value as AstNode).name === name,
+  );
+  return property ? value.field(String((property.key as AstNode).name)) : UNKNOWN;
 }
 
 /** The changing names a condition reads. Empty: the condition is settled from the start. */

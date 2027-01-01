@@ -3,6 +3,7 @@ import {
   parseSkillBlueprint,
   resolveSegmentValues,
   skillLinkAvailability,
+  toolDescriptions,
   type BlueprintNode,
 } from "./skill-blueprint.js";
 
@@ -418,6 +419,19 @@ describe("parseSkillBlueprint", () => {
     );
     expect(unconditional).toEqual(new Set(["/policy-questions", "/callback"]));
     expect(conditional).toEqual(new Set(["/member-portal/priority-claim"]));
+  });
+
+  it("does not call a link conditional that is shown from the start and goes away later", () => {
+    const source = `export default function P() { const [stage, setStage] = useState("intake");
+      return stage === "intake" ? <Skill path="/intake">Intake</Skill> : <Skill path="/review">Review</Skill>; }`;
+    const { conditional, unconditional } = skillLinkAvailability(parseSkillBlueprint(source));
+    expect([...unconditional]).toEqual(["/intake"]);
+    expect([...conditional]).toEqual(["/review"]);
+  });
+
+  it("carries a tool's description where it is plain text", () => {
+    const source = "export default () => <><Tool name=\"a\" description=\"Looks it up.\" /><Tool name=\"b\" description={`Two\n  lines.`} /><Tool name=\"c\" description={text()} /></>;";
+    expect([...toolDescriptions(parseSkillBlueprint(source))]).toEqual([["a", "Looks it up."], ["b", "Two lines."]]);
   });
 
   it("returns an empty blueprint for unparseable source instead of throwing", () => {

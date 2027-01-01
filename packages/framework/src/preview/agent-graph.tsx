@@ -155,14 +155,14 @@ export type AgentGraphProps = {
   agentBlueprint: SkillBlueprint | null;
   skillMetadata: ReadonlyMap<string, SkillGraphMeta>;
   interactivePaths: ReadonlySet<string>;
-  gatedPaths: ReadonlySet<string>;
+  lockedPaths: ReadonlySet<string>;
   agentLabel: string;
   onOpenSkill: (path: string) => void;
   onOpenAgent: () => void;
 };
 
 function useGraph(props: AgentGraphProps): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  const { context, blueprints, agentBlueprint, skillMetadata, interactivePaths, gatedPaths, agentLabel, onOpenSkill, onOpenAgent } = props;
+  const { context, blueprints, agentBlueprint, skillMetadata, interactivePaths, lockedPaths, agentLabel, onOpenSkill, onOpenAgent } = props;
   return useMemo(() => {
     const topology = buildSkillGraph(context, blueprints, agentBlueprint, skillMetadata);
     const loaded = new Set(context.loadedSkills.map((skill) => skill.path));
@@ -177,7 +177,7 @@ function useGraph(props: AgentGraphProps): { nodes: GraphNode[]; edges: GraphEdg
       return { x: x - NODE_WIDTH / 2, y: y - NODE_HEIGHT / 2 };
     };
     const stateOf = (path: string, locked: boolean): NodeState =>
-      path === context.path ? "in-use" : loaded.has(path) ? "read" : locked || gatedPaths.has(path) ? "locked" : null;
+      path === context.path ? "in-use" : loaded.has(path) ? "read" : locked || lockedPaths.has(path) ? "locked" : null;
 
     const nodes: GraphNode[] = [
       {
@@ -214,7 +214,7 @@ function useGraph(props: AgentGraphProps): { nodes: GraphNode[]; edges: GraphEdg
       data: { state: edge.state, condition: conditionText(edge) },
     }));
     return { nodes, edges };
-  }, [context, blueprints, agentBlueprint, skillMetadata, interactivePaths, gatedPaths, agentLabel, onOpenSkill, onOpenAgent]);
+  }, [context, blueprints, agentBlueprint, skillMetadata, interactivePaths, lockedPaths, agentLabel, onOpenSkill, onOpenAgent]);
 }
 
 /** The canvas, the whole graph fitted to the dialog. */

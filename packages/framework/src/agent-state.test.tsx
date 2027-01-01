@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { restoreAgentStores, snapshotAgentStores } from "./agent-state.js";
+import { agentStoreFlags, restoreAgentStores, snapshotAgentStores } from "./agent-state.js";
 import { AgentSiteRuntime, Agent, Text, Tool, createAgentStore, useRouter } from "./index.js";
 
 /** One module-level definition — state and actions together, Zustand-style.
@@ -241,5 +241,40 @@ describe("store snapshots (curb say)", () => {
       "no-such-store",
     ]);
     expect(snapshotAgentStores(stamp).stores.cart).toEqual({ values: { items: 1 } });
+  });
+
+  it("tells a page whether a field is set, never what it holds", async () => {
+    const stamp = new AgentSiteRuntime(stampSite);
+    const flags = agentStoreFlags(stamp);
+    expect(flags).toMatchObject({ label: "set", note: "set" });
+    // A store nothing has used yet counts with its initial state.
+    expect(flags.items).toBe("empty");
+    await stamp.callTool("update_stamp", {});
+    expect(agentStoreFlags(stamp)).toMatchObject({ label: "set", note: "empty", at: "set" });
+
+    const cart = buildRuntime();
+    expect(agentStoreFlags(cart).items).toBe("empty");
+    await cart.callTool("add_item", {});
+    expect(agentStoreFlags(cart).items).toBe("set");
+  });
+
+  it("counts an unused store with its initial state, and leaves out a name two stores disagree on", async () => {
+    createAgentStore("booking", () => ({ available: true, reviewed: false }));
+    const useVisit = createAgentStore<{ reviewed: boolean; review: () => void }>("visit", (set) => ({
+      reviewed: false,
+      review: () => set({ reviewed: true }),
+    }));
+    function VisitPage() {
+      const review = useVisit((state) => state.review);
+      return <Tool name="review" description="Review the visit." onSubmit={() => (review(), { ok: true })} />;
+    }
+    const visit = new AgentSiteRuntime(() => (
+      <Agent>
+        <VisitPage />
+      </Agent>
+    ));
+    expect(agentStoreFlags(visit)).toMatchObject({ available: true, reviewed: false });
+    await visit.callTool("review", {});
+    expect(agentStoreFlags(visit)).not.toHaveProperty("reviewed");
   });
 });

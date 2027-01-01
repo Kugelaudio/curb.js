@@ -1,3 +1,4 @@
+import type { StoreFlag } from "../agent-state.js";
 import type { AuthoringDiagnostic } from "../authoring.js";
 import type { AgentChatMessage, LlmCallRecord } from "../llm/types.js";
 import type { McpServerSummary } from "../mcp/manager.js";
@@ -28,6 +29,8 @@ export type VoiceSessionState = {
 export type DemoClientState = {
   connected: boolean;
   context: CompiledContext | null;
+  /** What the shared stores hold now, without their contents (`storeFlags` of the frame). */
+  storeFlags: Readonly<Record<string, StoreFlag>>;
   stateSnapshot: string[];
   agentContext: AgentContextEntry[];
   events: ContextEvent[];
@@ -79,6 +82,7 @@ export type DemoClientState = {
 const INITIAL_STATE: DemoClientState = {
   connected: false,
   context: null,
+  storeFlags: {},
   stateSnapshot: [],
   agentContext: [],
   events: [],
@@ -342,6 +346,7 @@ export class DemoWsClient {
       case "context":
         this.patch({
           context: message.context,
+          storeFlags: message.storeFlags ?? {},
           stateSnapshot: message.stateSnapshot,
           agentContext: message.agentContext,
           events: message.events,

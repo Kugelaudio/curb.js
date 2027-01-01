@@ -140,6 +140,56 @@ export function snapshotAgentStores(runtime: { readonly info: AgentInfoStore }):
   return { stores, skipped };
 }
 
+/** What a page may know of a store field: a boolean as it is, of anything else only whether
+ * there is something in it. */
+export type StoreFlag = boolean | "set" | "empty";
+
+/**
+ * The fields of every store a runtime has created, by field name, without their contents: the
+ * preview tells from it which conditions in a skill's source are met, and its page may be
+ * public. A defined store this runtime has not used yet counts with its initial state. A field
+ * name two stores disagree on is left out.
+ */
+export function agentStoreFlags(runtime: { readonly info: AgentInfoStore }): Record<string, StoreFlag> {
+  const flags = new Map<string, StoreFlag | null>();
+  const stores = storesByRuntime.get(runtime.info);
+  for (const [key, initializer] of initializers) {
+    const api = stores?.get(key);
+    const fields = api ? fieldFlags(api.getState() as object) : initialFlags(initializer);
+    for (const [field, flag] of fields) {
+      flags.set(field, flags.has(field) && flags.get(field) !== flag ? null : flag);
+    }
+  }
+  return Object.fromEntries([...flags].filter((entry): entry is [string, StoreFlag] => entry[1] !== null));
+}
+
+/** Each definition's initial flags, built once: the context is sent often. */
+const initialFlagsOf = new WeakMap<StoreInitializer<object>, [string, StoreFlag][]>();
+
+function initialFlags(initializer: StoreInitializer<object>): [string, StoreFlag][] {
+  let flags = initialFlagsOf.get(initializer);
+  if (!flags) {
+    flags = fieldFlags(createStore<object>((set, get) => initializer(set, get)).getState());
+    initialFlagsOf.set(initializer, flags);
+  }
+  return flags;
+}
+
+function fieldFlags(state: object): [string, StoreFlag][] {
+  return Object.entries(state).flatMap(([field, value]) =>
+    typeof value === "function" ? [] : [[field, storeFlag(value)] as [string, StoreFlag]],
+  );
+}
+
+function storeFlag(value: unknown): StoreFlag {
+  if (typeof value === "boolean") return value;
+  const empty =
+    !value ||
+    (Array.isArray(value) && value.length === 0) ||
+    ((value instanceof Set || value instanceof Map) && value.size === 0);
+  return empty ? "empty" : "set";
+}
+
 /**
  * Put saved store data back into a runtime, creating any store its components have not used
  * yet from its definition. Returns the keys no `createAgentStore` defines any more (renamed or

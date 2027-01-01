@@ -1,3 +1,4 @@
+import { agentStoreFlags } from "../agent-state.js";
 import type { AgentSession } from "../agent-session.js";
 import type { DiscoveredAgent } from "../agent.node.js";
 import { experimentDeclarations } from "../experiments.js";
@@ -18,6 +19,7 @@ export function contextFrame(runtime: AgentSiteRuntime): Extract<ServerMessage, 
     stateSnapshot: snapshot.stateSnapshot,
     agentContext: snapshot.agentContext,
     events: snapshot.events,
+    storeFlags: agentStoreFlags(runtime),
   };
 }
 

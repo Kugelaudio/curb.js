@@ -5,6 +5,7 @@
  * be imported by the browser bundle without pulling in any Node-only code.
  * All runtime helpers here are pure.
  */
+import type { StoreFlag } from "../agent-state.js";
 import type { AuthoringDiagnostic } from "../authoring.js";
 import type { AgentPreviewHints } from "../config.js";
 import type { ExperimentDeclaration } from "../experiments.js";
@@ -120,6 +121,8 @@ export type ServerMessage =
       stateSnapshot: string[];
       agentContext: AgentContextEntry[];
       events: ContextEvent[];
+      /** The shared stores' fields, without their contents: which conditions are met now. */
+      storeFlags?: Record<string, StoreFlag>;
     }
   | { type: "messages"; messages: AgentChatMessage[] }
   /** Cumulative assistant text of the in-flight turn, updated per token batch.

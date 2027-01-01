@@ -24,7 +24,6 @@ export function SkillPageView({
   trail,
   page,
   blueprint,
-  sourceToolNames,
   newToolNames,
   untryable,
   unlockTools,
@@ -41,8 +40,6 @@ export function SkillPageView({
   /** The compile to show; null until the preview's copy of this skill arrives. */
   page: CompiledContext | null;
   blueprint: SkillBlueprint | null;
-  /** Tool names the skill's source states, conditional ones included. */
-  sourceToolNames: readonly string[];
   newToolNames: ReadonlySet<string>;
   untryable: ReadonlySet<string>;
   unlockTools: readonly UnlockTool[];
@@ -56,18 +53,27 @@ export function SkillPageView({
   onBack: () => void;
 }) {
   const skill = trail[trail.length - 1];
-  const locked = skill.state === "locked";
-  const unopened = skill.children.length > 0 && skill.state !== "in-use" && skill.state !== "read";
+  const parent = trail.at(-2);
+  // The overview says nothing about a skill further in than the agent has got. Its own page
+  // does: what it waits for, and that the skill around it is not open either.
+  const locked = skill.locks.length > 0;
+  const outside = parent && !skill.reachable && !isOpened(parent) ? parent : null;
+  const unopened = skill.children.length > 0 && !isOpened(skill);
   return (
     <article className="px-6 pt-1 pb-10" aria-label={skill.label}>
-      <SkillPath key={skill.path} trail={trail} onOpenSkill={onOpenSkill} onBack={onBack} />
+      <SkillPath key={`path:${skill.path}`} trail={trail} onOpenSkill={onOpenSkill} onBack={onBack} />
       <header>
         <div className="flex items-center gap-3">
           <CardIcon icon={skillIcon(skill)} muted={locked} />
           <h3 className="m-0 min-w-0 flex-1 text-lg leading-snug font-semibold">{skill.label}</h3>
-          <SkillStatus skill={skill} />
+          <SkillStatus skill={locked ? { ...skill, state: "locked" } : skill} />
         </div>
         {skill.description ? <p className="m-0 mt-2.5 text-pretty text-muted-foreground">{skill.description}</p> : null}
+        {outside ? (
+          <p className="m-0 mt-2.5 text-[0.8125rem] text-muted-foreground">
+            Sits inside {outside.label}, which is not open yet.
+          </p>
+        ) : null}
       </header>
       {canUndo ? (
         <div className="mt-3 flex items-center gap-2.5 text-[0.8125rem] text-muted-foreground">
@@ -80,15 +86,16 @@ export function SkillPageView({
       ) : null}
       {page ? (
         <PageSections
-          key={skill.path}
+          key={`page:${skill.path}`}
           skill={skill}
+          locked={locked}
           page={page}
           blueprint={blueprint}
-          sourceToolNames={sourceToolNames}
           newToolNames={newToolNames}
           untryable={untryable}
           blockApi={blockApi}
           onTry={onTry}
+          onTryTreeTool={onTryTreeTool}
           onOpenSkill={onOpenSkill}
           unlock={locked ? <Unlock skill={skill} tools={unlockTools} onTry={onTryTreeTool} /> : null}
         />
@@ -215,20 +222,31 @@ function Unlock({
   return (
     <section>
       <Heading>What the agent can do to unlock it</Heading>
+      <Note>{whereTools(tools)}</Note>
       <div className="flex flex-col gap-2">
         {tools.map(({ tool, from }) => (
           <ToolLine
             key={`${from?.path}:${tool.name}`}
             tool={tool}
-            note={from ? `In ${from.label}` : undefined}
             isNew={tool.isNew}
-            blocked={false}
+            locked={tool.lock?.sentence}
             onTry={() => onTry(tool)}
           />
         ))}
       </div>
     </section>
   );
+}
+
+/** "This tool is in Member portal.", for the tools that unlock a skill. */
+function whereTools(tools: readonly UnlockTool[]): string {
+  const places = [...new Set(tools.map(({ from }) => from?.label ?? "the agent's own tools"))];
+  return `${tools.length === 1 ? "This tool is" : "These tools are"} in ${places.join(" and ")}.`;
+}
+
+/** The agent has read it. */
+function isOpened(skill: SkillNode): boolean {
+  return skill.state === "in-use" || skill.state === "read";
 }
 
 /** Text past either of these starts folded. */
@@ -243,26 +261,31 @@ function isLong(text: readonly PageBlock[]): boolean {
   return characters > TEXT_SHOWN.characters || text.length > TEXT_SHOWN.blocks;
 }
 
+/** What every tool of a locked skill waits for. */
+const WITH_SKILL = "Unlocks with this skill.";
+
 function PageSections({
   skill,
+  locked,
   page,
   blueprint,
-  sourceToolNames,
   newToolNames,
   untryable,
   blockApi,
   onTry,
+  onTryTreeTool,
   onOpenSkill,
   unlock,
 }: {
   skill: SkillNode;
+  locked: boolean;
   page: CompiledContext;
   blueprint: SkillBlueprint | null;
-  sourceToolNames: readonly string[];
   newToolNames: ReadonlySet<string>;
   untryable: ReadonlySet<string>;
   blockApi: Pick<BlockPreviewApi, "toolErrors" | "onToolSubmit">;
   onTry: (tool: ToolDefinition) => void;
+  onTryTreeTool: (tool: TreeTool) => void;
   onOpenSkill: (path: string) => void;
   unlock: ReactNode;
 }) {
@@ -274,7 +297,8 @@ function PageSections({
   );
   const tools = ownTools.filter((tool) => !claimed.has(tool.name));
   const compiledNames = new Set(page.tools.map((tool) => tool.name));
-  const later = sourceToolNames.filter((name) => !compiledNames.has(name) && !claimed.has(name));
+  // In the source, but not on this compile: not there yet, or used and gone.
+  const others = skill.tools.filter((tool) => !compiledNames.has(tool.name) && !claimed.has(tool.name));
 
   const text = page.blocks.filter(isText);
   const patterns = page.blocks.filter((block) => block.type === "block");
@@ -318,25 +342,29 @@ function PageSections({
           <SkillContent blocks={patterns} {...shared} />
         </section>
       ) : null}
-      {tools.length > 0 || later.length > 0 ? (
+      {tools.length > 0 || others.length > 0 ? (
         <section>
-          <Heading>{skill.state === "locked" ? "Tools it will get" : "Tools"}</Heading>
+          <Heading>{locked ? "Tools it will get" : "Tools"}</Heading>
           <div className="flex flex-col gap-2">
             {tools.map((tool) => (
               <ToolLine
                 key={tool.id}
                 tool={tool}
+                locked={locked ? WITH_SKILL : undefined}
                 isNew={newToolNames.has(tool.name)}
                 blocked={untryable.has(tool.name)}
                 onTry={() => onTry(tool)}
               />
             ))}
+            {others.map((tool) => (
+              <ToolLine
+                key={tool.name}
+                tool={tool}
+                locked={locked ? WITH_SKILL : tool.lock?.sentence}
+                onTry={() => onTryTreeTool(tool)}
+              />
+            ))}
           </div>
-          {later.length > 0 ? (
-            <p className="m-0 mt-2 text-[0.8125rem] text-muted-foreground">
-              Later in this skill: {later.join(", ")}.
-            </p>
-          ) : null}
         </section>
       ) : null}
       {elsewhere.length > 0 ? (

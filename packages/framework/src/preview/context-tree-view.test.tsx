@@ -154,8 +154,15 @@ describe("a skill card in the context tree", () => {
     expect(html).not.toContain("pay_out");
   });
 
-  it("marks a tool the skill in use does not have yet", () => {
-    const html = tree([skill("/live", "Live", { state: "in-use", tools: [tool("pay_out")] })]);
-    expect(openButton(html, "Try pay_out, not available yet")).toBeDefined();
+  it("marks a tool that waits for something, opened skill or not, and no other", () => {
+    const lock = { sentence: "Unlocks with verify_member.", from: "/a", unlockedBy: ["verify_member"] };
+    for (const state of [null, "in-use"] as const) {
+      const html = tree([skill("/a", "A", { state, tools: [{ ...tool("pay_out"), skillPath: "/a", lock }, tool("used_up")] })]);
+      const locked = openButton(html, "pay_out, locked. Unlocks with verify_member.");
+      expect(locked.inner).toContain("lucide-lock");
+      // It opens the skill's page, not a form.
+      expect(attributeOf(locked, "aria-haspopup")).toBeUndefined();
+      expect(openButton(html, "Try used_up").inner).not.toContain("lucide-lock");
+    }
   });
 });

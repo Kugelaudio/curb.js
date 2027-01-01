@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRightIcon, FileTextIcon, WrenchIcon, ZapIcon } from "lucide-react";
+import { ChevronRightIcon, FileTextIcon, LockIcon, WrenchIcon, ZapIcon } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog.js";
@@ -11,6 +11,7 @@ import type { CompiledContext, ToolDefinition } from "../types.js";
 import { NewBadge } from "./agent-view.js";
 import { resolveIcon } from "./icon.js";
 import { Prose } from "./prose.js";
+import { LockedStatus, lockedToolHint } from "./skill-parts.js";
 import { resolveSegmentValues, type BlueprintNode } from "./skill-blueprint.js";
 
 type PageBlock = CompiledContext["blocks"][number];
@@ -79,42 +80,45 @@ export function SkillContent({
   );
 }
 
-/** A tool on a skill's page: its name, and Try. When the conversation unlocked it, test
+/** A tool on a skill's page: its name, and Try. A locked one says what it waits for. When the conversation unlocked it, test
  * runs cannot reach it, and the line says so instead of offering one. */
 export function ToolLine({
   tool,
-  note,
-  isNew,
-  blocked,
+  locked,
+  isNew = false,
+  blocked = false,
   onTry,
 }: {
   tool: Pick<ToolDefinition, "name" | "icon"> & { description?: string };
-  /** Where the tool is, when it is not this skill's own. */
-  note?: string;
-  isNew: boolean;
-  blocked: boolean;
+  /** What has to happen before the agent can call it. */
+  locked?: string;
+  isNew?: boolean;
+  /** Test runs cannot reach it. */
+  blocked?: boolean;
   onTry: () => void;
 }) {
-  const Icon = resolveIcon(tool.icon) ?? WrenchIcon;
+  const Icon = locked ? LockIcon : (resolveIcon(tool.icon) ?? WrenchIcon);
   return (
     <div className="flex items-start gap-3 rounded-[14px] border border-border px-3 py-2.5 text-sm">
       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
           <span className="truncate font-medium">{tool.name}</span>
-          {note ? <span className="shrink-0 text-[0.8125rem] text-muted-foreground">{note}</span> : null}
           {isNew ? <NewBadge /> : null}
         </span>
         {tool.description ? (
           <span className="line-clamp-3 text-[0.8125rem] leading-snug text-muted-foreground">{tool.description}</span>
         ) : null}
-        {blocked ? (
+        {locked ? <span className="mt-1 text-[0.8125rem]">{locked}</span> : null}
+        {blocked && !locked ? (
           <span className="text-[0.8125rem] text-muted-foreground">
             The conversation unlocked this tool, so test runs cannot reach it. Try it by asking the agent.
           </span>
         ) : null}
       </span>
-      {blocked ? null : (
+      {locked ? (
+        <LockedStatus hint={lockedToolHint(locked)} />
+      ) : blocked ? null : (
         <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={onTry}>
           Try
         </Button>
