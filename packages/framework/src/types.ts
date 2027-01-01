@@ -335,7 +335,10 @@ export type PageBlock =
    * The model never sees blocks — block compilers emit plain content lines
    * and tools instead. `claimedTools` are rendered by the block's own
    * preview, so the generic tool cards/fallback must skip them. */
-  | { type: "block"; name: string; payload: unknown; claimedTools?: string[] };
+  | PatternBlock;
+
+/** A block with a look of its own in the preview (see `blocks/types.ts`). */
+export type PatternBlock = { type: "block"; name: string; payload: unknown; claimedTools?: string[] };
 
 export type LoadedSkill = {
   path: string;
@@ -362,6 +365,8 @@ export type CompiledContext = {
   toolErrors: Record<string, string>;
   links: ContextLink[];
   blocks: PageBlock[];
+  /** The blocks the agent renders outside its skills, such as a `<Procedure>` beside its tools. */
+  agentBlocks?: PatternBlock[];
   tools: ToolDefinition[];
   /** Framework authoring problems. Never sent to the LLM context snapshot. */
   diagnostics: AuthoringDiagnostic[];

@@ -46,7 +46,7 @@ export function SkillPageView({
   newToolNames: ReadonlySet<string>;
   untryable: ReadonlySet<string>;
   unlockTools: readonly UnlockTool[];
-  blockApi: BlockPreviewApi;
+  blockApi: Pick<BlockPreviewApi, "toolErrors" | "onToolSubmit">;
   canUndo: boolean;
   onUndo: () => void;
   onTry: (tool: ToolDefinition) => void;
@@ -254,7 +254,7 @@ function PageSections({
   sourceToolNames: readonly string[];
   newToolNames: ReadonlySet<string>;
   untryable: ReadonlySet<string>;
-  blockApi: BlockPreviewApi;
+  blockApi: Pick<BlockPreviewApi, "toolErrors" | "onToolSubmit">;
   onTry: (tool: ToolDefinition) => void;
   onOpenSkill: (path: string) => void;
   unlock: ReactNode;
@@ -267,7 +267,7 @@ function PageSections({
   );
   const tools = ownTools.filter((tool) => !claimed.has(tool.name));
   const compiledNames = new Set(page.tools.map((tool) => tool.name));
-  const later = sourceToolNames.filter((name) => !compiledNames.has(name));
+  const later = sourceToolNames.filter((name) => !compiledNames.has(name) && !claimed.has(name));
 
   const text = page.blocks.filter(isText);
   const patterns = page.blocks.filter((block) => block.type === "block");
@@ -276,7 +276,14 @@ function PageSections({
   const long = isLong(text);
   const shared = {
     templateNodes: blueprint ? templatedNodes(blueprint.nodes) : [],
-    blockApi,
+    blockApi: {
+      ...blockApi,
+      canTry: (name: string) => page.tools.some((tool) => tool.name === name) && !untryable.has(name),
+      onTry: (name: string) => {
+        const tool = page.tools.find((candidate) => candidate.name === name);
+        if (tool) onTry(tool);
+      },
+    },
     onOpenSkill,
   };
   return (

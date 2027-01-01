@@ -120,10 +120,14 @@ function treeTools(
   });
 }
 
-/** The agent module's own tools: always available, whatever skill is in use. */
+/** The agent module's own tools: always available, whatever skill is in use. A tool one of its
+ * blocks shows, such as a procedure's "Next step", is on that block. */
 export function alwaysAvailableTools(input: ContextTreeInput): TreeTool[] {
+  const shownByBlocks = new Set(input.live.agentBlocks?.flatMap((block) => block.claimedTools ?? []));
   const compiled = input.live.tools.filter((tool) => tool.scope === "global" && !isMcpTool(tool));
-  return treeTools(staticToolCalls(input.agentBlueprint), compiled, input.newToolNames);
+  return treeTools(staticToolCalls(input.agentBlueprint), compiled, input.newToolNames).filter(
+    (tool) => !shownByBlocks.has(tool.name),
+  );
 }
 
 /** A skill's own tools: what its source names, and what its compile carries now. */

@@ -403,6 +403,16 @@ function App() {
               <ContextTreeView
                 instructions={{ ...summary, isNew: changes?.instructions ?? false, empty: !context.systemPrompt?.trim() }}
                 tools={alwaysAvailableTools(treeInput)}
+                blocks={context.agentBlocks ?? []}
+                blockApi={{
+                  toolErrors: context.toolErrors,
+                  onToolSubmit: async (name, toolInput) => client.callTool(name, toolInput),
+                  canTry: (name) => context.tools.some((tool) => tool.name === name),
+                  onTry: (name) => {
+                    const tool = context.tools.find((candidate) => candidate.name === name);
+                    if (tool) tryDefinition(tool);
+                  },
+                }}
                 mcp={mcpGroups(state.mcpServers, context)}
                 skills={skills}
                 builtIn={builtInAbilities(context)}

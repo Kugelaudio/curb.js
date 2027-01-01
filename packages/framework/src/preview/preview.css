@@ -183,6 +183,223 @@
   font-size: 0.8125rem;
 }
 
+/* One card per situation; the steps read down a line of numbers. */
+.ctx-situation-heading {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.ctx-situation + .ctx-situation > .ctx-situation-heading {
+  display: none;
+}
+
+.ctx-situation-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--card);
+}
+
+.ctx-situation-card[data-state="now"] {
+  border-color: color-mix(in oklab, var(--success, #22c55e) 45%, var(--border));
+}
+
+.ctx-situation-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.75rem 0.875rem;
+  text-align: left;
+}
+
+button.ctx-situation-head:hover {
+  background: var(--accent);
+}
+
+.ctx-situation-head:focus-visible,
+.ctx-situation-try:focus-visible,
+.ctx-situation-also button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.ctx-situation-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.625rem;
+  background: color-mix(in oklab, var(--skill) 10%, transparent);
+  color: var(--skill);
+}
+
+.ctx-situation-icon svg,
+.ctx-situation-arrow {
+  width: 1rem;
+  height: 1rem;
+}
+
+.ctx-situation-card[data-state="other"] .ctx-situation-icon {
+  background: var(--accent);
+  color: var(--muted-foreground);
+}
+
+.ctx-situation-arrow {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  transition: transform 0.2s;
+}
+
+[aria-expanded="true"] > .ctx-situation-arrow {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-situation-arrow {
+    transition: none;
+  }
+}
+
+.ctx-situation-about {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ctx-situation-when {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ctx-situation-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.ctx-situation-now {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+}
+
+.ctx-situation-now::before {
+  content: "";
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 9999px;
+  background: var(--success, #22c55e);
+}
+
+.ctx-situation-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0.5rem 0.875rem 0.875rem;
+  list-style: none;
+}
+
+.ctx-situation-steps > li {
+  position: relative;
+  display: flex;
+  gap: 0.75rem;
+  padding: 0 0 1rem 0.25rem;
+}
+
+.ctx-situation-steps > li:last-child {
+  padding-bottom: 0;
+}
+
+.ctx-situation-steps > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 1.75rem;
+  bottom: 0.25rem;
+  left: 1rem;
+  width: 1px;
+  background: var(--border);
+}
+
+.ctx-situation-number {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.ctx-situation-card[data-state="now"] .ctx-situation-number {
+  border-color: var(--skill);
+  background: color-mix(in oklab, var(--skill) 10%, transparent);
+  color: var(--skill);
+}
+
+.ctx-situation-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 0.1rem;
+}
+
+.ctx-situation-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.ctx-situation-option {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.ctx-situation-try {
+  flex-shrink: 0;
+  height: 1.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.ctx-situation-try:hover {
+  background: var(--accent);
+}
+
+.ctx-situation-also {
+  margin: 0;
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.ctx-situation-also button {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: 3px;
+}
+
 .ctx-procedure {
   margin: 0.25rem 0;
 }

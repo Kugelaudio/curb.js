@@ -141,6 +141,10 @@ export type BlockPreviewApi = {
   /** Last validation error per tool. */
   toolErrors: Record<string, string>;
   onToolSubmit: (name: string, input: Record<string, unknown>) => Promise<void>;
+  /** Whether the page has this tool now and a test run can reach it. */
+  canTry: (name: string) => boolean;
+  /** Open the dialog that reads and tries this tool. */
+  onTry: (name: string) => void;
 };
 
 export type BlockPreviewProps<TPayload = unknown> = {

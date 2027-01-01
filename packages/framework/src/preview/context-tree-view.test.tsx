@@ -16,6 +16,8 @@ function tree(skills: SkillNode[]): string {
     <ContextTreeView
       instructions={{ firstSentence: "You are Nora.", size: "4 sections", isNew: false, empty: false }}
       tools={[]}
+      blocks={[]}
+      blockApi={{ toolErrors: {}, onToolSubmit: async () => {}, canTry: () => true, onTry: () => {} }}
       mcp={[]}
       skills={skills}
       builtIn={[]}

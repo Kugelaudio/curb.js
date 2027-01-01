@@ -1,4 +1,5 @@
 import { procedureBlock } from "./procedure/definition.js";
+import { situationBlock } from "./situation/definition.js";
 import type { BlockBlueprintExpander, BlockCompiler, BlockDefinition } from "./types.js";
 
 /**
@@ -9,7 +10,7 @@ import type { BlockBlueprintExpander, BlockCompiler, BlockDefinition } from "./t
  * from the same list. The browser-only half — pairing each definition with
  * its preview renderer — lives in `preview-registry.tsx`.
  */
-export const blockDefinitions: readonly BlockDefinition[] = [procedureBlock];
+export const blockDefinitions: readonly BlockDefinition[] = [procedureBlock, situationBlock];
 
 const byTag = new Map(blockDefinitions.map((block) => [block.tag, block]));
 

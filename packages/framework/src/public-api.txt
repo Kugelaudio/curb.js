@@ -47,6 +47,10 @@
 . ContextEvent
 . ContextLink
 . ConversationSink
+. Decide
+. DecideProps
+. Do
+. DoProps
 . EffectiveSettings
 . ErrorMessage
 . Field
@@ -94,6 +98,8 @@
 . SettingsOrigin
 . SettingsRefusalCode
 . SettingsRefusedError
+. Situation
+. SituationProps
 . Skill
 . SkillMeta
 . SkillProps

@@ -1,6 +1,7 @@
 import { getBlockCompiler } from "./blocks/registry.js";
 import { REGION_TAG } from "./blocks/types.js";
 import type { BlockCompileApi, BlockRegion } from "./blocks/types.js";
+import type { PatternBlock } from "./types.js";
 import {
   AUTHORING_DIAGNOSTIC_CODES,
   AgentAuthoringError,
@@ -282,6 +283,14 @@ function collectGlobalAffordances(
       return;
   }
 
+  if (node.type.startsWith("agent-block-")) {
+    compileBlockNode(node, context, registry, {
+      compileChild: (child) => collectGlobalAffordances(child, context, registry),
+      place: (block) => (context.agentBlocks ??= []).push(block),
+    });
+    return;
+  }
+
   for (const child of node.children) {
     collectGlobalAffordances(child, context, registry);
   }
@@ -339,7 +348,16 @@ function walkPage(
   // Pattern blocks (src/blocks/): compiled via the registry — the compiler
   // knows no individual block. The block consumes its own children.
   if (node.type.startsWith("agent-block-")) {
-    compileBlockNode(node, context, registry, options);
+    // Reserve the block's slot BEFORE compiling: its children may render blocks of their own
+    // (a procedure's outcome), and the block itself must appear at its authored position ABOVE them.
+    const insertAt = context.blocks.length;
+    compileBlockNode(node, context, registry, {
+      compileChild: (child, render) =>
+        walkPage(child, context, registry, { ...options, render: options.render && render }),
+      place: (block) => {
+        if (options.render) context.blocks.splice(insertAt, 0, block);
+      },
+    });
     return;
   }
 
@@ -358,7 +376,11 @@ function compileBlockNode(
   node: SemanticNode,
   context: CompiledContext,
   registry: Map<string, ToolRegistryEntry>,
-  options: { render: boolean; skillPath: string },
+  /** What differs between a block on a skill's page and one on the agent itself. */
+  at: {
+    compileChild: (node: SemanticNode, render: boolean) => void;
+    place: (block: PatternBlock) => void;
+  },
 ) {
   const compileBlock = getBlockCompiler(node.type);
   if (!compileBlock) {
@@ -374,10 +396,7 @@ function compileBlockNode(
   const api: BlockCompileApi = {
     addContent: (text) => addText(context, "text", text),
     compileChildren: (nodes, childOptions) => {
-      const render = options.render && (childOptions?.render ?? true);
-      for (const child of nodes) {
-        walkPage(child, context, registry, { render, skillPath: options.skillPath });
-      }
+      for (const child of nodes) at.compileChild(child, childOptions?.render ?? true);
     },
     regions: (blockNode) => {
       const regions: BlockRegion[] = [];
@@ -393,19 +412,13 @@ function compileBlockNode(
     },
   };
 
-  // Reserve the block's slot BEFORE compiling: compileChildren may render
-  // child blocks (a gate's unlocked content), and the block itself — the
-  // banner, the card — must appear at its authored position ABOVE them.
-  const insertAt = context.blocks.length;
   const result = compileBlock(node, api);
-  if (options.render) {
-    context.blocks.splice(insertAt, 0, {
-      type: "block",
-      name: node.type.replace(/^agent-block-/, ""),
-      payload: result.payload,
-      claimedTools: result.claimedTools,
-    });
-  }
+  at.place({
+    type: "block",
+    name: node.type.replace(/^agent-block-/, ""),
+    payload: result.payload,
+    claimedTools: result.claimedTools,
+  });
 }
 
 function addLink(

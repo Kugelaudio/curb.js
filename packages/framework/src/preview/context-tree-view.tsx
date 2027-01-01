@@ -9,10 +9,13 @@ import {
 import { Button } from "@/components/ui/button.js";
 import { openSignIn } from "./open-sign-in.js";
 import { cn } from "@/lib/utils.js";
+import type { BlockPreviewApi } from "../blocks/types.js";
 import type { McpServerSummary } from "../mcp/manager.js";
+import type { PatternBlock } from "../types.js";
 import { serverIconSources } from "./server-icon.js";
 import { NewBadge } from "./agent-view.js";
 import { shownChildren, type McpGroup, type SkillNode, type TreeTool } from "./context-tree.js";
+import { SkillContent } from "./skill-content.js";
 import {
   CARD,
   CardIcon,
@@ -34,6 +37,8 @@ import {
 export function ContextTreeView({
   instructions,
   tools,
+  blocks,
+  blockApi,
   mcp,
   skills,
   builtIn,
@@ -46,6 +51,9 @@ export function ContextTreeView({
 }: {
   instructions: { firstSentence: string; size: string; isNew: boolean; empty: boolean };
   tools: readonly TreeTool[];
+  /** What the agent renders outside its skills: a procedure, a situation. */
+  blocks: readonly PatternBlock[];
+  blockApi: BlockPreviewApi;
   mcp: readonly McpGroup[];
   skills: readonly SkillNode[];
   builtIn: readonly string[];
@@ -74,6 +82,12 @@ export function ContextTreeView({
             <OpenArrow />
           </button>
         </div>
+
+        {blocks.length > 0 ? (
+          <div className="mt-5">
+            <SkillContent blocks={blocks} templateNodes={[]} blockApi={blockApi} onOpenSkill={onOpenSkill} />
+          </div>
+        ) : null}
 
         <GroupLabel id="context-tools">Tools</GroupLabel>
         {tools.length === 0 ? <EmptyLine>None</EmptyLine> : null}
