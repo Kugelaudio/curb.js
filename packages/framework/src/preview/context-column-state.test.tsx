@@ -15,6 +15,7 @@ import {
   MIN_CONTEXT_WIDTH,
   NARROW_VIEWPORT_PX,
   parseStoredWidth,
+  revealsColumn,
   type ContextColumnState,
 } from "./context-column-state.js";
 import { TopBar } from "./top-bar.js";
@@ -30,6 +31,21 @@ describe("the Context column", () => {
     expect(initialContextOpen("open", 640)).toBe(true);
     expect(initialContextOpen("closed", 1600)).toBe(false);
     expect(initialContextOpen("something else", 1600)).toBe(true);
+  });
+
+  it("opens for a skill's page, whatever opened it", () => {
+    const overview = { overlay: null };
+    const claims = { overlay: { kind: "skill" as const, path: "/claims" } };
+    const refunds = { overlay: { kind: "skill" as const, path: "/refunds" } };
+    // A click, back and forward, and the page's own start at a skill's URL.
+    expect(revealsColumn(overview, claims, true)).toBe(true);
+    expect(revealsColumn(claims, claims, true)).toBe(true);
+    expect(revealsColumn(overview, claims, false)).toBe(true);
+    expect(revealsColumn(claims, refunds, false)).toBe(true);
+    // The agent reloaded under a page the person had hidden, and views outside the column.
+    expect(revealsColumn(claims, claims, false)).toBe(false);
+    expect(revealsColumn(claims, overview, true)).toBe(false);
+    expect(revealsColumn(overview, { overlay: { kind: "graph" } }, true)).toBe(false);
   });
 
   it("has a toggle in the top bar that says what it does", () => {
@@ -131,6 +147,7 @@ describe("the Context column", () => {
       viewportWidth: 1600,
       overlay: false,
       toggle: () => undefined,
+      reveal: () => undefined,
       apply: () => undefined,
       resetWidth: () => undefined,
     });

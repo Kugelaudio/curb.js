@@ -11,7 +11,7 @@ import { agentOutline } from "./agent-outline.js";
 import { agentName } from "./agent-sphere.js";
 import { skillPage, useNewSinceLastMessage } from "./agent-view.js";
 import { ContextColumn, ContextColumnLayout } from "./context-column.js";
-import { useContextColumn } from "./context-column-state.js";
+import { revealsColumn, useContextColumn } from "./context-column-state.js";
 import {
   alwaysAvailableTools,
   builtInAbilities,
@@ -142,6 +142,7 @@ function App() {
   const [dismissedError, setDismissedError] = useState<unknown>(null);
   // Hidden by default in a narrow window (the hosted editor's preview pane), remembered after.
   const contextColumn = useContextColumn();
+  const revealColumn = contextColumn.reveal;
 
   const context = state.context;
   const activeAgent = state.activeAgent;
@@ -161,6 +162,7 @@ function App() {
 
   /** Show `next` and write its URL. A skill's sheet compiles that skill on the preview's copy. */
   const navigate = (next: PreviewView, history: "push" | "replace" = "push") => {
+    if (revealsColumn(viewRef.current, next, history === "push")) revealColumn();
     setView(next);
     const url = `${pathForRoute(routeForView(next), pageBase())}${window.location.search}`;
     if (!hostTransport && `${window.location.pathname}${window.location.search}` !== url) {
@@ -216,12 +218,13 @@ function App() {
     if (!outline) return;
     const onPopState = () => {
       const next = viewForRoute(routeFromPath(window.location.pathname, outline.skillPaths, pageBase()));
+      if (revealsColumn(viewRef.current, next, true)) revealColumn();
       setView(next);
       if (next.overlay?.kind === "skill") client.inspectSkill(next.overlay.path);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [outline, client]);
+  }, [outline, client, revealColumn]);
 
   // What entered the agent's view since the caller's last message: marked New in the tree.
   const changes = useNewSinceLastMessage(state.messages, state.context, state.activeConversation);
@@ -373,6 +376,7 @@ function App() {
           column={contextColumn}
           aside={
             <ContextColumn
+              page={sheetPath}
               connected={state.connected}
               onOpenGraph={skills.length > 0 ? () => navigate({ overlay: { kind: "graph" } }) : undefined}
             >

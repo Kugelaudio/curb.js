@@ -284,9 +284,12 @@ function collectGlobalAffordances(
   }
 
   if (node.type.startsWith("agent-block-")) {
+    // As in walkPage: the slot comes first, so a block stands above the ones nested in it.
+    const blocks = (context.agentBlocks ??= []);
+    const insertAt = blocks.length;
     compileBlockNode(node, context, registry, {
       compileChild: (child) => collectGlobalAffordances(child, context, registry),
-      place: (block) => (context.agentBlocks ??= []).push(block),
+      place: (block) => blocks.splice(insertAt, 0, block),
     });
     return;
   }

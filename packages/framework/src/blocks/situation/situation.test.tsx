@@ -57,6 +57,27 @@ describe("<Situation>", () => {
 });
 
 describe("a block on the agent itself", () => {
+  it("stands above the blocks nested in it, in the order they are written", () => {
+    const { agentBlocks } = new AgentSiteRuntime(
+      <Agent>
+        <Situation when="First">
+          <Situation when="First, inside">
+            <Situation when="First, deepest" />
+          </Situation>
+          <Situation when="First, inside too" />
+        </Situation>
+        <Situation when="Second" />
+      </Agent>,
+    ).snapshot().context;
+    expect(agentBlocks?.map((block) => (block.payload as { when: string }).when)).toEqual([
+      "First",
+      "First, inside",
+      "First, deepest",
+      "First, inside too",
+      "Second",
+    ]);
+  });
+
   it("gives the model a procedure's steps and the preview its stepper, and moves on with its tool", async () => {
     const runtime = new AgentSiteRuntime(
       <Agent>

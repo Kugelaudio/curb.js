@@ -75,7 +75,7 @@ export function SkillPageView({
             <Undo2Icon aria-hidden="true" />
             Undo
           </Button>
-          You tried a tool here. Only your test copy changed, not the conversation.
+          You tried a tool. Only your test copy changed, not the conversation.
         </div>
       ) : null}
       {page ? (

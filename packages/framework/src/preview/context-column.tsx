@@ -20,18 +20,27 @@ export const CONTEXT_COLUMN_ID = "context-column";
  * dot that says the view is live.
  */
 export function ContextColumn({
+  page = null,
   connected,
   onOpenGraph,
   children,
 }: {
+  /** The skill whose page shows; null for the overview. */
+  page?: string | null;
   /** Connected to the agent server, so what shows is the conversation's own state. */
   connected: boolean;
   /** Opens the graph; absent when the agent has no skills. */
   onOpenGraph?: () => void;
   children: ReactNode;
 }) {
+  const scroller = useRef<HTMLElement>(null);
+  // Every page starts at its top, not where the one before it was scrolled to.
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [page]);
   return (
     <aside
+      ref={scroller}
       id={CONTEXT_COLUMN_ID}
       className="flex h-full min-h-0 flex-col overflow-y-auto border-l border-border/70 bg-card"
       aria-label="Agent context"
