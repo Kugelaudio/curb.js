@@ -16,7 +16,9 @@
 // compat-nightly.yml runs examples, smoke, browser, Node 24 Linux, macOS and Windows integration
 // tests nightly and on workflow_dispatch. Windows asks for the same of its two suites, framework
 // and scaffolders, as Linux does: unit tests here, and the integration tests and the scaffolder's
-// in compat-nightly.yml.
+// in compat-nightly.yml. A pull request runs the Windows job only when it changes something that
+// touches paths, processes or the filesystem (windowsNeeded): other code behaves the same as on
+// Linux, and compat-nightly.yml runs Windows every night.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that
@@ -29,11 +31,11 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { SUITES, affectedSuites } from "./affected.mjs";
-import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles } from "./ci-graph.mjs";
+import { isIntegration, leftToOthers, needsIsolation, PACKAGE, reached, RUNS_ON_CHANGE, SMOKE_TEST, SMOKE_TRIGGER, spawnRoots, testFiles, trackedFiles, SYSTEM_API, usesSystem } from "./ci-graph.mjs";
 
 /** Files every key reads, whatever affected.mjs maps them to. */
 export const ALWAYS = ["scripts/ci-key.mjs", "scripts/affected.mjs", "scripts/ci-graph.mjs"];
@@ -192,6 +194,36 @@ export function pullRequestFrameworkFiles(changed, { tracked = trackedFiles(), r
     .map(([test]) => test);
   const files = [...new Set([...unit, ...about, ...(smoke ? [SMOKE_TEST] : [])])].sort().map((path) => path.slice(PACKAGE.length));
   return { files, ...splitByIsolation(files, undefined, testFiles(tracked).map((path) => path.slice(PACKAGE.length))), picked: reachedFiles.length, total: testFiles(tracked).length, unit: unit.length, smoke };
+}
+
+/** Changes that can matter on Windows whatever their text says: what is installed, how the tests
+ * run, the command shim, and the scaffolder's own code, which writes projects to disk (not the text of what it writes). The website, which
+ * Windows never builds, is left out. */
+export const WINDOWS_ALWAYS = [
+  /^(?!website\/)(.*\/)?(package\.json|package-lock\.json|tsconfig[^/]*\.json|vitest\.config\.ts|\.gitattributes)$/,
+  /^\.github\/workflows\/test\.yml$/,
+  /^scripts\/(ci-key|ci-graph|affected|install-tested-packages)\.mjs$/,
+  /^packages\/framework\/bin\//,
+  /^packages\/create-curb\.js\/(?!templates\/)/,
+];
+
+/** Source that can behave differently by system: what marks a test as such (SYSTEM_API), and the
+ * builtins for files, processes, sockets and terminals imported without `node:`. */
+const SYSTEM_SOURCE = new RegExp(
+  `${SYSTEM_API.source}|["'](child_process|cluster|dgram|dns|fs|http|http2|https|module|net|os|path|process|readline|tls|tty|url|worker_threads)(/[\\w/]+)?["']`,
+);
+
+const FRAMEWORK_CODE = /^packages\/framework\/(src|scripts)\/.*\.(ts|tsx|js|mjs|cjs)$/;
+
+/** Whether a pull request's changed files can behave differently on Windows than on Linux. A
+ * deleted file counts: its text is gone. */
+export function windowsNeeded(changed, { exists = existsSync, read = (path) => readFileSync(path, "utf8") } = {}) {
+  return changed.some((file) => {
+    if (WINDOWS_ALWAYS.some((pattern) => pattern.test(file))) return true;
+    if (!FRAMEWORK_CODE.test(file)) return false;
+    if (!exists(file)) return true;
+    return /\.test\.tsx?$/.test(file) ? usesSystem(file, read) || SYSTEM_SOURCE.test(read(file)) : SYSTEM_SOURCE.test(read(file));
+  });
 }
 
 /** test.yml's run of a push to main, which keeps to unit tests. publish.yml names its suites in
@@ -404,6 +436,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     event === "pull_request"
       ? execFileSync("git", ["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
       : null;
+  // The Windows job asks this before it sets anything up: `node scripts/ci-key.mjs windows-needed`.
+  if (process.argv[2] === "windows-needed") {
+    const needed = !changed || windowsNeeded(changed);
+    console.log(needed ? "Windows runs" : "Windows skipped: no change to paths, processes or the filesystem");
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `needed=${needed}\n`);
+    process.exit(0);
+  }
   // publish.yml and test.yml's website decision name the suites they decide.
   const suites = process.env.CI_SUITES?.split(" ");
   const affected = runSuites({ event, changed, named: suites });
