@@ -781,18 +781,14 @@ export class AgentSiteRuntime {
       id: "runtime:skip_turn",
       name: SKIP_TURN_TOOL_NAME,
       description:
-        "Call this INSTEAD OF replying when the user wants you to say nothing right now — " +
-        "e.g. \"wait\", \"hold on\", \"one sec\", \"never mind\", \"don't say anything\". " +
-        "Never call it when they asked or told you something you can act on, even unfinished or ending in \"um\". " +
-        "Ends your turn immediately with no spoken or written reply. Call it alone, with no " +
-        "other text or tool calls in the same turn.",
+        "End your turn silently (no text, no other tools) when the caller wants quiet (\"wait\", \"hold on\", \"never mind\") or is only thinking aloud. Never call on actionable input.",
       scope: "runtime",
       inputSchema: {
         type: "object",
         properties: {
           asked_to_wait: {
             type: "boolean",
-            description: "true when the user asked for time or quiet (\"hold on\", \"let me think\"), so you wait longer before checking in.",
+            description: "true when the caller asked for time/quiet (waits longer before checking in).",
           },
         },
         required: ["asked_to_wait"],
@@ -830,18 +826,14 @@ export class AgentSiteRuntime {
       id: "runtime:end_call",
       name: END_CALL_TOOL_NAME,
       description:
-        "Hang up: end the voice call you are on. Call this ONLY after the user has said goodbye, " +
-        "or has clearly answered that there is nothing else. A finished request is not enough, and neither is a no to one thing you offered. " +
-        "Your closing line is its goodbye: the caller hears it in full, then the call disconnects. " +
-        "Never call it to avoid a difficult question, and never while anything is still open.",
+        "Hang up the call ONLY after the caller says goodbye or confirms nothing else is needed. Never call while anything is open or on a partial \"no\".",
       scope: "runtime",
       inputSchema: {
         type: "object",
         properties: {
           goodbye: {
             type: "string",
-            description:
-              "Your closing line, spoken to the caller before the call ends: one short, warm sentence in the caller's language.",
+            description: "One short, warm closing sentence in the caller's language.",
           },
         },
         required: ["goodbye"],

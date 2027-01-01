@@ -35,31 +35,31 @@ export const useArena = createAgentStore<{
   orderCake: (id, cake) => set((state) => ({ bookings: state.bookings.map((b) => (b.id === id ? { ...b, cake } : b)) })),
 }));
 
-const day = z.iso.date().describe("The day, as YYYY-MM-DD. Work it out from today's date in your context.");
-const players = z.number().int().min(0).max(12).describe("How many people will play, as the caller said it. 0 when they have not said a number: never guess one.");
+const day = z.iso.date().describe("YYYY-MM-DD from today's date in context.");
+const players = z.number().int().min(0).max(12).describe("Player count stated by caller; 0 if unknown (never guess).");
 
 const freeSchema = z.object({ date: day, players });
-const start = z.string().regex(/^\d{2}:00$/, "A start time as HH:00.");
+const start = z.string().regex(/^\d{2}:00$/, "HH:00");
 const offerSchema = z.object({
   date: day,
   players,
-  times: z.array(start).describe("The free start times to offer, 24-hour HH:00. Empty only when nothing is free that day."),
-  asked: start.optional().describe("The time the caller asked for, if they asked for one."),
-  name: z.string().optional().describe("The caller's name, only if they have said it."),
+  times: z.array(start).describe("Free HH:00 times to offer; empty only if full."),
+  asked: start.optional().describe("Specific HH:00 time caller asked for, if any."),
+  name: z.string().optional().describe("Caller's name, only if stated."),
 });
 const bookSchema = z.object({
   date: day,
-  time: z.string().describe("The start time, 24-hour HH:00, one of the free times."),
+  time: z.string().describe("Free start time, HH:00."),
   players,
-  name: z.string().min(1).describe("The name the booking is under, as the caller said it. Ask for it if they have not said one."),
-  birthday: z.boolean().describe("True when the caller said that someone has a birthday."),
+  name: z.string().min(1).describe("Booking name stated by caller; ask if missing."),
+  birthday: z.boolean().describe("True if someone has a birthday."),
   // Free text, checked against the menu in code: offered a list to choose from, a model can send a
   // flavour of the list that the caller did not say.
-  cake: z.string().optional().describe("What the caller has already said about a cake for this game. A flavour they named, in their word, is ordered with the booking; wanted: they want a cake but named no flavour; none: they want no cake. Leave it out when they said nothing about one. Never pick a flavour."),
+  cake: z.string().optional().describe("Caller's stated cake choice: named flavour, \"wanted\" (no flavour yet), or \"none\". Omit if unmentioned; never pick a flavour."),
 });
 const cakeSchema = z.object({
-  booking: z.string().describe("The booking number from your context, for example N-1."),
-  cake: z.string().describe("The flavour the caller named, in their word. Never pick one."),
+  booking: z.string().describe("Booking ID from context, e.g. N-1."),
+  cake: z.string().describe("Flavour stated by caller; never pick one."),
 });
 
 /** The bookings of this call, in Nova's context. */

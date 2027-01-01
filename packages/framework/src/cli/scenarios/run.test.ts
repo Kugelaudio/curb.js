@@ -455,10 +455,9 @@ describe("a reply that ends in end_call's goodbye", () => {
     expect(failures(result)).toEqual([]);
   });
 
-  it("is what the caller hears when the step said something else first: its first sentence, then the goodbye", async () => {
-    // Of two sentences in front of a tool call the first is spoken, on a call as here; the second is held back and dropped.
+  it("is what the caller hears when the step said something else first: its text, then the goodbye", async () => {
     const result = await ends("All booked, Alex. One moment while I close this.");
-    expect(result.turns[0]?.reply).toBe(`All booked, Alex. ${goodbye}`);
+    expect(result.turns[0]?.reply).toBe(`All booked, Alex. One moment while I close this. ${goodbye}`);
     expect(failures(result)).toEqual([]);
   });
 

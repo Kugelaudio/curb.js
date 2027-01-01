@@ -8,15 +8,11 @@ import { normalizeLlmPunctuation } from "./punctuation.js";
  */
 const SENTENCE_BREAK = /(?:[.!?…]+["'”’»)\]]*\s+|\n\s*)(?=\S)/g;
 
-/** For the trace: held text that reads as a finished sentence, closing punctuation or a line
- * break with nothing after it yet. */
-const LOOKS_FINISHED = /(?:[.!?…]+["'”’»)\]]*\s*|\S[ \t]*\n\s*)$/;
-/** A period after a digit may be the middle of a number ("3." then "14"). */
-const MAY_GO_ON = /\d\.\s*$/;
-/** Text that stops right at its punctuation, and a delta that carries on the same number or
- * word ("3." then "14"): no sentence ended there. */
-const ENDS_AT_PERIOD = /[.!?…]["'”’»)\]]*$/;
-const CARRIES_ON = /^[\p{L}\p{N}]/u;
+/** A sentence boundary at the end of emitted text: punctuation + whitespace, or a newline. */
+const ENDS_AT_BOUNDARY = /(?:[.!?…]+["'”’»)\]]*\s+|\n\s*)$/;
+
+/** Emitted text ending in sentence-closing punctuation without trailing whitespace yet. */
+const ENDS_WITH_PUNCT = /[.!?…]+["'”’»)\]]*$/;
 
 /**
  * Stage directions at the start of a step: narration in brackets or parentheses
@@ -37,6 +33,18 @@ const OPEN_STAGE_DIRECTION = /^\s*(?:(?:\[[^[\]]*\]|\([^()]*\))\s*)*(?:\[[^\]]*|
 const SPOKEN_LABEL =
   /(^|[.!?…]["'”’»)\]]*\s+|\n\s*)(?:(?:\[Transactional Question\][.:]?|Transactional Question(?:[.:]|(?=[ \t]*(?:\n|$))))(?:\s+|$))+/giu;
 
+/** Lowercased label forms that may start at a sentence boundary and require brief lookahead. */
+const LABEL_PREFIXES = ["[transactional question]", "transactional question"] as const;
+
+/** A completed label prefix still waiting on its trailing delimiter (`.` / `:` / `\n` vs ordinary words). */
+const PENDING_LABEL = /^(?:\[transactional question\][.:]?|transactional question[.:]?)[ \t]*$/i;
+
+/** Tool names that cannot appear as plain prose (underscore, digit, or inner capital), matching `namedTool`. */
+const CHECKABLE_TOOL_NAME = /[_\d]|[a-z][A-Z]/;
+
+/** Trailing identifier word that could be an unfinished checkable tool name. */
+const TRAILING_IDENT = /[\p{L}\p{N}_]+$/u;
+
 /** The sentences of `text`, each with the break that follows it, so that joined they are `text`. */
 function sentencesOf(text: string): string[] {
   const sentences: string[] = [];
@@ -54,30 +62,51 @@ function wordsOf(sentence: string): string {
   return sentence.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
+/** Whether `tail` (at a sentence boundary) could still grow into a standalone spoken label. */
+function couldBeSpokenLabel(tail: string): boolean {
+  const lower = tail.trimStart().toLowerCase();
+  if (!lower) return false;
+  if (LABEL_PREFIXES.some((label) => label.startsWith(lower))) return true;
+  return PENDING_LABEL.test(lower);
+}
+
+/**
+ * Earliest index in `text` from which a standalone spoken classification label might still be
+ * forming, or `text.length` when all of `text` is safe to emit.
+ */
+function labelSafeCut(text: string, prefix: string): number {
+  const combined = `${prefix}${text}`;
+  const candidates: number[] = prefix === "" ? [0] : [];
+  const boundaryRe = /(?:[.!?…]+["'”’»)\]]*\s+|\n\s*)/g;
+  for (const match of combined.matchAll(boundaryRe)) {
+    const start = match.index + match[0].length - prefix.length;
+    if (start >= 0) candidates.push(start);
+  }
+  for (const start of candidates) {
+    if (couldBeSpokenLabel(text.slice(start))) return start;
+  }
+  return text.length;
+}
+
 /** Opt-in timing records of a model step: event names, counts and durations, never words. */
 export type SpeechTrace = (event: string, fields?: Record<string, number | boolean | string | null>) => void;
 
-/** Why a piece of a step was said: the next sentence had started, or the step ended. */
-type ReleaseReason = "next_sentence" | "step_end";
+/** Why a piece of a step was said: streamed directly or flushed at step end. */
+type ReleaseReason = "stream" | "step_end";
 
 /**
  * What one turn says aloud, decided while its LLM steps stream.
  *
- * A step that calls a tool says nothing, whichever tool it is: words in front of a tool
- * ("Let me check that.") are narration of a wait, and the answer comes after the result. The
- * provider reveals the tool call only after the text, so the newest sentence of a step is
- * HELD: it is released once the next sentence starts, or when the step ends without a tool
- * call. When a tool call starts, the step falls silent: whatever is held stays held until the
- * step ends, and is dropped then. What a tool call says comes from its input or its tool, as
- * a {@link line} of its own once the call ran: an `end_call`'s goodbye, a `<Tool confirm>`
- * read-back. A model that wrote its goodbye as text too has said the start of it by then, so
- * only the rest of the goodbye is said ({@link unheard}).
+ * Text deltas stream out immediately so TTS can start speaking on the first tokens instead of
+ * waiting for an entire sentence to finish. Only narrow lookahead buffers are held:
+ * - opening stage directions (`[pauses]`, `(smiles)`) while the opening bracket is unclosed;
+ * - standalone spoken classification labels (`Transactional Question.`) while a boundary prefix matches;
+ * - a trailing identifier that is a prefix of a checkable tool name (`add_to_list`, `end_call`).
  *
- * A step's opening stage directions ({@link LEADING_STAGE_DIRECTIONS}) are never said: a step
- * opening with a bracket says nothing until it closed. A step that wrote nothing else says
- * nothing at all. Nor is a tool call the model wrote as words: once the step's unsaid text
- * names one of its tools ({@link namedTool}), the step falls silent as if the call had
- * started, and {@link leakedTool} names it.
+ * When a tool call starts (`toolInputStart`), the step falls silent immediately and any small
+ * held tail is dropped. On non-streaming steps (`wholeStep`), a step that calls a tool still
+ * says nothing. A tool's own closing line (`end_call` goodbye) is deduplicated against any
+ * matching trailing sentences already spoken ({@link unheard}).
  *
  * The transcript records exactly {@link stepText}, so what the model remembers saying is
  * what the caller heard. Steps are joined with one space, so the words of two steps never
@@ -91,7 +120,7 @@ export class TurnSpeech {
   private said = "";
   /** What the current step said. */
   private step = "";
-  /** The current step's text that has not been said yet. */
+  /** The current step's small lookahead buffer that has not been emitted yet. */
   private held = "";
   /** A tool call started: nothing more of this step is said before it ends. */
   private muted = false;
@@ -99,15 +128,13 @@ export class TurnSpeech {
   private verbatim = false;
   /** The tools of the current step, whose names are never said. */
   private toolNames: readonly string[] = [];
+  /** Subset of `toolNames` that `namedTool` checks (underscore, digit, or inner capital). */
+  private checkableTools: readonly string[] = [];
   /** The tool name the current step wrote as words. */
   private leaked: string | undefined;
   private trace: SpeechTrace | undefined;
-  /** When the held text began to read as a finished sentence; null while it does not. */
-  private heldAt: number | null = null;
-  /** Whether the trace has recorded that sentence as held. */
-  private heldTraced = false;
   /** What of the step the trace has already recorded once. */
-  private traced = { firstText: false, firstSentence: false, toolSign: false };
+  private traced = { firstText: false, toolSign: false };
 
   /** What the turn said aloud, trimmed. */
   get reply(): string {
@@ -127,36 +154,55 @@ export class TurnSpeech {
   /** A new LLM step starts, with `toolNames` the tools it may call. */
   startStep(toolNames: readonly string[] = [], trace?: SpeechTrace): void {
     this.trace = trace;
-    this.heldAt = null;
-    this.heldTraced = false;
-    this.traced = { firstText: false, firstSentence: false, toolSign: false };
+    this.traced = { firstText: false, toolSign: false };
     this.step = "";
     this.held = "";
     this.muted = false;
     this.verbatim = false;
     this.toolNames = toolNames;
+    this.checkableTools = toolNames.filter((name) => CHECKABLE_TOOL_NAME.test(name));
     this.leaked = undefined;
   }
 
-  /** One streamed text delta. Returns what to say now: every complete sentence but the newest. */
+  /** One streamed text delta. Streams safe text immediately while holding only narrow filter prefixes. */
   text(delta: string): string {
-    if (ENDS_AT_PERIOD.test(this.held) && CARRIES_ON.test(delta)) this.forgetHeld();
     this.held += delta;
     if (!this.traced.firstText && delta.trim()) {
       this.traced.firstText = true;
       this.trace?.("llm_first_text");
     }
     if (this.muted || this.leaks()) return "";
-    if (!this.step.trim() && OPEN_STAGE_DIRECTION.test(this.held)) return "";
-    let cut = 0;
-    for (const match of this.held.matchAll(SENTENCE_BREAK)) cut = match.index + match[0].length;
-    if (cut > 0) {
-      this.sentenceHeld();
-      this.sentenceCompleted();
+
+    // Before any spoken words of this step: hold only whitespace or an unclosed opening stage direction.
+    if (!this.step.trim() && !this.verbatim) {
+      if (!this.held.trim()) return "";
+      if (OPEN_STAGE_DIRECTION.test(this.held)) return "";
+      const stripped = this.held.replace(LEADING_STAGE_DIRECTIONS, "");
+      if (stripped !== this.held) {
+        this.held = stripped;
+        if (!this.held.trim() || OPEN_STAGE_DIRECTION.test(this.held)) return "";
+      }
     }
-    const said = cut === 0 ? "" : this.release(cut, "next_sentence");
-    this.noteHeld();
-    return said;
+
+    // Strip any completed standalone classification labels at boundaries.
+    if (this.spoken && !this.verbatim) {
+      this.stripCompletedLabels();
+      if (!this.held) return "";
+    }
+
+    let safeCut = this.held.length;
+    if (this.spoken && !this.verbatim) {
+      safeCut = Math.min(safeCut, labelSafeCut(this.held, this.boundaryPrefix()));
+    }
+    if (this.checkableTools.length > 0 && safeCut > 0) {
+      const match = TRAILING_IDENT.exec(this.held.slice(0, safeCut));
+      if (match && this.checkableTools.some((name) => name.startsWith(match[0]))) {
+        safeCut = Math.min(safeCut, match.index);
+      }
+    }
+
+    if (safeCut <= 0) return "";
+    return this.release(safeCut, "stream");
   }
 
   /** The provider started a tool call: nothing more of this step is said. */
@@ -170,17 +216,22 @@ export class TurnSpeech {
     this.muted = true;
   }
 
-  /** The step's response is complete. `speaks`: it ended without a tool call. Returns the
-   * held rest when it speaks; drops it otherwise. */
+  /** The step's response is complete. `speaks`: it ended without a tool call. Returns any
+   * held tail when it speaks; drops it otherwise. */
   endStep(speaks: boolean): string {
-    this.sentenceHeld();
-    if (speaks && !this.leaks()) return this.release(this.held.length, "step_end");
+    if (speaks && !this.muted && !this.leaks()) {
+      if (this.spoken && !this.verbatim) {
+        const prefix = this.boundaryPrefix();
+        const cleaned = `${prefix}${this.held}`.replace(SPOKEN_LABEL, "$1");
+        this.held = prefix ? cleaned.slice(prefix.length) : cleaned;
+      }
+      return this.release(this.held.length, "step_end");
+    }
     if (!speaks) this.toolSign("step_end");
     if (this.held.trim()) {
-      this.trace?.("sentence_dropped", { reason: this.leaked ? "tool_name" : "tool_call", heldMs: this.heldMs() });
+      this.trace?.("sentence_dropped", { reason: this.leaked ? "tool_name" : "tool_call", heldMs: null });
     }
     this.held = "";
-    this.forgetHeld();
     return "";
   }
 
@@ -201,11 +252,9 @@ export class TurnSpeech {
   /**
    * The part of `line` the caller has not heard: `line` without its leading sentences that
    * are, word for word, the last sentences this turn said. A model often writes its goodbye
-   * as text and passes it to `end_call` as well; of that text every sentence but the newest
-   * was said before the tool call showed, and saying the whole goodbye after it would say
-   * them twice. Only whole sentences that were said are left out, compared by their words
-   * (case and punctuation aside), so nothing the caller has not heard is dropped. "" when
-   * the turn has said all of it.
+   * as text and passes it to `end_call` as well; only whole sentences that were said are left
+   * out, compared by their words (case and punctuation aside), so nothing the caller has not
+   * heard is dropped. "" when the turn has said all of it.
    */
   unheard(line: string): string {
     const said = sentencesOf(this.said).map(wordsOf);
@@ -217,6 +266,25 @@ export class TurnSpeech {
       }
     }
     return line;
+  }
+
+  /** Synthetic prefix capturing whether emitted text ends at a sentence boundary or punctuation. */
+  private boundaryPrefix(): string {
+    if (!this.step || ENDS_AT_BOUNDARY.test(this.step)) return "";
+    if (ENDS_WITH_PUNCT.test(this.step)) return "x.";
+    return "x ";
+  }
+
+  /** Remove completed spoken labels when we know what follows them (delimiter + non-empty continuation or newline). */
+  private stripCompletedLabels(): void {
+    // Only replace labels that are finished (not still waiting on trailing delimiter at end of buffer).
+    const prefix = this.boundaryPrefix();
+    const combined = `${prefix}${this.held}`;
+    const cleaned = combined.replace(
+      /(^|[.!?…]["'”’»)\]]*\s+|\n\s*)(?:(?:\[Transactional Question\][.:]?[ \t]*(?=\S|\n)|Transactional Question(?:[ \t]*\n|[.:][ \t]*(?=\S|\n))))+/giu,
+      "$1",
+    );
+    this.held = prefix ? cleaned.slice(prefix.length) : cleaned;
   }
 
   /** Whether the unsaid text names a tool; if so, the step falls silent. */
@@ -235,60 +303,22 @@ export class TurnSpeech {
     this.trace?.("llm_tool_sign", { source });
   }
 
-  /** Notes for the trace since when the held text has read as a finished sentence. */
-  private noteHeld(): void {
-    if (!LOOKS_FINISHED.test(this.held)) return this.forgetHeld();
-    this.heldAt ??= performance.now();
-    if (!MAY_GO_ON.test(this.held)) this.sentenceHeld();
-  }
-
-  private forgetHeld(): void {
-    this.heldAt = null;
-    this.heldTraced = false;
-  }
-
-  /** Records the held sentence, once. A sentence ending in a number is recorded only when
-   * what follows, or the step's end, shows that it was one. */
-  private sentenceHeld(): void {
-    if (this.heldAt === null || this.heldTraced) return;
-    this.heldTraced = true;
-    this.sentenceCompleted();
-    this.trace?.("sentence_held", this.ago());
-  }
-
-  private sentenceCompleted(): void {
-    if (this.traced.firstSentence) return;
-    this.traced.firstSentence = true;
-    this.trace?.("llm_first_sentence", this.ago());
-  }
-
-  /** How long before its record the held sentence ended; nothing when it just did. */
-  private ago(): { agoMs?: number } {
-    const agoMs = this.heldMs();
-    return agoMs ? { agoMs } : {};
-  }
-
-  /** How long the finished sentence now held has waited; null when none is held. */
-  private heldMs(): number | null {
-    return this.heldAt === null ? null : performance.now() - this.heldAt;
-  }
-
   private release(cut: number, reason: ReleaseReason): string {
     const piece = this.held.slice(0, cut);
     this.held = this.held.slice(cut);
-    if (piece.trim()) {
-      // A sentence that ended in the same delta the next one began in waited 0 ms.
-      const heldMs = this.heldMs() ?? (reason === "step_end" ? null : 0);
-      this.trace?.("sentence_released", { reason, heldMs });
+    if (!piece) return "";
+    const out = this.say(piece);
+    if (out) {
+      if (reason === "step_end" || ENDS_AT_BOUNDARY.test(this.step)) {
+        this.trace?.("sentence_released", { reason, heldMs: 0 });
+      }
     }
-    this.forgetHeld();
-    return this.say(piece);
+    return out;
   }
 
   /** Append `piece` to what was said; returns the delta to stream ("" for nothing). */
   private say(piece: string): string {
     let delta = normalizeLlmPunctuation(piece);
-    if (this.spoken && !this.verbatim) delta = delta.replace(SPOKEN_LABEL, "$1");
     if (!this.step.trim()) {
       // The step's first words: no stage direction, no leading whitespace, one space after
       // the turn's last word.

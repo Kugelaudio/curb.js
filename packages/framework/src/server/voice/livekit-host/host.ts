@@ -77,6 +77,7 @@ import { createProviderSwitch } from "./provider-swap.js";
 import { attachTransferAudio } from "../../../blocks/transfer-call/index.js";
 import { attachWarmTransferHost } from "../../../blocks/transfer-call/warm.js";
 import { callTraceOf } from "../../../call-trace.js";
+import { warmLlmSdk } from "../../../llm/ai-sdk.js";
 import { traceCall } from "../call-tracing.js";
 import { livekitCallRoom } from "./livekit-call-room.js";
 import { startS2sCall } from "../s2s/call.js";
@@ -230,6 +231,9 @@ export function startVoiceAgent(options: VoiceAgentStartOptions): Promise<VoiceS
 async function startVoiceCall(options: VoiceAgentStartOptions): Promise<VoiceSessionHandle> {
   // `<Agent s2s>`: the model is the whole voice, so that call shares nothing below (see `../s2s/`).
   if (options.bundle.runtime.settings.s2s()) return startS2sCall(options);
+  // Preload the LLM SDK modules in the background while the call opens and greets.
+  const initialLlm = options.bundle.runtime.settings.current?.()?.llm;
+  if (initialLlm) void warmLlmSdk(initialLlm);
   // The caller's app may already be talking to the agent: serve it before the slow part
   // (providers, VAD) rather than after.
   options.client.bind(options.bundle.runtime);

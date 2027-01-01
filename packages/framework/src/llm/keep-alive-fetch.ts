@@ -59,3 +59,9 @@ export function createKeepAliveFetch(idleMs: number): typeof globalThis.fetch {
 
 /** The fetch every model provider's SDK is given. */
 export const keepAliveFetch = createKeepAliveFetch(LLM_KEEP_ALIVE_MS);
+
+/** Preload undici before the first model turn so the first request pays no dynamic-import delay. */
+export async function warmKeepAliveFetch(): Promise<void> {
+  if (!usesDefaultTransport()) return;
+  await loadUndici();
+}

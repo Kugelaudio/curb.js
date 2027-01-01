@@ -484,7 +484,7 @@ describe("a tool that asks the caller first (<Tool confirm>)", () => {
     runtime.setEndCallRequest(hangUp);
     const streamLlm = scriptedStream([
       {
-        text: "Thanks for calling, goodbye.",
+        text: "",
         toolCalls: [
           bookCall(LISA),
           { id: "c2", name: END_CALL_TOOL_NAME, input: { goodbye: "Glad I could help. Take care." } },

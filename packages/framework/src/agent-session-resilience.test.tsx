@@ -515,7 +515,7 @@ describe("runTurn and runTurnStream share one loop", () => {
   it("produce identical transcripts for the same script", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const script = (): AgentRunResponse[] => [
-      { text: "Checking.", toolCalls: [{ id: "t1", name: "lookup_order", input: { id: "7" } }] },
+      { text: "", toolCalls: [{ id: "t1", name: "lookup_order", input: { id: "7" } }] },
       { text: "", toolCalls: [{ id: "t2", name: "nope", input: {} }] },
       { text: "That did not work.", toolCalls: [] },
     ];
