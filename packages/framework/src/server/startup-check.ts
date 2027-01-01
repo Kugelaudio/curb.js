@@ -381,7 +381,7 @@ async function runProbe(
       const [pause, ...rest] = pauses;
       if (timedOut || pause === undefined) throw error;
       await new Promise((resolve) => setTimeout(resolve, pause));
-      // The limit ran out during the pause: what the last request met is the better answer.
+      // The limit ran out during the pause: no further request, the check reports the timeout.
       if (timedOut) throw error;
       return ask(rest);
     }
