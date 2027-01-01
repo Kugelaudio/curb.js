@@ -253,7 +253,7 @@ edit a frozen project to make it pass.
   merge: `publish.yml` runs `package` (pack, `release-install-test` and dry-run) and `browser` before
   it tags, and `compat-nightly.yml` runs `examples`, `smoke`, `browser`, Node 24 Linux, macOS and
   Windows integration tests nightly and on dispatch.
-  The static browser build runs in `publish.yml` (Node 22.12), `compat-nightly.yml` (Node 24), and on
+  The static browser build runs in `publish.yml` (Node 22.12, unless the same inputs already passed it), `compat-nightly.yml` (Node 24), and on
   a pull request that can affect it.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
   that `@livekit/agents-plugin-silero` pins exactly (1.24.3) to the framework's

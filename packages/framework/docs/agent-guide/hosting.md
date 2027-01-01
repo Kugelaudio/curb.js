@@ -182,6 +182,14 @@ node "$(node -p 'require("./curb.bundle.json").entrypoint')"
 Your orchestrator then places calls with `POST /v1/sessions`, handing each call a
 LiveKit URL and a room-scoped token. Everything it can say is host protocol v1.
 
+If your host saves the runner's memory once it is ready and starts later runners from that
+snapshot, set `CURB_RUNTIME_SNAPSHOT_SAVE=1` on the boot that is saved. That runner then
+serves three practice calls to itself before it announces `ready`, so the voice code is
+already compiled in every runner restored from it and the first call is answered sooner.
+A practice call runs none of your agent's code, contacts no provider, and leaves no
+recording, trace or call log. If one fails, the runner logs why and still becomes ready.
+Expect the saved boot to take about two seconds longer. A speech-to-speech agent skips them.
+
 #### Several calls in one runner
 
 With `CURB_MAX_SESSIONS=N` a managed runner serves up to N calls of its one deployment at

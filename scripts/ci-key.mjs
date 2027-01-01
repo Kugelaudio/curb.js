@@ -11,7 +11,8 @@
 // an example or the pack script: not for framework source, and not for a change that asks for
 // everything, such as the lockfile. A change inside the framework (not its public surface) does not
 // ask for the browser build either. publish.yml's verify job runs the Node 22.12 framework,
-// scaffolders, scripts, types, browser and tarball pack/install/dry-run checks before tagging, and
+// scaffolders, scripts, types and browser checks (each unless already proven for the same inputs)
+// and the tarball pack/install/dry-run before tagging, and
 // compat-nightly.yml runs examples, smoke, browser, Node 24 Linux, macOS and Windows integration
 // tests nightly and on workflow_dispatch. Windows asks for the same of its two suites, framework
 // and scaffolders, as Linux does: unit tests here, and the integration tests and the scaffolder's

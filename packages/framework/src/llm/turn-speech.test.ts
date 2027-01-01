@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TurnSpeech } from "./turn-speech.js";
 
 /** Feed `deltas` to a fresh step; returns what was said after each one. */
@@ -231,5 +231,113 @@ describe("spoken classification labels", () => {
     expect(new TurnSpeech(true).line(text)).toBe(text);
     const reply = "What is a transactional question? 好的。";
     expect(new TurnSpeech(true).wholeStep(reply, true)).toBe(reply);
+  });
+});
+
+describe("TurnSpeech timing records", () => {
+  /** A traced step and what it recorded, on a clock the test moves. */
+  function traced() {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const records: Array<Record<string, unknown>> = [];
+    const speech = new TurnSpeech(true);
+    speech.startStep(["save_note"], (event, fields = {}) => records.push({ event, ...fields }));
+    const at = (ms: number, delta: string) => {
+      now = ms;
+      return speech.text(delta);
+    };
+    return { speech, records, at, clock: (ms: number) => (now = ms) };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("times how long a finished sentence was held, and why it was said, without any words", () => {
+    const { speech, records, at, clock } = traced();
+    at(10, "Secret one");
+    at(20, ".");
+    at(50, " Secret two.");
+    clock(80);
+    speech.endStep(true);
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence" },
+      { event: "sentence_held" },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
+      { event: "sentence_held" },
+      { event: "sentence_released", reason: "step_end", heldMs: 30 },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("Secret");
+  });
+
+  it("records a release without a held sentence: none waited, or it never ended", () => {
+    const { speech, records, at } = traced();
+    at(10, "One. Two");
+    speech.endStep(true);
+    expect(records.filter((record) => record.event === "sentence_released")).toEqual([
+      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
+      { event: "sentence_released", reason: "step_end", heldMs: null },
+    ]);
+  });
+
+  it("records the first sign of a tool call and the sentence it drops", () => {
+    const { speech, records, at, clock } = traced();
+    at(10, "Let me check.");
+    speech.toolInputStart();
+    clock(40);
+    speech.endStep(false);
+    expect(records.slice(-2)).toEqual([
+      { event: "llm_tool_sign", source: "tool_input_start" },
+      { event: "sentence_dropped", reason: "tool_call", heldMs: 30 },
+    ]);
+  });
+
+  it("times a sentence ending in a number from the period, once the next sentence shows it ended", () => {
+    const { records, at } = traced();
+    at(10, "Come at 5.");
+    at(40, " See you.");
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence", agoMs: 30 },
+      { event: "sentence_held", agoMs: 30 },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
+      { event: "sentence_held" },
+    ]);
+  });
+
+  it.each([
+    ["says it", true, { event: "sentence_released", reason: "step_end", heldMs: 240 }],
+    ["drops it", false, { event: "sentence_dropped", reason: "tool_call", heldMs: 240 }],
+  ])("records a sentence ending in a number when the step %s", (_name, speaks, outcome) => {
+    const { speech, records, at } = traced();
+    at(10, "Come at 5.");
+    vi.mocked(performance.now).mockReturnValue(250);
+    speech.endStep(speaks);
+    expect(records.filter(({ event }) => event !== "llm_tool_sign")).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence", agoMs: 240 },
+      { event: "sentence_held", agoMs: 240 },
+      outcome,
+    ]);
+  });
+
+  it("does not time a sentence from a period inside a number", () => {
+    const { records, at } = traced();
+    at(10, "It costs 3.");
+    at(500, "14 euros. Anything else");
+    expect(records).toEqual([
+      { event: "llm_first_text" },
+      { event: "llm_first_sentence" },
+      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
+    ]);
+  });
+
+  it("does not record a number split at its period as a held sentence", () => {
+    const { speech, records, at } = traced();
+    at(10, "It costs 3.");
+    at(20, "14 euros");
+    speech.endStep(true);
+    expect(records).toEqual([{ event: "llm_first_text" }, { event: "sentence_released", reason: "step_end", heldMs: null }]);
   });
 });

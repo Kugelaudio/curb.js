@@ -6,6 +6,7 @@ import {
   type DirectJoinSession,
   type WarmVoiceRunner,
 } from "./direct-join.js";
+import { rehearse, SNAPSHOT_SAVE_VAR } from "./rehearsal.js";
 import {
   SessionRegistry,
   type CallHandle,
@@ -143,6 +144,13 @@ function bundledAgentHooks(): AgentHooks {
   return agentHooks(discoverAgentFromRegistry().definition);
 }
 
+/** Warmup, and on a runner that is about to be saved the practice calls (`rehearsal.ts`). */
+async function warmAndRehearse(): Promise<WarmVoiceRunner> {
+  const warm = await warmVoiceRunner();
+  if (process.env[SNAPSHOT_SAVE_VAR] === "1") await rehearse(warm);
+  return warm;
+}
+
 /** The agent's hooks, or the reason this runner will never be ready to run them. */
 function loadHookRuns(load: () => AgentHooks): HookRuns {
   try {
@@ -169,7 +177,7 @@ export async function runManaged(config: ManagedConfig, deps: ManagedRunnerDeps 
   // use a voice, so none of the voice work may stand between it and its first hook.
   const warmStartedAt = now();
   const hooks = config.role === "hooks" ? loadHookRuns(deps.loadHooks ?? bundledAgentHooks) : null;
-  const warming = hooks === null ? (deps.warm ?? (() => warmVoiceRunner()))() : null;
+  const warming = hooks === null ? (deps.warm ?? warmAndRehearse)() : null;
   // KEEP-JUSTIFIED: not a swallow. `warming` is awaited before `ready` and by every call;
   // this only stops a rejection that lands while the port is still opening from being
   // reported as unhandled.

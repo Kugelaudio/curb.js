@@ -21,6 +21,12 @@ function arena() {
         }
       />
       <Tool schema={z.object({})} name="book" description="Book it." onSubmit={book} />
+      <Tool
+        schema={z.object({ what: z.string() })}
+        name="order"
+        description="Order it."
+        onSubmit={({ what }) => ({ ok: true, say: `${what} is ordered.`, continueStep: true })}
+      />
     </Agent>,
   );
 }
@@ -79,5 +85,42 @@ describe("a tool result with `say`", () => {
 
     expect(reply).toBe("One of them did not work.");
     expect(requests).toHaveLength(2);
+  });
+});
+
+describe("a `say` with `continueStep`", () => {
+  const order = (what: string) => ({ id: what, name: "order", input: { what } });
+
+  it("lets the step's later calls run and says their lines in order", async () => {
+    const { llm, requests } = scripted([{ text: "", toolCalls: [order("Cake"), order("Juice"), offer("17:00")] }]);
+    const session = new AgentSession(arena(), llm);
+
+    const reply = await session.runTurn("Cake, juice and five.");
+
+    expect(reply).toBe("Cake is ordered. Juice is ordered. 5 pm is free. Shall I book it?");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is not said when another call of the step ran without a line: the model answers for all", async () => {
+    const { llm, requests } = scripted([{ text: "", toolCalls: [order("Cake"), { id: "b1", name: "book", input: {} }] }, says("Both are done.")]);
+    const session = new AgentSession(arena(), llm);
+
+    const reply = await session.runTurn("Cake and book.");
+
+    expect(reply).toBe("Both are done.");
+    expect(book).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(2);
+  });
+
+  it.each(["end_call", "skip_turn"])("still refuses %s after it", async (name) => {
+    const { llm } = scripted([{ text: "", toolCalls: [order("Cake"), { id: "e1", name, input: { goodbye: "Bye." } }] }]);
+    const runtime = arena();
+    runtime.setEndCallRequest(() => {});
+    const session = new AgentSession(runtime, llm);
+
+    const reply = await session.runTurn("Cake, bye.");
+
+    expect(reply).toBe("Cake is ordered.");
+    expect(session.messages.filter((message) => message.role === "tool").at(-1)).toMatchObject({ result: { ok: false } });
   });
 });

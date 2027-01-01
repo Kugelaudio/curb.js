@@ -1,4 +1,4 @@
-import { type Offer, bookArena, freeTimes, offerTimes } from "./arena.js";
+import { type Offer, bookArena, bookedReply, freeTimes, offerTimes } from "./arena.js";
 
 /** Before every game, so no time of a scenario's day has passed, whenever it runs. */
 const LONG_AGO = new Date(0);
@@ -12,10 +12,19 @@ export const arenaFakes = {
     ok: true,
     message: `Free on ${String(input.date)}: ${freeTimes([], String(input.date), Number(input.players), LONG_AGO).join(", ")}.`,
   }),
-  offer_times: (input: Record<string, unknown>) => offerTimes([], input as Offer, LONG_AGO),
+  // A fake's result holds only a tool result's fields: `times` is for the real tool's store.
+  offer_times: (input: Record<string, unknown>) => {
+    const { times, ...result }: { ok: boolean; message: string; say?: string; times?: string[] } = offerTimes([], input as Offer, LONG_AGO);
+    return result;
+  },
   book_arena: (input: Record<string, unknown>) => {
     const result = bookArena([], { date: String(input.date), time: String(input.time), players: Number(input.players), name: String(input.name) }, LONG_AGO);
-    return result.ok ? { ok: true, message: `Booked as ${result.booking.id} in the ${result.booking.arena} arena.` } : result;
+    return result.ok ? bookedReply(result.booking, { birthday: input.birthday === true, cake: input.cake }, LONG_AGO) : result;
   },
-  order_cake: (input: Record<string, unknown>) => ({ ok: true, message: `One ${String(input.cake)} cake for ${String(input.booking)}.` }),
+  order_cake: (input: Record<string, unknown>) => ({
+    ok: true,
+    message: `One ${String(input.cake)} cake for ${String(input.booking)}.`,
+    say: `Your cake is ordered. Flavour: ${String(input.cake)}.`,
+    continueStep: true,
+  }),
 };

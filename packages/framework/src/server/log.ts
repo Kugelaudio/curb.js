@@ -58,7 +58,16 @@ export function routeInfoLogsToStderr(): void {
   infoToStderr = true;
 }
 
+/** Info lines are dropped while this is above zero. Warnings and errors always print. */
+let muted = 0;
+/** Drops info lines until the returned function is called. For a process that serves nobody yet. */
+export function muteInfoLogs(): () => void {
+  muted += 1;
+  return () => void (muted -= 1);
+}
+
 export function logInfo(tag: string, message: string): void {
+  if (muted > 0) return;
   (infoToStderr ? console.error : console.log)(line(green("✓"), tag, message));
 }
 

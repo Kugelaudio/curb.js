@@ -8,6 +8,16 @@ import { normalizeLlmPunctuation } from "./punctuation.js";
  */
 const SENTENCE_BREAK = /(?:[.!?…]+["'”’»)\]]*\s+|\n\s*)(?=\S)/g;
 
+/** For the trace: held text that reads as a finished sentence, closing punctuation or a line
+ * break with nothing after it yet. */
+const LOOKS_FINISHED = /(?:[.!?…]+["'”’»)\]]*\s*|\S[ \t]*\n\s*)$/;
+/** A period after a digit may be the middle of a number ("3." then "14"). */
+const MAY_GO_ON = /\d\.\s*$/;
+/** Text that stops right at its punctuation, and a delta that carries on the same number or
+ * word ("3." then "14"): no sentence ended there. */
+const ENDS_AT_PERIOD = /[.!?…]["'”’»)\]]*$/;
+const CARRIES_ON = /^[\p{L}\p{N}]/u;
+
 /**
  * Stage directions at the start of a step: narration in brackets or parentheses
  * ("[assistant turned their head away]", "(pauses)") that a model writes in place of words or
@@ -43,6 +53,12 @@ function sentencesOf(text: string): string[] {
 function wordsOf(sentence: string): string {
   return sentence.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
+
+/** Opt-in timing records of a model step: event names, counts and durations, never words. */
+export type SpeechTrace = (event: string, fields?: Record<string, number | boolean | string | null>) => void;
+
+/** Why a piece of a step was said: the next sentence had started, or the step ended. */
+type ReleaseReason = "next_sentence" | "step_end";
 
 /**
  * What one turn says aloud, decided while its LLM steps stream.
@@ -85,6 +101,13 @@ export class TurnSpeech {
   private toolNames: readonly string[] = [];
   /** The tool name the current step wrote as words. */
   private leaked: string | undefined;
+  private trace: SpeechTrace | undefined;
+  /** When the held text began to read as a finished sentence; null while it does not. */
+  private heldAt: number | null = null;
+  /** Whether the trace has recorded that sentence as held. */
+  private heldTraced = false;
+  /** What of the step the trace has already recorded once. */
+  private traced = { firstText: false, firstSentence: false, toolSign: false };
 
   /** What the turn said aloud, trimmed. */
   get reply(): string {
@@ -102,7 +125,11 @@ export class TurnSpeech {
   }
 
   /** A new LLM step starts, with `toolNames` the tools it may call. */
-  startStep(toolNames: readonly string[] = []): void {
+  startStep(toolNames: readonly string[] = [], trace?: SpeechTrace): void {
+    this.trace = trace;
+    this.heldAt = null;
+    this.heldTraced = false;
+    this.traced = { firstText: false, firstSentence: false, toolSign: false };
     this.step = "";
     this.held = "";
     this.muted = false;
@@ -113,16 +140,28 @@ export class TurnSpeech {
 
   /** One streamed text delta. Returns what to say now: every complete sentence but the newest. */
   text(delta: string): string {
+    if (ENDS_AT_PERIOD.test(this.held) && CARRIES_ON.test(delta)) this.forgetHeld();
     this.held += delta;
+    if (!this.traced.firstText && delta.trim()) {
+      this.traced.firstText = true;
+      this.trace?.("llm_first_text");
+    }
     if (this.muted || this.leaks()) return "";
     if (!this.step.trim() && OPEN_STAGE_DIRECTION.test(this.held)) return "";
     let cut = 0;
     for (const match of this.held.matchAll(SENTENCE_BREAK)) cut = match.index + match[0].length;
-    return cut === 0 ? "" : this.release(cut);
+    if (cut > 0) {
+      this.sentenceHeld();
+      this.sentenceCompleted();
+    }
+    const said = cut === 0 ? "" : this.release(cut, "next_sentence");
+    this.noteHeld();
+    return said;
   }
 
   /** The provider started a tool call: nothing more of this step is said. */
   toolInputStart(): void {
+    this.toolSign("tool_input_start");
     this.mute();
   }
 
@@ -134,8 +173,14 @@ export class TurnSpeech {
   /** The step's response is complete. `speaks`: it ended without a tool call. Returns the
    * held rest when it speaks; drops it otherwise. */
   endStep(speaks: boolean): string {
-    if (speaks && !this.leaks()) return this.release(this.held.length);
+    this.sentenceHeld();
+    if (speaks && !this.leaks()) return this.release(this.held.length, "step_end");
+    if (!speaks) this.toolSign("step_end");
+    if (this.held.trim()) {
+      this.trace?.("sentence_dropped", { reason: this.leaked ? "tool_name" : "tool_call", heldMs: this.heldMs() });
+    }
     this.held = "";
+    this.forgetHeld();
     return "";
   }
 
@@ -177,13 +222,66 @@ export class TurnSpeech {
   /** Whether the unsaid text names a tool; if so, the step falls silent. */
   private leaks(): boolean {
     this.leaked ??= namedTool(this.held, this.toolNames);
-    if (this.leaked) this.muted = true;
+    if (this.leaked) {
+      this.toolSign("tool_name_in_text");
+      this.muted = true;
+    }
     return this.leaked !== undefined;
   }
 
-  private release(cut: number): string {
+  private toolSign(source: "tool_input_start" | "tool_name_in_text" | "step_end"): void {
+    if (this.traced.toolSign) return;
+    this.traced.toolSign = true;
+    this.trace?.("llm_tool_sign", { source });
+  }
+
+  /** Notes for the trace since when the held text has read as a finished sentence. */
+  private noteHeld(): void {
+    if (!LOOKS_FINISHED.test(this.held)) return this.forgetHeld();
+    this.heldAt ??= performance.now();
+    if (!MAY_GO_ON.test(this.held)) this.sentenceHeld();
+  }
+
+  private forgetHeld(): void {
+    this.heldAt = null;
+    this.heldTraced = false;
+  }
+
+  /** Records the held sentence, once. A sentence ending in a number is recorded only when
+   * what follows, or the step's end, shows that it was one. */
+  private sentenceHeld(): void {
+    if (this.heldAt === null || this.heldTraced) return;
+    this.heldTraced = true;
+    this.sentenceCompleted();
+    this.trace?.("sentence_held", this.ago());
+  }
+
+  private sentenceCompleted(): void {
+    if (this.traced.firstSentence) return;
+    this.traced.firstSentence = true;
+    this.trace?.("llm_first_sentence", this.ago());
+  }
+
+  /** How long before its record the held sentence ended; nothing when it just did. */
+  private ago(): { agoMs?: number } {
+    const agoMs = this.heldMs();
+    return agoMs ? { agoMs } : {};
+  }
+
+  /** How long the finished sentence now held has waited; null when none is held. */
+  private heldMs(): number | null {
+    return this.heldAt === null ? null : performance.now() - this.heldAt;
+  }
+
+  private release(cut: number, reason: ReleaseReason): string {
     const piece = this.held.slice(0, cut);
     this.held = this.held.slice(cut);
+    if (piece.trim()) {
+      // A sentence that ended in the same delta the next one began in waited 0 ms.
+      const heldMs = this.heldMs() ?? (reason === "step_end" ? null : 0);
+      this.trace?.("sentence_released", { reason, heldMs });
+    }
+    this.forgetHeld();
     return this.say(piece);
   }
 

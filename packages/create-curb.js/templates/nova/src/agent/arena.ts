@@ -48,12 +48,13 @@ export function freeTimes(bookings: Booking[], date: string, players: number, no
   return START_TIMES.filter((time) => isAhead(date, time, now) && freeArena(bookings, date, time, players));
 }
 
-/** Words about the occasion, the cake itself or politeness, none of which is a flavour. */
-const NOT_A_FLAVOUR = new Set(["a", "an", "the", "some", "any", "one", "birthday", "birthdays", "s", "cake", "cakes", "yes", "please", "thank", "thanks", "you"]);
+/** The cakes the arena has. */
+export const CAKE_FLAVOURS = ["chocolate", "vanilla", "strawberry"] as const;
 
-/** Whether `cake` names a flavour, not just the occasion or the thing ordered. */
-export function isFlavour(cake: string): boolean {
-  return (cake.toLowerCase().match(/\p{L}+/gu) ?? []).some((word) => !NOT_A_FLAVOUR.has(word));
+/** The menu's flavour that `said` names, or undefined. */
+export function menuFlavour(said: unknown) {
+  const word = typeof said === "string" ? said.toLowerCase().replace(/\bcake\b/, "").trim() : "";
+  return CAKE_FLAVOURS.find((known) => known === word);
 }
 
 /** The booking for a request made at `now`, or why there is none. */
@@ -111,6 +112,44 @@ function spokenTimes(times: string[]): string {
   return spoken.length === 1 ? spoken[0]! : `${spoken.slice(0, -1).join(", ")} and ${spoken[spoken.length - 1]}`;
 }
 
+/** "1 player", "8 players". */
+function group(players: number): string {
+  return `${players} ${players === 1 ? "player" : "players"}`;
+}
+
+/** What Nova says once a game is booked or its cake ordered: the booking as it now stands. */
+export function bookedLine(booking: Booking, now: Date): string {
+  const { date, time, players, name, cake } = booking;
+  const game = `${spokenDay(date, now)} at ${spokenTime(time)}, ${group(players)}, under ${name}`;
+  return cake ? `${game}: you're booked, and your cake is ordered. Flavour: ${cake}.` : `${game}: you're booked.`;
+}
+
+/**
+ * The answer of a booking that went through, naming the cake ordered with it. Its line only reports,
+ * so another booking or a cake order the model asked for in the same step still runs. A booking that
+ * still has a cake to ask about gets no line: the model asks, once it has seen every call of its step.
+ */
+export function bookedReply(booking: Booking, { birthday, cake }: { birthday: boolean; cake?: unknown }, now: Date) {
+  const flavour = menuFlavour(cake);
+  const said = typeof cake === "string" ? cake.trim() : "";
+  const declined = /^(none|no\b.*)$/i.test(said);
+  // "wanted", or a cake the arena does not sell; not a word the model filled in for nothing.
+  const unnamed = !/^(null|unknown|n\/a)?$/i.test(said);
+  const booked = `Booked as ${booking.id} in the ${booking.arena} arena.`;
+  if (!flavour && !declined && (birthday || unnamed)) {
+    return {
+      ok: true as const,
+      message: `${booked} Confirm it to the caller, and unless a cake is already ordered for it, ask which flavour they would like: ${CAKE_FLAVOURS.join(", ")}.`,
+    };
+  }
+  return {
+    ok: true as const,
+    message: flavour ? `${booked} Ordered with it: one ${flavour} cake.` : booked,
+    say: bookedLine(flavour ? { ...booking, cake: flavour } : booking, now),
+    continueStep: true,
+  };
+}
+
 export type Offer = { date: string; players: number; times: string[]; asked?: string; name?: string };
 
 /**
@@ -131,9 +170,8 @@ export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
   }
   const gone = asked && !free.includes(asked) && !times.includes(asked) ? `${spokenTime(asked)} is not free. ` : "";
   const day = spokenDay(date, now);
-  const group = `${players} ${players === 1 ? "player" : "players"}`;
   if (times.length === 0) {
-    return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group}. Which other day would suit you?` };
+    return { ok: true as const, times, message: `Nothing is free on ${date}.`, say: `${day}, nothing is free for ${group(players)}. Which other day would suit you?` };
   }
   const spoken = spokenTimes(times);
   const question =
@@ -142,6 +180,6 @@ export function offerTimes(bookings: Booking[], offer: Offer, now: Date) {
     ok: true as const,
     times,
     message: `Offered on ${date}: ${times.join(", ")}.`,
-    say: `${gone}${day}, ${spoken} ${times.length === 1 || spoken.startsWith("every ") ? "is" : "are"} free for ${group}. ${question}`,
+    say: `${gone}${day}, ${spoken} ${times.length === 1 || spoken.startsWith("every ") ? "is" : "are"} free for ${group(players)}. ${question}`,
   };
 }

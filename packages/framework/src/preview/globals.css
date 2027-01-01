@@ -15,6 +15,7 @@
     --color-border: var(--border);
     --color-destructive: var(--destructive);
     --color-success: var(--success);
+    --color-skill: var(--skill);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
@@ -40,8 +41,8 @@
 
 /* Design tokens: a near-white page, white
    cards, near-black text and buttons. Red (terracotta) only for errors
-   and warnings; green only for "fine" (connected, in use, no problems). The one colour of
-   its own is the agent's sphere. */
+   and warnings; green only for "fine" (connected, in use, no problems). Blue marks what opens in
+   Agent context (its icons), as on curbjs.com. The one other colour is the agent's sphere. */
 :root {
     --background: hsl(0 0% 98%);
     --foreground: hsl(60 3% 8%);
@@ -59,6 +60,7 @@
     --accent-foreground: hsl(60 3% 8%);
     --destructive: hsl(12 64% 44%);
     --success: hsl(142 71% 45%);
+    --skill: #038cd3;
     --border: hsl(40 4% 86%);
     --input: hsl(40 4% 86%);
     --ring: hsl(50 4% 42%);

@@ -425,6 +425,8 @@ async function startCascadedCall(
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
+        // Joins the call's other timing records: same call id and clock (guard-trace.ts).
+        ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
       });
       // Only a caller who just spoke is waiting.

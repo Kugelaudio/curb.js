@@ -58,6 +58,10 @@ export type ToolResult = {
   /** Said to the caller word for word once the tool ran with `ok: true`, and the turn ends
    * there: no second model call. Build it from checked values, as the whole reply. */
   say?: string;
+  /** With `say`: the line only reports what this call did and waits for no answer, so the later
+   * calls of the step still run and their lines follow it. When one of them has no line, none is
+   * said and the model answers from the results. */
+  continueStep?: boolean;
 };
 
 export type ToolHandler = (input: Record<string, unknown>) => Promise<ToolResult> | ToolResult;
