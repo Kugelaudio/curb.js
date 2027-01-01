@@ -409,6 +409,61 @@ html[data-context-resizing] * {
   }
 }
 
+/* --- The Context panel's skills: what is inside a skill hangs on a dotted line -------- */
+
+.skill-branch {
+  --branch-line: 1.5px dotted color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+  padding: 0;
+  list-style: none;
+}
+
+.skill-branch > li {
+  position: relative;
+  padding-left: 16px;
+}
+
+.skill-branch > li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 15px;
+  height: 18px;
+  border-bottom: var(--branch-line);
+  border-left: var(--branch-line);
+  border-bottom-left-radius: 7px;
+}
+
+.skill-branch > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 0;
+  left: 0;
+  border-left: var(--branch-line);
+}
+
+/* A card's tools stand under its name; the dotted line runs past them to what is nested. */
+.skill-tools {
+  position: relative;
+  padding: 0 12px 12px 56px;
+}
+
+.skill-tools[data-nests]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 28px;
+  border-left: 1.5px dotted color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+}
+
+.skill-text-folded {
+  max-height: 15rem;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+
 /* --- What a person types as written, inside a sentence (inline-code.tsx) -------------- */
 
 .inline-code {

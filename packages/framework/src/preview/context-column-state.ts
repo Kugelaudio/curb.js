@@ -39,9 +39,10 @@ export function contextOverlays(viewportWidth: number): boolean {
   return viewportWidth < OVERLAY_VIEWPORT_PX;
 }
 
-/** The width the column has until the person drags it: a little over a third of the window. */
+/** The width the column has until the person drags it: wide enough to read a skill in, and
+ * never more than half the window. */
 export function defaultContextWidth(viewportWidth: number): number {
-  return Math.round(Math.min(616, Math.max(440, viewportWidth * 0.36667)));
+  return Math.round(Math.min(600, Math.max(440, viewportWidth * 0.5)));
 }
 
 export function maxContextWidth(viewportWidth: number): number {

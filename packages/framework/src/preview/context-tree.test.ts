@@ -4,11 +4,12 @@ import type { CompiledContext, ToolDefinition } from "../types.js";
 import {
   alwaysAvailableTools,
   builtInAbilities,
-  initiallyExpanded,
   instructionsSummary,
   mcpGroups,
   skillTree,
-  skillWords,
+  skillTrail,
+  shownChildren,
+  unlockToolsOf,
   type ContextTreeInput,
   type SkillNode,
 } from "./context-tree.js";
@@ -77,7 +78,7 @@ const input: ContextTreeInput = {
   ),
   interactivePaths: new Set(["/claim-status", "/member-portal"]),
   gatedPaths: new Set(["/claim-status/track-claim"]),
-  newSkillPaths: new Set(["/claim-status"]),
+  newLinkPaths: new Set(),
   newToolNames: new Set(["lookup_claim"]),
 };
 
@@ -103,7 +104,6 @@ describe("the Context tab's tree", () => {
   it("says where each skill stands in the conversation and what entered it since the last message", () => {
     expect(["/policy-questions", "/claim-status", "/claim-status/track-claim", "/member-portal"].map((path) => find(tree, path)?.state))
       .toEqual(["read", "in-use", "locked", null]);
-    expect(find(tree, "/claim-status")?.isNew).toBe(true);
     expect(find(tree, "/member-portal")?.interactive).toBe(true);
   });
 
@@ -130,35 +130,54 @@ describe("the Context tab's tree", () => {
     ]);
   });
 
-  it("opens the skill in use and every parent whose child has a state, nothing else", () => {
-    expect([...initiallyExpanded(tree)].sort()).toEqual(["/claim-status"]);
+  it("says a link that came after the caller's last message is just unlocked", () => {
+    const path = "/claim-status/track-claim";
+    const linked = { ...live, links: [...live.links, { to: path, label: "Track claim", scope: "page" as const }] };
+    const opened = { ...input, live: linked };
+    expect(find(skillTree({ ...opened, newLinkPaths: new Set([path]) }), path)?.state).toBe("unlocked");
+    expect(find(skillTree(opened), path)?.state).toBeNull();
   });
 
-  it("keeps a skill folded when all that is inside it is locked", () => {
+  it("does not call a skill locked while the agent has not opened the one it sits in", () => {
+    const elsewhere = { ...live, path: "/policy-questions", loadedSkills: live.loadedSkills.slice(0, 1) };
+    const node = find(skillTree({ ...input, live: elsewhere }), "/claim-status/track-claim");
+    expect(node).toMatchObject({ state: null, reachable: false, locks: [] });
+  });
+
+  it("names the tool that unlocks a locked skill, and the skill that has it", () => {
+    const source = `export default function P() { const [verified, setVerified] = useState(false);
+      return <><Tool name="verify_member" onSubmit={() => setVerified(true)} />
+        {verified ? <Skill path="/claim-status/track-claim">Track claim</Skill> : null}</>; }`;
+    const locked = { ...input, blueprints: new Map(blueprints).set("/claim-status", parseSkillBlueprint(source)) };
+    const roots = skillTree(locked);
+    const path = "/claim-status/track-claim";
+    expect(find(roots, path)?.locks.map((lock) => lock.sentence)).toEqual(["Unlocks with verify_member."]);
+    expect(unlockToolsOf(locked, roots, path).map(({ tool: unlock, from }) => [unlock.name, from?.path])).toEqual([
+      ["verify_member", "/claim-status"],
+    ]);
+  });
+
+  it("shows under a skill only what was opened, just unlocked, or leads there", () => {
     const node = (path: string, state: SkillNode["state"], children: SkillNode[] = []): SkillNode => ({
       path,
       label: path,
       interactive: false,
       state,
-      isNew: false,
+      reachable: true,
+      locks: [],
       tools: [],
       children,
     });
+    const top = node("/a", "read", [
+      node("/a/b", "locked"),
+      node("/a/c", null),
+      node("/a/d", "unlocked"),
+      node("/a/e", null, [node("/a/e/f", "in-use")]),
+    ]);
 
-    expect([...initiallyExpanded([node("/a", null, [node("/a/b", "locked")])])]).toEqual([]);
-    expect([...initiallyExpanded([node("/a", null, [node("/a/b", "read")])])]).toEqual(["/a"]);
-  });
-
-  it("shows the words of the skill in use without its tools and links, and none when it has none", () => {
-    const blocks: CompiledContext["blocks"] = [
-      { type: "text", text: " Ask for the claim number. " },
-      { type: "tool", name: "lookup_claim" },
-      { type: "link", to: "/x", label: "Elsewhere" },
-      { type: "instruction", text: "Then read the status." },
-    ];
-
-    expect(skillWords({ ...live, blocks })).toBe("Ask for the claim number.\nThen read the status.");
-    expect(skillWords(live)).toBeUndefined();
+    expect(shownChildren(top).map((child) => child.path)).toEqual(["/a/d", "/a/e"]);
+    expect(skillTrail([top], "/a/e/f")?.map((step) => step.path)).toEqual(["/a", "/a/e", "/a/e/f"]);
+    expect(skillTrail([top], "/nowhere")).toBeNull();
   });
 
   it("names the built-in tools the agent has now in a few words", () => {

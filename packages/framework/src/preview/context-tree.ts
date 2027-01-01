@@ -2,6 +2,7 @@ import type { McpServerSummary } from "../mcp/manager.js";
 import type { CompiledContext, ToolDefinition } from "../types.js";
 import { staticToolCalls } from "./agent-graph-model.js";
 import type { SkillBlueprint } from "./skill-blueprint.js";
+import { skillLocks, type SkillLock } from "./skill-lock.js";
 
 /**
  * The Context tab as a tree that mirrors `src/agent/`: what the agent module declares is
@@ -11,9 +12,10 @@ import type { SkillBlueprint } from "./skill-blueprint.js";
  * names.
  */
 
-/** Where a skill stands in the conversation: the one the agent is on, one it read
- * earlier, one it cannot open yet, or none of these. */
-export type SkillState = "in-use" | "read" | "locked" | null;
+/** Where a skill stands in the conversation: the one the agent is on, one it read earlier,
+ * one that opened up after the caller's last message, one it cannot open yet because a tool
+ * or an answer has to come first, or none of these. */
+export type SkillState = "in-use" | "read" | "unlocked" | "locked" | null;
 
 export type TreeTool = {
   name: string;
@@ -36,10 +38,10 @@ export type SkillNode = {
   /** The skill's source has state, tools, blocks or links (agent-outline's `interactivePaths`). */
   interactive: boolean;
   state: SkillState;
-  /** The agent read it after the caller's last message. */
-  isNew: boolean;
-  /** What the skill in use tells the agent right now; absent for every other skill. */
-  words?: string;
+  /** The agent can open it now, or has. */
+  reachable: boolean;
+  /** What a locked skill waits for; empty for every other skill. */
+  locks: readonly SkillLock[];
   tools: TreeTool[];
   children: SkillNode[];
 };
@@ -58,7 +60,8 @@ export type ContextTreeInput = {
   agentBlueprint: SkillBlueprint;
   interactivePaths: ReadonlySet<string>;
   gatedPaths: ReadonlySet<string>;
-  newSkillPaths: ReadonlySet<string>;
+  /** Skills whose link reached the agent after the caller's last message. */
+  newLinkPaths: ReadonlySet<string>;
   newToolNames: ReadonlySet<string>;
 };
 
@@ -131,11 +134,21 @@ export function skillTools(input: ContextTreeInput, path: string): TreeTool[] {
   return treeTools(staticToolCalls(input.blueprints.get(path) ?? null), compiled, input.newToolNames, path);
 }
 
-export function skillState(input: Pick<ContextTreeInput, "live" | "gatedPaths">, path: string): SkillState {
+function isOpened(live: CompiledContext, path: string): boolean {
+  return live.path === path || live.loadedSkills.some((skill) => skill.path === path);
+}
+
+/**
+ * A gated skill is locked only while its parent is open and still withholds the link. Before
+ * that it is simply further in, as every skill under an unopened one is, and says nothing.
+ */
+export function skillState(input: ContextTreeInput, path: string): SkillState {
   if (input.live.path === path) return "in-use";
-  if (input.live.loadedSkills.some((skill) => skill.path === path)) return "read";
-  if (input.gatedPaths.has(path)) return "locked";
-  return null;
+  if (isOpened(input.live, path)) return "read";
+  if (!input.gatedPaths.has(path)) return null;
+  if (input.live.links.some((link) => link.to === path)) return input.newLinkPaths.has(path) ? "unlocked" : null;
+  const parent = parentPath(path, new Set(input.skillPaths));
+  return parent === null || isOpened(input.live, parent) ? "locked" : null;
 }
 
 /** The skill a path sits under, as its folder does: the nearest folder above it that has a
@@ -159,22 +172,22 @@ function byPath(left: SkillNode, right: SkillNode): number {
 export function skillTree(input: ContextTreeInput): SkillNode[] {
   const known = new Set(input.skillPaths);
   const nodes = new Map<string, SkillNode>(
-    input.skillPaths.map((path) => [
-      path,
-      {
+    input.skillPaths.map((path) => {
+      const state = skillState(input, path);
+      return [path, {
         path,
         label: skillLabel(input, path),
         description:
           input.metadata.get(path)?.description ?? input.live.links.find((link) => link.to === path)?.description,
         icon: input.metadata.get(path)?.icon,
         interactive: input.interactivePaths.has(path),
-        state: skillState(input, path),
-        isNew: input.newSkillPaths.has(path),
-        words: input.live.path === path ? skillWords(input.live) : undefined,
+        state,
+        reachable: isOpened(input.live, path) || input.live.links.some((link) => link.to === path),
+        locks: state === "locked" ? skillLocks(path, input.blueprints, input.agentBlueprint) : [],
         tools: skillTools(input, path),
         children: [],
-      },
-    ]),
+      }];
+    }),
   );
   const roots: SkillNode[] = [];
   for (const node of nodes.values()) {
@@ -190,21 +203,40 @@ export function skillTree(input: ContextTreeInput): SkillNode[] {
   return roots;
 }
 
-/**
- * Which skills start with their sub-skills showing: the one in use, and every parent of a
- * skill in use or read. Locked skills stay folded: a dozen of them would bury the rest.
- */
-export function initiallyExpanded(roots: readonly SkillNode[]): Set<string> {
-  const expanded = new Set<string>();
-  const visit = (node: SkillNode): boolean => {
-    let showsState = false;
-    for (const child of node.children) showsState = visit(child) || showsState;
-    if (showsState) expanded.add(node.path);
-    if (node.state === "in-use" && node.children.length > 0) expanded.add(node.path);
-    return showsState || node.state === "in-use" || node.state === "read";
-  };
-  for (const root of roots) visit(root);
-  return expanded;
+/** The skills a node shows under itself: those the agent opened or just got, and the ones on
+ * the way to them. The rest wait behind "N inside", so the overview stays short. */
+export function shownChildren(node: SkillNode): SkillNode[] {
+  const live = (child: SkillNode): boolean =>
+    child.state === "in-use" || child.state === "read" || child.state === "unlocked" || child.children.some(live);
+  return node.children.filter(live);
+}
+
+/** A skill and the skills it sits in, outermost first; null for a path the tree lacks. */
+export function skillTrail(roots: readonly SkillNode[], path: string): SkillNode[] | null {
+  for (const node of roots) {
+    if (node.path === path) return [node];
+    const rest = skillTrail(node.children, path);
+    if (rest) return [node, ...rest];
+  }
+  return null;
+}
+
+/** The tools that open a locked skill, with the skill that has each; none when the source
+ * does not show which. */
+export function unlockToolsOf(
+  input: ContextTreeInput,
+  roots: readonly SkillNode[],
+  path: string,
+): { tool: TreeTool; from: SkillNode | null }[] {
+  const skill = skillTrail(roots, path)?.at(-1);
+  return (skill?.locks ?? []).flatMap((lock) => {
+    const from = lock.from === null ? null : (skillTrail(roots, lock.from)?.at(-1) ?? null);
+    const tools = from ? from.tools : alwaysAvailableTools(input);
+    return lock.unlockedBy.map((name) => ({
+      tool: tools.find((tool) => tool.name === name) ?? { name, skillPath: from?.path, isNew: false },
+      from,
+    }));
+  });
 }
 
 /** Every MCP server the agent has, with the tools the conversation's context has from it. */
@@ -223,16 +255,6 @@ export function mcpGroups(servers: readonly McpServerSummary[], live: CompiledCo
     });
   }
   return groups;
-}
-
-/** The start of what the skill in use tells the agent: its own words, without tools,
- * documents or links, long enough to fill the few lines its card shows. */
-export function skillWords(live: CompiledContext): string | undefined {
-  const words = live.blocks
-    .flatMap((block) => (block.type === "instruction" || block.type === "text" ? [block.text.trim()] : []))
-    .filter(Boolean)
-    .join("\n");
-  return words ? words.slice(0, 400) : undefined;
 }
 
 /** What the framework's own tools let the agent do, in a few words each. */

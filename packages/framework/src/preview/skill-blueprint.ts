@@ -1,5 +1,6 @@
 import { parse } from "@babel/parser";
 import { getBlockBlueprint } from "../blocks/registry.js";
+import { changingNamesIn, readSkillState, type SkillStateNames } from "./skill-state.js";
 import type {
   BlockBlueprintApi,
   BlockRelation,
@@ -40,36 +41,46 @@ export type { BlockRelation, BlueprintKind, BlueprintNode, BlueprintSection, Tex
 
 export type SkillBlueprint = {
   nodes: BlueprintNode[];
+  /** Which names in the source can change during a conversation. Absent when the source
+   * could not be parsed. */
+  state?: SkillStateNames;
   /** Present when static source analysis could not parse the module. Runtime
    * rendering may still fail separately; authoring diagnostics surface this. */
   parseError?: string;
 };
 
 /**
- * Every skill link in a blueprint, split by reachability: `unconditional`
- * links always render; `conditional` links sit inside an area that only
- * exists in some state — behind a source condition or inside a block section
- * (e.g. a procedure's later step). A path is "gated" for the sidebar when
- * across ALL of an agent's skills it only ever appears conditionally.
- * Dynamic link targets (mapped lists) are skipped — no static path to mark.
+ * Does a section only exist once something happened in the conversation? Steps of a
+ * procedure after the first, its result, and a condition on a name the conversation changes
+ * do. A repeated section (`.map`), the first step, and a condition on a fact the
+ * conversation starts with do not: nothing has to happen first.
  */
-export function skillLinkAvailability(nodes: BlueprintNode[]): {
+export function sectionWaits(block: BlueprintNode, section: BlueprintSection, state?: SkillStateNames): boolean {
+  if (section.unreachable) return false;
+  if (block.relation === "each") return false;
+  if (block.relation === "sequence") return block.sections?.[0] !== section;
+  if (section.polarity && state) return changingNamesIn(block.label, state).length > 0;
+  return true;
+}
+
+/**
+ * Every skill link in a blueprint, split by reachability: `conditional` links sit in an
+ * area that waits for something to happen ({@link sectionWaits}); every other link is
+ * `unconditional`. A path is "gated" when across ALL of an agent's skills it only ever
+ * appears conditionally. Dynamic link targets (mapped lists) are skipped: no static path
+ * to mark.
+ */
+export function skillLinkAvailability({ nodes, state }: SkillBlueprint): {
   conditional: Set<string>;
   unconditional: Set<string>;
 } {
   const conditional = new Set<string>();
   const unconditional = new Set<string>();
-  const collect = (candidates: BlueprintNode[], insideConditional: boolean) => {
+  const collect = (candidates: BlueprintNode[], waits: boolean) => {
     for (const node of candidates) {
-      if (node.kind === "skill" && node.to) {
-        (insideConditional ? conditional : unconditional).add(node.to);
-      }
-      collect(node.children, insideConditional);
-      // Every section is a state the skill may or may not be in, so its
-      // contents are conditional regardless of what produced the section.
-      for (const section of node.sections ?? []) {
-        collect(section.children, true);
-      }
+      if (node.kind === "skill" && node.to) (waits ? conditional : unconditional).add(node.to);
+      collect(node.children, waits);
+      for (const section of node.sections ?? []) collect(section.children, waits || sectionWaits(node, section, state));
     }
   };
   collect(nodes, false);
@@ -164,7 +175,7 @@ export function parseSkillBlueprint(source: string): SkillBlueprint {
 
   const nodes: BlueprintNode[] = [];
   walk(ast, nodes, source);
-  return { nodes };
+  return { nodes, state: readSkillState(ast) };
 }
 
 /**

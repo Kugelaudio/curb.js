@@ -61,10 +61,10 @@ describe("the Context column", () => {
     expect(clampContextWidth(900, 800)).toBe(480);
   });
 
-  it("starts at the width it always had, a little over a third of the window", () => {
-    expect(defaultContextWidth(1440)).toBe(528);
-    expect(defaultContextWidth(1024)).toBe(440);
-    expect(defaultContextWidth(2400)).toBe(616);
+  it("starts 600 px wide, and narrower where that would take over half the window", () => {
+    expect(defaultContextWidth(1440)).toBe(600);
+    expect(defaultContextWidth(1024)).toBe(512);
+    expect(defaultContextWidth(2400)).toBe(600);
     expect(effectiveContextWidth(null, 1440)).toBe(528);
   });
 

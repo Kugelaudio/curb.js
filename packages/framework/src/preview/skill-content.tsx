@@ -16,32 +16,20 @@ import { resolveSegmentValues, type BlueprintNode } from "./skill-blueprint.js";
 type PageBlock = CompiledContext["blocks"][number];
 
 /**
- * A skill's page as the model reads it, in the order the author wrote it: instructions and
- * text as formatted prose, documents as rows that open them, links to other skills, the
- * pattern blocks (a procedure's stepper) and the tools where they were placed.
+ * Parts of a skill as the model reads them, in the order given: instructions and text as
+ * formatted prose, documents as rows that open them, links to other skills and the pattern
+ * blocks (a procedure's stepper).
  */
 export function SkillContent({
   blocks,
-  tools,
-  claimedTools,
   templateNodes,
-  newToolNames,
-  untryable,
   blockApi,
-  onTry,
   onOpenSkill,
 }: {
   blocks: readonly PageBlock[];
-  /** The page's own tools, for the tool blocks. */
-  tools: readonly ToolDefinition[];
-  /** Tools a pattern block renders itself. */
-  claimedTools: ReadonlySet<string>;
   /** Blueprint nodes with `{expr}` holes, to mark what the runtime filled in. */
   templateNodes: readonly BlueprintNode[];
-  newToolNames: ReadonlySet<string>;
-  untryable: ReadonlySet<string>;
   blockApi: BlockPreviewApi;
-  onTry: (tool: ToolDefinition) => void;
   onOpenSkill: (path: string) => void;
 }) {
   return (
@@ -66,19 +54,9 @@ export function SkillContent({
                 onOpen={onOpenSkill}
               />
             );
-          case "tool": {
-            if (claimedTools.has(block.name)) return null;
-            const tool = tools.find((candidate) => candidate.name === block.name);
-            return tool ? (
-              <ToolLine
-                key={key}
-                tool={tool}
-                isNew={newToolNames.has(tool.name)}
-                blocked={untryable.has(tool.name)}
-                onTry={onTry}
-              />
-            ) : null;
-          }
+          // The page lists the skill's tools on their own.
+          case "tool":
+            return null;
           case "block": {
             const Preview = getBlockPreview(block.name);
             return Preview ? (
@@ -105,28 +83,30 @@ export function SkillContent({
  * runs cannot reach it, and the line says so instead of offering one. */
 export function ToolLine({
   tool,
+  note,
   isNew,
   blocked,
   onTry,
 }: {
-  tool: ToolDefinition;
+  tool: Pick<ToolDefinition, "name" | "icon"> & { description?: string };
+  /** Where the tool is, when it is not this skill's own. */
+  note?: string;
   isNew: boolean;
   blocked: boolean;
-  onTry: (tool: ToolDefinition) => void;
+  onTry: () => void;
 }) {
   const Icon = resolveIcon(tool.icon) ?? WrenchIcon;
   return (
-    <div className="-mx-2 flex min-h-10 items-center gap-2.5 rounded-[10px] px-2 py-1 hover:bg-accent">
-      <span className="grid w-5 shrink-0 place-items-center text-muted-foreground">
-        <Icon className="size-4" aria-hidden="true" />
-      </span>
+    <div className="flex items-start gap-3 rounded-[14px] border border-border px-3 py-2.5 text-sm">
+      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
-          <span className="truncate">{tool.name}</span>
+          <span className="truncate font-medium">{tool.name}</span>
+          {note ? <span className="shrink-0 text-[0.8125rem] text-muted-foreground">{note}</span> : null}
           {isNew ? <NewBadge /> : null}
         </span>
         {tool.description ? (
-          <span className="line-clamp-2 text-[0.8125rem] text-muted-foreground">{tool.description}</span>
+          <span className="line-clamp-3 text-[0.8125rem] leading-snug text-muted-foreground">{tool.description}</span>
         ) : null}
         {blocked ? (
           <span className="text-[0.8125rem] text-muted-foreground">
@@ -135,7 +115,7 @@ export function ToolLine({
         ) : null}
       </span>
       {blocked ? null : (
-        <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={() => onTry(tool)}>
+        <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={onTry}>
           Try
         </Button>
       )}
