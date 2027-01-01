@@ -172,6 +172,28 @@ describe("an answer owed to the caller on the real voice session", { timeout: 30
     }
   });
 
+  // The model says so on the refused skip_turn only: the caller still gets the longer quiet.
+  it.concurrent("keeps a caller's request for time when the second skip_turn drops it", async () => {
+    const slow = gate();
+    const call = await setupCall([calls("find_order"), calls("skip_turn", { asked_to_wait: true }), SKIP, ANSWER], {
+      lookup: slow.opened,
+      env: { VOICE_SILENCE_FOLLOWUP_MS: "200" },
+    });
+    try {
+      await call.callerSays("Where is my order?");
+      await waitFor(() => expect(call.lookups()).toBe(1));
+      await call.callerSays("Hold on, someone is at the door.");
+      await sleep(300);
+      slow.open();
+      await waitFor(() => expect(call.requests).toHaveLength(3));
+      await sleep(1_500);
+      expect(call.requests).toHaveLength(3);
+      expect(call.session.answerOwed).toBe(true);
+    } finally {
+      await call.cleanup();
+    }
+  });
+
   it.concurrent("is not owed once the caller heard part of a reply the model was still writing", async () => {
     const call = await setupCall([calls("find_order"), UNFINISHED, SKIP]);
     try {
