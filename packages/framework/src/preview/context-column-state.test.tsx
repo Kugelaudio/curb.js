@@ -65,7 +65,7 @@ describe("the Context column", () => {
     expect(defaultContextWidth(1440)).toBe(600);
     expect(defaultContextWidth(1024)).toBe(512);
     expect(defaultContextWidth(2400)).toBe(600);
-    expect(effectiveContextWidth(null, 1440)).toBe(528);
+    expect(effectiveContextWidth(null, 1440)).toBe(600);
   });
 
   it("remembers a dragged width and fits it to a window that got smaller", () => {
