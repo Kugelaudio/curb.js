@@ -410,7 +410,6 @@ function App() {
                 blocks={context.agentBlocks ?? []}
                 blockApi={{
                   toolErrors: context.toolErrors,
-                  onToolSubmit: async (name, toolInput) => client.callTool(name, toolInput),
                   canTry: (name) => context.tools.some((tool) => tool.name === name),
                   onTry: (name) => {
                     const tool = context.tools.find((candidate) => candidate.name === name);

@@ -1,5 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { ProcedurePayload } from "../blocks/procedure/definition.js";
+import { ProcedureBlockPreview } from "../blocks/procedure/preview.js";
 import type { SkillNode, TreeTool } from "./context-tree.js";
 import { ContextTreeView } from "./context-tree-view.js";
 
@@ -17,7 +19,7 @@ function tree(skills: SkillNode[]): string {
       instructions={{ firstSentence: "You are Nora.", size: "4 sections", isNew: false, empty: false }}
       tools={[]}
       blocks={[]}
-      blockApi={{ toolErrors: {}, onToolSubmit: async () => {}, canTry: () => true, onTry: () => {} }}
+      blockApi={{ toolErrors: {}, canTry: () => true, onTry: () => {} }}
       mcp={[]}
       skills={skills}
       builtIn={[]}
@@ -164,5 +166,26 @@ describe("a skill card in the context tree", () => {
       expect(attributeOf(locked, "aria-haspopup")).toBeUndefined();
       expect(openButton(html, "Try used_up").inner).not.toContain("lucide-lock");
     }
+  });
+});
+
+describe("a procedure on the agent", () => {
+  const payload: ProcedurePayload = {
+    title: "Caller intake",
+    advanceToolName: "complete_caller_intake_stage",
+    steps: [
+      { order: 1, title: "Greet the caller", status: "current", text: "Ask how you can help." },
+      { order: 2, title: "Confirm the request", status: "locked", text: "" },
+    ],
+  };
+  const api = { toolErrors: {}, canTry: () => true, onTry: () => {} };
+
+  it("offers Next step only where a test run shows its result, not in the live overview", () => {
+    const live = renderToStaticMarkup(<ProcedureBlockPreview payload={payload} api={api} />);
+    expect(live).toContain("Ask how you can help.");
+    expect(live).not.toContain("Next step");
+
+    const copy = renderToStaticMarkup(<ProcedureBlockPreview payload={payload} api={{ ...api, onToolSubmit: async () => {} }} />);
+    expect(copy).toContain("Next step");
   });
 });

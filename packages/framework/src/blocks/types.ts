@@ -140,7 +140,9 @@ export type BlockCompiler<TPayload = unknown> = (
 export type BlockPreviewApi = {
   /** Last validation error per tool. */
   toolErrors: Record<string, string>;
-  onToolSubmit: (name: string, input: Record<string, unknown>) => Promise<void>;
+  /** Runs a tool on the preview's copy of the page. Absent where the live conversation shows:
+   * the run would change a copy nobody sees, so a block offers no button for it. */
+  onToolSubmit?: (name: string, input: Record<string, unknown>) => Promise<void>;
   /** Whether the page has this tool now and a test run can reach it. */
   canTry: (name: string) => boolean;
   /** Open the dialog that reads and tries this tool. */
