@@ -729,9 +729,8 @@ textTest("Nova's list of free times follows the bookings, and the booking checks
       nextYear: line([], "2027-01-02") !== undefined,
     };
   `);
-  const all = "14:00, 15:00, 16:00, 17:00, 18:00, 19:00, 20:00, 21:00";
-  assert.equal(out.before, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 12 players: ${all}`);
-  assert.equal(out.after, `Monday, 28 December 2026 (tomorrow) = 2026-12-28: 1 to 6 players: ${all}; 7 to 12 players: 14:00, 15:00, 16:00, 18:00, 19:00, 20:00, 21:00`);
+  assert.equal(out.before, "2026-12-28 (Mon 28 Dec, tomorrow): 1-12p: 14:00-21:00");
+  assert.equal(out.after, "2026-12-28 (Mon 28 Dec, tomorrow): 1-6p: 14:00-21:00; 7-12p: 14:00-16:00, 18:00-21:00");
   assert.deepEqual([out.again, out.passed, out.nextYear], [false, false, true]);
 });
 

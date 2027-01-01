@@ -7,6 +7,7 @@ import {
   missingLlmCredential,
   runAiSdkAgent,
   streamAiSdkAgent,
+  warmLlmSdk,
 } from "./llm/ai-sdk.js";
 import type { AgentSiteRuntime } from "./runtime.js";
 import {
@@ -90,8 +91,12 @@ export function liveTransportWrap(retry: Pick<RetryOptions, "sleep" | "random" |
  * snapshot from a runner booted without secrets and hands the keys over with the call, so the
  * key is checked when a call takes the bundle ({@link readyForCall}), not here.
  */
-export function createWarmAgentBundle(agentId?: string): Promise<VoiceAgentBundle> {
-  return buildBundle(agentId);
+export async function createWarmAgentBundle(agentId?: string): Promise<VoiceAgentBundle> {
+  const bundle = await buildBundle(agentId);
+  // Preload the LLM SDK modules before the warm runner signals ready so turn 1 pays no
+  // cold dynamic-import delay.
+  await warmLlmSdk(bundle.runtime.settings.current().llm);
+  return bundle;
 }
 
 /**

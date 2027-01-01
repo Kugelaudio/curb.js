@@ -27,7 +27,7 @@ import { hostKeyPendingFix, keyPageSentence, LLM_KEYS, PLATFORM_PROVIDED } from 
 import type { LlmDescriptor } from "../providers.js";
 import { alwaysThinks } from "./always-thinks.js";
 import { resolveLlmProvider, type LlmProviderConfig } from "./provider.js";
-import { keepAliveFetch } from "./keep-alive-fetch.js";
+import { keepAliveFetch, warmKeepAliveFetch } from "./keep-alive-fetch.js";
 import { quietSdkWarnings } from "./sdk-warnings.js";
 import { serializeLlmInput } from "./serialize-input.js";
 
@@ -68,6 +68,27 @@ export function anthropicOptions(modelName: string) {
     sendReasoning: false,
     ...(alwaysThinks(modelName) ? { effort: "low" as const } : {}),
   } satisfies AnthropicProviderOptions;
+}
+
+/**
+ * Preload the AI SDK, the active provider SDK, and undici before the first caller turn so
+ * the first LLM request pays no dynamic-import latency. Safe to call without credentials.
+ */
+export async function warmLlmSdk(llm: LlmDescriptor): Promise<void> {
+  const tasks: Array<Promise<unknown>> = [loadAi(), warmKeepAliveFetch()];
+  switch (llm.provider) {
+    case "kugelaudio":
+    case "openai-compatible":
+      tasks.push((openaiCompatSdkPromise ??= import("@ai-sdk/openai-compatible")));
+      break;
+    case "anthropic":
+      tasks.push((anthropicSdkPromise ??= import("@ai-sdk/anthropic")));
+      break;
+    case "openai":
+      tasks.push((openaiSdkPromise ??= import("@ai-sdk/openai")));
+      break;
+  }
+  await Promise.allSettled(tasks);
 }
 
 /** The chat model the llm descriptor names, plus the call options that only apply to that

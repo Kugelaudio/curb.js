@@ -144,9 +144,8 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
     const answer = async (request: AgentRunRequest) => {
       requests.push(request);
       const toolCalls = lookup && requests.length === 1 ? [{ id: "call-1", name: "look_up", input: {} }] : [];
-      // Before a tool call the newest sentence is dropped, and the voice lets one go only once the next
-      // starts: with a third sentence, the first plays while the tool runs.
-      return { text: lookup ? `${LOOKUP_LINE} Right.` : "Let us go through this step by step", toolCalls };
+      // Spoken text streams immediately while the slow tool runs.
+      return { text: lookup ? LOOKUP_LINE : "Let us go through this step by step", toolCalls };
     };
     const session = new AgentSession(runtime, answer, {
       streamLlm: async function* (request) {

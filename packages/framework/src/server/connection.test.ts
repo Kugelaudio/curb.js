@@ -819,9 +819,7 @@ describe("ConnectionController voice attachment", () => {
     for await (const event of session.runTurnStream("hi", { spoken: true })) void event;
 
     const deltas = sent.filter((m) => m.type === "assistant_delta").map((m) => m.type === "assistant_delta" && m.text);
-    // A sentence streams once it is complete: the last one is held until the step
-    // ends, so a step that turns into a tool call never speaks it.
-    expect(deltas).toEqual(["Hello."]);
+    expect(deltas).toEqual(["Hel", "Hello."]);
     controller.dispose();
   });
 });

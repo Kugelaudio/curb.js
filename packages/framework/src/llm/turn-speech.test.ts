@@ -8,42 +8,41 @@ function stream(speech: TurnSpeech, deltas: string[]): string[] {
 }
 
 describe("TurnSpeech", () => {
-  it("holds the newest sentence and releases it once the next one starts", () => {
+  it("streams text deltas immediately without waiting for the next sentence or step end", () => {
     const speech = new TurnSpeech();
     expect(stream(speech, ["Your claim ", "is open. ", "An adjuster ", "calls tomorrow."])).toEqual([
-      "",
-      "",
-      "Your claim is open. ",
-      "",
+      "Your claim ",
+      "is open. ",
+      "An adjuster ",
+      "calls tomorrow.",
     ]);
-    expect(speech.endStep(true)).toBe("An adjuster calls tomorrow.");
+    expect(speech.endStep(true)).toBe("");
     expect(speech.stepText).toBe("Your claim is open. An adjuster calls tomorrow.");
     expect(speech.reply).toBe("Your claim is open. An adjuster calls tomorrow.");
   });
 
-  it("drops the held sentence of a step that ends in a tool call", () => {
+  it("drops a whole non-streaming step that ends in a tool call", () => {
     const speech = new TurnSpeech();
-    expect(stream(speech, ["Let me check ", "that for you."])).toEqual(["", ""]);
-    expect(speech.endStep(false)).toBe("");
+    speech.startStep();
+    expect(speech.wholeStep("Let me check that for you.", false)).toBe("");
     expect(speech.stepText).toBe("");
     expect(speech.reply).toBe("");
   });
 
-  it("falls silent when a tool call starts: nothing after it is said, the held text is dropped", () => {
+  it("falls silent when a tool call starts: nothing after it is said", () => {
     const speech = new TurnSpeech();
-    stream(speech, ["Sure. ", "One sec. "]);
+    expect(stream(speech, ["Sure. ", "One sec. "])).toEqual(["Sure. ", "One sec. "]);
     speech.toolInputStart();
     expect(speech.text("Checking now. Done.")).toBe("");
     expect(speech.endStep(false)).toBe("");
-    // "Sure." was out before the tool call showed; the transcript records exactly that.
-    expect(speech.stepText).toBe("Sure.");
+    expect(speech.stepText).toBe("Sure. One sec.");
   });
 
-  it("says nothing of a step that calls a tool, end_call included: its goodbye is a line of its own", () => {
+  it("says a closing line of its own after a silent tool step", () => {
     const speech = new TurnSpeech();
-    stream(speech, ["The caller is done, so I save the feedback and say goodbye."]);
+    speech.startStep();
     speech.toolInputStart();
-    speech.toolInputStart();
+    expect(speech.text("The caller is done, so I save the feedback and say goodbye.")).toBe("");
     expect(speech.endStep(false)).toBe("");
     expect(speech.stepText).toBe("");
     // The session says the goodbye (or a read-back) once the call ran, word for word.
@@ -62,25 +61,25 @@ describe("TurnSpeech", () => {
       return speech;
     };
 
-    // The model wrote the goodbye as text too: its first sentence was out before the tool call showed.
-    const twice = said(["Glad I could help, Alex. ", "Take care and see you Monday!"]);
+    // First sentence was said before the tool call showed: only the rest of the goodbye is said.
+    const twice = said(["Glad I could help, Alex. "]);
     expect(twice.reply).toBe("Glad I could help, Alex.");
     expect(twice.unheard(goodbye)).toBe("Take care and see you Monday!");
     expect(twice.line(twice.unheard(goodbye))).toBe("Take care and see you Monday.");
     expect(twice.reply).toBe("Glad I could help, Alex. Take care and see you Monday.");
 
     // Case and punctuation aside, and after other words of the same turn.
-    expect(said(["Booked. ", "glad i could help alex! ", "Bye."]).unheard(goodbye)).toBe("Take care and see you Monday!");
+    expect(said(["Booked. ", "glad i could help alex! "]).unheard(goodbye)).toBe("Take care and see you Monday!");
     // All of it was said: nothing is left to say.
-    expect(said([`${goodbye} `, "Bye."]).unheard(goodbye)).toBe("");
+    expect(said([`${goodbye} `]).unheard(goodbye)).toBe("");
     // Nothing was said, or other words were: the whole line.
-    expect(said(["Glad I could help, Alex."]).unheard(goodbye)).toBe(goodbye);
-    expect(said(["All done. ", "Bye."]).unheard(goodbye)).toBe(goodbye);
+    expect(said([]).unheard(goodbye)).toBe(goodbye);
+    expect(said(["All done. "]).unheard(goodbye)).toBe(goodbye);
     // Half a sentence in common is not a sentence the caller heard: the line is said whole.
-    expect(said(["Glad I could help. ", "Bye."]).unheard(goodbye)).toBe(goodbye);
-    expect(said(["Glad I could help, Alex. ", "Bye."]).unheard("Glad I could help, Alex, and take care!")).toBe("Glad I could help, Alex, and take care!");
+    expect(said(["Glad I could help. "]).unheard(goodbye)).toBe(goodbye);
+    expect(said(["Glad I could help, Alex. "]).unheard("Glad I could help, Alex, and take care!")).toBe("Glad I could help, Alex, and take care!");
     // Only what was said last counts: a sentence from earlier in the turn is not the start of the line.
-    expect(said(["Take care and see you Monday! ", "Your order has shipped. ", "Bye."]).unheard("Take care and see you Monday!")).toBe(
+    expect(said(["Take care and see you Monday! ", "Your order has shipped. "]).unheard("Take care and see you Monday!")).toBe(
       "Take care and see you Monday!",
     );
   });
@@ -99,7 +98,7 @@ describe("TurnSpeech", () => {
 
   it("adds no second space after words that already end in one, and none before the first word", () => {
     const speech = new TurnSpeech();
-    stream(speech, ["\n\nSure. ", "Let me check."]);
+    stream(speech, ["\n\nSure. "]);
     speech.endStep(false);
     speech.startStep();
     expect(speech.wholeStep("  It is open.", true)).toBe("It is open.");
@@ -108,14 +107,14 @@ describe("TurnSpeech", () => {
 
   it("a fixed line is its own step, joined like any other", () => {
     const speech = new TurnSpeech();
-    stream(speech, ["Your claim is open. ", "The adjuster"]);
+    stream(speech, ["Your claim is open. "]);
     expect(speech.line("Sorry, something went wrong on my side.")).toBe("Sorry, something went wrong on my side.");
     expect(speech.reply).toBe("Your claim is open. Sorry, something went wrong on my side.");
   });
 
-  it("a line break ends a sentence too", () => {
+  it("streams line breaks immediately", () => {
     const speech = new TurnSpeech();
-    expect(stream(speech, ["Two options:\n", "- the first"])).toEqual(["", "Two options:\n"]);
+    expect(stream(speech, ["Two options:\n", "- the first"])).toEqual(["Two options:\n", "- the first"]);
   });
 
   it("treats exclamation marks the way every reply is spoken", () => {
@@ -126,14 +125,14 @@ describe("TurnSpeech", () => {
 
   it("never says a step's opening stage direction, streamed or whole", () => {
     const speech = new TurnSpeech();
-    // Held while the bracket is open, so no part of it reaches TTS.
+    // Held while the bracket is open, so no part of it reaches TTS; streams immediately once text begins.
     expect(stream(speech, ["[assistant turned", " their head away] ", "Das tut mir leid. ", "Haben Sie Fieber?"])).toEqual([
       "",
       "",
-      "",
       "Das tut mir leid. ",
+      "Haben Sie Fieber?",
     ]);
-    expect(speech.endStep(true)).toBe("Haben Sie Fieber?");
+    expect(speech.endStep(true)).toBe("");
     expect(speech.stepText).toBe("Das tut mir leid. Haben Sie Fieber?");
 
     const whole = new TurnSpeech();
@@ -162,28 +161,36 @@ describe("TurnSpeech", () => {
     expect(new TurnSpeech().line("(Recorded) Goodbye.")).toBe("(Recorded) Goodbye.");
   });
 
-  it("never says a tool call the model wrote as words: the step falls silent and names the tool", () => {
+  it("never says a tool call the model wrote as words: holds tool prefixes, falls silent and names the tool", () => {
     const tools = ["add_to_list", "end_call", "transfer"];
     const speech = new TurnSpeech();
     speech.startStep(tools);
-    expect(speech.text("Sure. ")).toBe("");
-    expect(speech.text("add_to_list(reason=")).toBe("");
+    // Split tool name across chunks: prefix "add_to" is held and never reaches TTS.
+    expect(speech.text("add_to")).toBe("");
+    expect(speech.text("_list(reason=")).toBe("");
     expect(speech.text("\"calls\"). Bye.")).toBe("");
     expect(speech.endStep(true)).toBe("");
     expect(speech.leakedTool).toBe("add_to_list");
     expect(speech.stepText).toBe("");
 
-    // Whole, too; and only sentences said before the name showed stay said.
+    // Whole, too; and only text said before the leaked name stays said.
     const whole = new TurnSpeech();
     whole.startStep(tools);
     expect(whole.wholeStep("I note that. end_call", true)).toBe("");
     expect(whole.leakedTool).toBe("end_call");
     const late = new TurnSpeech();
     late.startStep(tools);
-    expect(late.text("You are off the list. I end ")).toBe("You are off the list. ");
-    expect(late.text("the call now. end_call")).toBe("");
+    expect(late.text("You are off the list. ")).toBe("You are off the list. ");
+    expect(late.text("end_call")).toBe("");
     expect(late.endStep(true)).toBe("");
     expect(late.stepText).toBe("You are off the list.");
+
+    // A plain word that starts like a tool name flushes once it diverges.
+    speech.startStep(tools);
+    expect(speech.text("end")).toBe("");
+    expect(speech.text(" of the day. ")).toBe("end of the day. ");
+    expect(speech.endStep(true)).toBe("");
+    expect(speech.leakedTool).toBeUndefined();
 
     // A plain word that is also a tool name is said, and the next step starts clean.
     speech.startStep(tools);
@@ -219,9 +226,14 @@ describe("spoken classification labels", () => {
 
   it("drops isolated labels across chunks without delaying the previous sentence", () => {
     const speech = new TurnSpeech(true);
-    expect(stream(speech, ["Ja. [Trans", "actional Question] Passt Dienstag?"])).toEqual(["Ja. ", ""]);
-    expect(speech.endStep(true)).toBe("Passt Dienstag?");
+    expect(stream(speech, ["Ja. [Trans", "actional Question] Passt Dienstag?"])).toEqual(["Ja. ", "Passt Dienstag?"]);
+    expect(speech.endStep(true)).toBe("");
     expect(speech.reply).toBe("Ja. Passt Dienstag?");
+    // Label after punctuation when the separating space arrives in the next delta.
+    const split = new TurnSpeech(true);
+    expect(stream(split, ["Ja!", " Transactional", " Question. Passt Dienstag?"])).toEqual(["Ja.", " ", "Passt Dienstag?"]);
+    expect(split.endStep(true)).toBe("");
+    expect(split.reply).toBe("Ja. Passt Dienstag?");
     expect(new TurnSpeech(true).wholeStep("Transactional Question. Guten Tag.", true)).toBe("Guten Tag.");
   });
 
@@ -235,109 +247,38 @@ describe("spoken classification labels", () => {
 });
 
 describe("TurnSpeech timing records", () => {
-  /** A traced step and what it recorded, on a clock the test moves. */
   function traced() {
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
     const records: Array<Record<string, unknown>> = [];
     const speech = new TurnSpeech(true);
     speech.startStep(["save_note"], (event, fields = {}) => records.push({ event, ...fields }));
-    const at = (ms: number, delta: string) => {
-      now = ms;
-      return speech.text(delta);
-    };
-    return { speech, records, at, clock: (ms: number) => (now = ms) };
+    return { speech, records };
   }
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("times how long a finished sentence was held, and why it was said, without any words", () => {
-    const { speech, records, at, clock } = traced();
-    at(10, "Secret one");
-    at(20, ".");
-    at(50, " Secret two.");
-    clock(80);
+  it("records first text and streamed sentence release without any words", () => {
+    const { speech, records } = traced();
+    speech.text("Secret one. ");
+    speech.text("Secret two.");
     speech.endStep(true);
     expect(records).toEqual([
       { event: "llm_first_text" },
-      { event: "llm_first_sentence" },
-      { event: "sentence_held" },
-      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
-      { event: "sentence_held" },
-      { event: "sentence_released", reason: "step_end", heldMs: 30 },
+      { event: "sentence_released", reason: "stream", heldMs: 0 },
     ]);
     expect(JSON.stringify(records)).not.toContain("Secret");
   });
 
-  it("records a release without a held sentence: none waited, or it never ended", () => {
-    const { speech, records, at } = traced();
-    at(10, "One. Two");
-    speech.endStep(true);
-    expect(records.filter((record) => record.event === "sentence_released")).toEqual([
-      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
-      { event: "sentence_released", reason: "step_end", heldMs: null },
-    ]);
-  });
-
-  it("records the first sign of a tool call and the sentence it drops", () => {
-    const { speech, records, at, clock } = traced();
-    at(10, "Let me check.");
+  it("records the first sign of a tool call and drops any held prefix", () => {
+    const { speech, records } = traced();
+    speech.text("save_");
     speech.toolInputStart();
-    clock(40);
     speech.endStep(false);
-    expect(records.slice(-2)).toEqual([
+    expect(records).toEqual([
+      { event: "llm_first_text" },
       { event: "llm_tool_sign", source: "tool_input_start" },
-      { event: "sentence_dropped", reason: "tool_call", heldMs: 30 },
+      { event: "sentence_dropped", reason: "tool_call", heldMs: null },
     ]);
-  });
-
-  it("times a sentence ending in a number from the period, once the next sentence shows it ended", () => {
-    const { records, at } = traced();
-    at(10, "Come at 5.");
-    at(40, " See you.");
-    expect(records).toEqual([
-      { event: "llm_first_text" },
-      { event: "llm_first_sentence", agoMs: 30 },
-      { event: "sentence_held", agoMs: 30 },
-      { event: "sentence_released", reason: "next_sentence", heldMs: 30 },
-      { event: "sentence_held" },
-    ]);
-  });
-
-  it.each([
-    ["says it", true, { event: "sentence_released", reason: "step_end", heldMs: 240 }],
-    ["drops it", false, { event: "sentence_dropped", reason: "tool_call", heldMs: 240 }],
-  ])("records a sentence ending in a number when the step %s", (_name, speaks, outcome) => {
-    const { speech, records, at } = traced();
-    at(10, "Come at 5.");
-    vi.mocked(performance.now).mockReturnValue(250);
-    speech.endStep(speaks);
-    expect(records.filter(({ event }) => event !== "llm_tool_sign")).toEqual([
-      { event: "llm_first_text" },
-      { event: "llm_first_sentence", agoMs: 240 },
-      { event: "sentence_held", agoMs: 240 },
-      outcome,
-    ]);
-  });
-
-  it("does not time a sentence from a period inside a number", () => {
-    const { records, at } = traced();
-    at(10, "It costs 3.");
-    at(500, "14 euros. Anything else");
-    expect(records).toEqual([
-      { event: "llm_first_text" },
-      { event: "llm_first_sentence" },
-      { event: "sentence_released", reason: "next_sentence", heldMs: 0 },
-    ]);
-  });
-
-  it("does not record a number split at its period as a held sentence", () => {
-    const { speech, records, at } = traced();
-    at(10, "It costs 3.");
-    at(20, "14 euros");
-    speech.endStep(true);
-    expect(records).toEqual([{ event: "llm_first_text" }, { event: "sentence_released", reason: "step_end", heldMs: null }]);
   });
 });

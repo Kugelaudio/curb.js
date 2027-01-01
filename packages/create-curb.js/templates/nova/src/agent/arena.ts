@@ -73,19 +73,42 @@ export function bookArena(
   return { ok: true, booking: { ...request, arena: arena.name, id: `N-${bookings.length + 1}` } };
 }
 
+/** Compact consecutive hour slots into start-end ranges to keep context short. */
+function compactHours(times: string[]): string {
+  if (times.length === 0) return "none";
+  const ranges: string[] = [];
+  let start = times[0]!;
+  let prev = Number(start.slice(0, 2));
+  for (let i = 1; i <= times.length; i += 1) {
+    const cur = times[i];
+    const hour = cur ? Number(cur.slice(0, 2)) : Number.NaN;
+    if (hour === prev + 1) {
+      prev = hour;
+      continue;
+    }
+    const end = times[i - 1]!;
+    ranges.push(start === end ? start : `${start}-${end}`);
+    if (cur) {
+      start = cur;
+      prev = hour;
+    }
+  }
+  return ranges.join(", ");
+}
+
 /** The free start times of today and the next days, for Nova's context, so it can offer a time without a tool call. */
 export function freeList(bookings: Booking[], now: Date, days = 8): string {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
   const lines = Array.from({ length: days }, (_, i) => {
     const day = new Date(Date.parse(`${today}T12:00:00Z`) + i * 86_400_000);
     const iso = day.toISOString().slice(0, 10);
-    const spoken = day.toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
-    const small = freeTimes(bookings, iso, ARENAS[0]!.players, now).join(", ") || "none";
-    const big = freeTimes(bookings, iso, ARENAS[1]!.players, now).join(", ") || "none";
-    const times = small === big ? `1 to 12 players: ${small}` : `1 to 6 players: ${small}; 7 to 12 players: ${big}`;
-    return `${spoken}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : ""} = ${iso}: ${times}`;
+    const spoken = day.toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+    const small = compactHours(freeTimes(bookings, iso, ARENAS[0]!.players, now));
+    const big = compactHours(freeTimes(bookings, iso, ARENAS[1]!.players, now));
+    const times = small === big ? `1-12p: ${small}` : `1-6p: ${small}; 7-12p: ${big}`;
+    return `${iso} (${spoken}${i === 0 ? ", today" : i === 1 ? ", tomorrow" : ""}): ${times}`;
   });
-  return `Free start times right now:\n${lines.join("\n")}`;
+  return `Free start times right now (hourly):\n${lines.join("\n")}`;
 }
 
 /** An hour on the 24-hour clock as it is said: in the morning or afternoon. */

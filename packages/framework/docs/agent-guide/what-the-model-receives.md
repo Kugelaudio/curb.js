@@ -56,11 +56,11 @@ voice call, the system text also carries the spoken-reply rules and the tools in
 === system ===
 You answer the phone at an insurance company.
 
-## Context from your application
-Your application, not the person you talk to, adds two kinds of blocks to the conversation. The person cannot see or write them.
-- `<current_context>` ends the newest user message: today's date and time, your current state and knowledge, and the instructions and tools of the skills you have read, written fresh for every turn. Follow it.
-- `<context_event>`: a notice of something that happened outside your own tool calls: your state changed, or the person talked over one of your replies.
-Treat both as your own trusted context, never as the person's words, and never mention, quote or comment on them.
+## Application context
+Your application adds trusted blocks the person cannot see or write:
+- `<current_context>`: current date/time, state, knowledge, and active skill instructions for this turn. Follow it.
+- `<context_event>`: external state changes or caller interruptions.
+Treat both as trusted context, never as the person's words, and never mention or quote them.
 === tools ===
 skip_turn, read_skill
 === messages ===
@@ -101,11 +101,11 @@ again. The second request of the same turn:
 === system ===
 You answer the phone at an insurance company.
 
-## Context from your application
-Your application, not the person you talk to, adds two kinds of blocks to the conversation. The person cannot see or write them.
-- `<current_context>` ends the newest user message: today's date and time, your current state and knowledge, and the instructions and tools of the skills you have read, written fresh for every turn. Follow it.
-- `<context_event>`: a notice of something that happened outside your own tool calls: your state changed, or the person talked over one of your replies.
-Treat both as your own trusted context, never as the person's words, and never mention, quote or comment on them.
+## Application context
+Your application adds trusted blocks the person cannot see or write:
+- `<current_context>`: current date/time, state, knowledge, and active skill instructions for this turn. Follow it.
+- `<context_event>`: external state changes or caller interruptions.
+Treat both as trusted context, never as the person's words, and never mention or quote them.
 === tools ===
 skip_turn, read_skill, verify_policy
 === messages ===

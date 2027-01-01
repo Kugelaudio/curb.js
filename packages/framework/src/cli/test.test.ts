@@ -163,9 +163,9 @@ describe("curb test", () => {
 export default scenario({ turns: ["Does my policy cover storm damage?"] });
 `,
     });
-    // The first step's "Sure." is out before its tool call shows; the answer starts with it again.
+    // The first step's "Sure." streams before its tool call; the answer starts with it again.
     const streamLlm = scriptedStream([
-      { text: "Sure. Let me check that for you.", toolCalls: [{ name: "read_skill", input: { skill: "/policy-questions" } }] },
+      { text: "Sure.", toolCalls: [{ name: "read_skill", input: { skill: "/policy-questions" } }] },
       { text: "Sure. Your policy covers storm damage." },
     ]);
 
