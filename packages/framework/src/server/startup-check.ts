@@ -40,8 +40,12 @@ import { turnTakingIssue, type EndOfTurn } from "./voice/turn-taking.js";
  * the switch when its key is missing (`session-settings.ts`).
  */
 
-/** How long one provider may take to answer. Several are asked at once. */
+/** How long one provider may take to answer, over all its requests. Several are asked at once. */
 export const STARTUP_CHECK_TIMEOUT_MS = 5_000;
+
+/** The pauses before a provider is asked again when a request got no answer. One dropped
+ * connection would otherwise refuse a working agent, and end the call it was started for. */
+const RETRY_PAUSES_MS = [100, 400];
 
 /** `off` skips the check where a worker starts (`curb start`, a built artifact's worker, a managed
  * runner's warmup), for a
@@ -366,13 +370,25 @@ async function runProbe(
     controller.abort();
   }, timeoutMs);
   timer.unref?.();
+  const ask = async (pauses: readonly number[]): Promise<Response> => {
+    try {
+      return await fetch(probe.url, {
+        method: probe.method ?? "GET",
+        headers: probe.headers(key),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const [pause, ...rest] = pauses;
+      if (timedOut || pause === undefined) throw error;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      // The limit ran out during the pause: no further request, the check reports the timeout.
+      if (timedOut) throw error;
+      return ask(rest);
+    }
+  };
   let response: Response;
   try {
-    response = await fetch(probe.url, {
-      method: probe.method ?? "GET",
-      headers: probe.headers(key),
-      signal: controller.signal,
-    });
+    response = await ask(RETRY_PAUSES_MS);
   } catch (error) {
     const setting = probe.unreachableSetting ?? probe.key?.name ?? probe.provider;
     return {
