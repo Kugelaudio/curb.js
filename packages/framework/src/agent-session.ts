@@ -150,6 +150,10 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
+  /** A voice host's answer to "has any agent audio gone out since this turn was asked for?".
+   * The caller's next input asks it: when none has, their words replaced the reply before a
+   * sound of it, and the transcript says they heard none of it. */
+  replyStarted?: () => boolean;
   /** Records when each model request of this turn was sent, answered and said, without
    * any words. Off by default. */
   voiceTrace?: SpeechTrace;
@@ -230,6 +234,8 @@ export class AgentSession {
   /** The caller spoke over a read-back before the host reported it: the host's cut report
    * for it is still to come, and it is about a reply the conversation moved past. */
   private lateCutReport = false;
+  /** The last turn a voice host ran: where its messages start, and whether any of it played. */
+  private lastSpoken: { from: number; replyStarted: () => boolean } | null = null;
 
   constructor(runtime: AgentSiteRuntime, llm: AgentLlmClient, options: AgentSessionOptions = {}) {
     this.runtime = runtime;
@@ -324,6 +330,7 @@ export class AgentSession {
     this.endedOnFallbackLine = false;
     this.pending = null;
     this.lateCutReport = false;
+    this.lastSpoken = null;
     this.blocks = openBlockSessions(this.runtime);
     this.skill = { path: "", title: "" };
     this.notify();
@@ -341,6 +348,7 @@ export class AgentSession {
     if (this.turns.running) return;
     this.pending = pending ? { ...pending, heldAt: this.arrivals, heardAt: this.arrivals } : null;
     this.lateCutReport = false;
+    this.lastSpoken = null;
     this.setMessages([...messages]);
   }
 
@@ -573,6 +581,10 @@ export class AgentSession {
     }
     this.unsaid = options.unsaid === true;
     this.blocks.turnStarted();
+    // Framework input may be queued behind a reply that is about to play: only the caller's
+    // own words replace one.
+    if (options.kind !== "synthetic") this.markUnplayedReply();
+    this.lastSpoken = options.replyStarted ? { from: this.conversation.length, replyStarted: options.replyStarted } : null;
     const greets = options.kind === "synthetic" && this.inboundOpening();
     const newest = this.conversation.at(-1);
     const heardAlready = options.heard && newest?.role === "user" && newest.content.endsWith(text);
@@ -1323,6 +1335,18 @@ export class AgentSession {
       if (cut) this.setMessages(this.conversation.map((entry, at) => (at === i ? cut : entry)));
       return;
     }
+  }
+
+  /** The caller spoke again before a sound of the last reply reached them (a pause inside one
+   * sentence is enough): the model must not take these words as the answer to it. */
+  private markUnplayedReply(): void {
+    const last = this.lastSpoken;
+    if (!last || last.replyStarted()) return;
+    this.setMessages(
+      this.conversation.map((message, at) =>
+        at < last.from || message.role !== "assistant" ? message : (interruptedReply(message, "") ?? message),
+      ),
+    );
   }
 
   private notify() {

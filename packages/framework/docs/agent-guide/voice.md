@@ -224,6 +224,11 @@ over a host's media relay, Curb does two more things, with nothing to set:
 Neither happens on a phone call, or in a LiveKit room. A reply that cannot be interrupted is not
 quieted.
 
+On every route, a reply the caller heard none of, because they went on speaking before a sound of it
+(a pause inside one sentence is enough), stays out of the transcript. The model is told that they
+never heard it and that their words are no yes to anything in it. Tools it called for that reply
+have already run, so for an action that must wait for a yes, use [`confirm`](./confirmations.md).
+
 ## Next steps
 
 - [Testing](./testing.md): check the agent from the terminal.

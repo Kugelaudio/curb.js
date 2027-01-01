@@ -390,6 +390,10 @@ async function startCascadedCall(
       }),
   });
 
+  /** Segments of agent audio that went out, counted when the output is wired to report them. */
+  let replyAudioStarts = 0;
+  let replyAudioReported = false;
+
   /** One spoken turn on the shared session. Typed and synthetic inputs claim
    * no user clips; STT turns claim the final ordinals they merged. */
   async function* runCurbTurn(userText: string, signal: AbortSignal) {
@@ -403,12 +407,14 @@ async function startCascadedCall(
     const from = finalsConsumed;
     const to = finalsSeen - 1;
     if (!typed && !synthetic) finalsConsumed = finalsSeen;
+    const startsBefore = replyAudioStarts;
     try {
       yield* bundle.session.runTurnStream(userText, {
         spoken: true,
         signal,
         // Every reply is reported below, so a read-back is heard only once it played to its end.
         readBackHeardOnPlayout: true,
+        ...(replyAudioReported ? { replyStarted: () => replyAudioStarts > startsBefore } : {}),
         // Joins the call's other timing records: same call id and clock (guard-trace.ts).
         ...(guardTrace ? { voiceTrace: guardTrace } : {}),
         ...(synthetic ? { kind: "synthetic" as const } : {}),
@@ -619,6 +625,7 @@ async function startCascadedCall(
     paused: () => cuts.paused(currentSpeech()),
     resumed: () => cuts.resumed(),
     started: ({ replyId, speechId }) => {
+      replyAudioStarts += 1;
       options.reporter?.event("voice_reply_audio_started", { replyId, speechId });
       bindReplyTrack(replyId);
       room.replyAudioStarting?.(replyId);
@@ -730,7 +737,10 @@ async function startCascadedCall(
     },
   });
   // The room set its output above, and nothing has been said yet.
-  if (session.output.audio) session.output.audio = replyAudio.output(echo.output(session.output.audio));
+  if (session.output.audio) {
+    session.output.audio = replyAudio.output(echo.output(session.output.audio));
+    replyAudioReported = true;
+  }
   room.filterMicrophone?.((frame) => echoGuard.microphone(frame));
   // From here on the caller's voice can stop a reply: the session hears them and its output is
   // wired. The threshold is the session's own, after the project's pipeline had its say.
