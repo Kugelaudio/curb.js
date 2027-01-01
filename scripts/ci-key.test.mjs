@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ISOLATED_BY_NAME, LINUX_TESTS, RELEASE_ONLY_TESTS, RUNS_ON_CHANGE, leftToOthers, usesSystem } from "./ci-graph.mjs";
-import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs } from "./ci-key.mjs";
+import { RELEASE_ONLY, checkKey, checksFor, checksOf, decide, frameworkFileGroups, gitEntries, githubProofs, matrices, pullRequestFrameworkFiles, pullRequestSuites, pushedFrameworkFiles, runsHere, runSuites, splitByIsolation, suiteInputs, windowsNeeded } from "./ci-key.mjs";
 import { SUITES } from "./affected.mjs";
 
 /** A small checkout: each path with a blob id. */
@@ -204,6 +204,41 @@ test("the Windows tests a pull request leaves out run every night in compat-nigh
   assert.match(nightly, /runs-on: windows-latest/);
   for (const suite of ["framework", "create-curb.js"]) {
     assert.match(nightly, new RegExp(`run: npm test --workspace packages/${suite.replace(".", "\\.")}(\n|$)`));
+  }
+});
+
+test("a pull request runs the Windows job only for a change to paths, processes or the filesystem", () => {
+  const src = "packages/framework/src/";
+  const sources = {
+    [`${src}a.ts`]: 'import { join } from "node:path";',
+    [`${src}b.ts`]: 'import fs from "fs/promises";',
+    [`${src}c.ts`]: "if (process.platform === 'x') run();",
+    [`${src}d.tsx`]: "export const D = () => process.env.NAME;",
+    [`${src}e.test.ts`]: 'import { mkdtemp } from "node:fs/promises";',
+    [`${src}f.test.ts`]: "expect(1).toBe(1);",
+  };
+  const needed = (...changed) => windowsNeeded(changed, { exists: (file) => file in sources, read: (file) => sources[file] });
+  for (const file of ["a.ts", "b.ts", "c.ts", "e.test.ts", "deleted.ts"]) assert.ok(needed(`${src}${file}`), file);
+  for (const file of ["d.tsx", "f.test.ts"]) assert.ok(!needed(`${src}${file}`), file);
+  for (const file of [
+    "package-lock.json",
+    "examples/ops-agent/package.json",
+    "packages/framework/vitest.config.ts",
+    "packages/framework/bin/curb.js",
+    "packages/create-curb.js/index.js",
+    ".github/workflows/test.yml",
+    "scripts/ci-key.mjs",
+  ]) {
+    assert.ok(needed(file), file);
+  }
+  assert.ok(!needed("README.md", "website/package-lock.json", "packages/create-curb.js/templates/default/README.md", "website/src/guide.ts", "packages/framework/docs/agent-guide/hosting.md", `${src}d.tsx`));
+  assert.ok(needed("README.md", `${src}a.ts`), "one such file is enough");
+
+  const testYml = readFileSync(new URL("../.github/workflows/test.yml", import.meta.url), "utf8");
+  const windows = testYml.slice(testYml.indexOf("\n  windows:\n"), testYml.indexOf("\n  gate:\n"));
+  assert.match(windows, /- id: needed\n {8}run: node scripts\/ci-key\.mjs windows-needed\n/);
+  for (const id of ["decide", "node", "modules", "install"]) {
+    assert.match(windows, new RegExp(`- id: ${id}\\n {8,}if: .*steps\\.needed\\.outputs\\.needed == 'true'`), id);
   }
 });
 
