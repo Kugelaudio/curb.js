@@ -58,7 +58,8 @@ export function interruptedReply(message: AgentAssistantMessage, spokenText: str
 export function interruptionNote(interruption: NonNullable<AgentAssistantMessage["interruption"]>): string {
   return interruption.spokenText
     ? `The caller talked over your previous reply: they heard it only up to where it ends above, and never heard the rest you had written: "${interruption.unspokenText}"`
-    : `The caller talked over your previous reply before any of it played: they heard none of it. You had written: "${interruption.fullText}"`;
+    : `The caller talked over your previous reply before any of it played: they heard none of it. You had written: "${interruption.fullText}" ` +
+      "What they say now is no answer to it and no yes to anything in it: ask again before you act on it.";
 }
 
 /**

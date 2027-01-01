@@ -167,9 +167,9 @@ export type AgentTurnOptions = {
    * reports it played to its end. Without it, it counts as heard as soon as it is said
    * (typed chat, `curb say`, `curb test`). */
   readBackHeardOnPlayout?: boolean;
-  /** A voice host found the last turn's reply cut: whether any of its audio had gone out
-   * ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}). Applied when this
-   * turn starts, after that one is over. */
+  /** A voice host found the last turn's reply cut: whether any of its audio could have reached
+   * the caller ({@link AgentSession.replyHeard}, {@link AgentSession.replyUnheard}). An unheard
+   * reply is recorded as such. Applied when this turn starts, after that one is over. */
   cutReply?: "heard" | "unheard";
   /** Records when each model request of this turn was sent, answered and said, without
    * any words. Off by default. */
@@ -251,6 +251,8 @@ export class AgentSession {
   /** The caller spoke over a read-back before the host reported it: the host's cut report
    * for it is still to come, and it is about a reply the conversation moved past. */
   private lateCutReport = false;
+  /** Where the messages of the last turn start, for a reply the caller never heard. */
+  private turnFrom: number | null = null;
   /** Tool calls that ran in a turn cut before the caller heard their result. */
   private owed: AgentToolCallRecord[] = [];
   /** The newest reply, for the host's report of what the caller heard of it: the calls whose
@@ -356,6 +358,7 @@ export class AgentSession {
     this.endedOnFallbackLine = false;
     this.pending = null;
     this.lateCutReport = false;
+    this.turnFrom = null;
     this.owed = [];
     this.telling = null;
     this.blocks = openBlockSessions(this.runtime);
@@ -375,6 +378,7 @@ export class AgentSession {
     if (this.turns.running) return;
     this.pending = pending ? { ...pending, heldAt: this.arrivals, heardAt: this.arrivals } : null;
     this.lateCutReport = false;
+    this.turnFrom = null;
     this.owed = [];
     this.telling = null;
     this.setMessages([...messages]);
@@ -608,13 +612,17 @@ export class AgentSession {
       yield { type: "error", error: { kind: "failed", message } };
     }
     this.unsaid = options.unsaid === true;
-    // Before anything of this turn: `telling` is still the last turn's.
+    // Before anything of this turn: `telling` and `turnFrom` are still the last turn's.
     if (options.cutReply === "heard") this.replyHeard();
-    else if (options.cutReply === "unheard") this.oweTold();
+    else if (options.cutReply === "unheard") {
+      this.oweTold();
+      this.markUnplayedReply();
+    }
     this.turnRan = [];
     this.refusedSkip = false;
     this.syntheticTurn = options.kind === "synthetic";
     this.blocks.turnStarted();
+    this.turnFrom = this.conversation.length;
     const greets = options.kind === "synthetic" && this.inboundOpening();
     const newest = this.conversation.at(-1);
     const heardAlready = options.heard && newest?.role === "user" && newest.content.endsWith(text);
@@ -1443,6 +1451,18 @@ export class AgentSession {
       if (cut) this.setMessages(this.conversation.map((entry, at) => (at === i ? cut : entry)));
       return;
     }
+  }
+
+  /** The last reply was cut before a sound of it reached the caller (a pause inside one sentence
+   * is enough): the model must not take their next words as the answer to it. */
+  private markUnplayedReply(): void {
+    const from = this.turnFrom;
+    if (from === null) return;
+    this.setMessages(
+      this.conversation.map((message, at) =>
+        at < from || message.role !== "assistant" ? message : (interruptedReply(message, "") ?? message),
+      ),
+    );
   }
 
   private notify() {

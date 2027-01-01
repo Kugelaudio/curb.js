@@ -203,7 +203,7 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
     });
     const events = (name: string) => reported.filter(([kind]) => kind === name).map(([, payload]) => payload);
     const order = () => reported.map(([kind]) => kind);
-    return { relay, requests, heard, turns, started, events, order, session: () => voiceSession!, output: () => output! };
+    return { relay, requests, heard, voice, turns, started, events, order, session: () => voiceSession!, output: () => output! };
   }
 
   /** A call from `participant` whose agent is in the middle of its first reply. */
@@ -296,6 +296,50 @@ describe("a reply that comes back through the caller's microphone", { timeout: 6
       await ctx.cleanup();
     }
   });
+  it.concurrent("tells the model the caller heard none of a reply their next words replaced before it played", async () => {
+    const call = await startCall();
+    const { relay, requests, heard } = call;
+    let release!: () => void;
+    call.voice.hold = new Promise((resolve) => (release = resolve));
+    relay.say({ type: "participant_connected", participant: PHONE });
+    await relay.until("listen");
+    const say = async (text: string) => {
+      await relay.microphone(new Int16Array(0.16 * VOICE_RATE).fill(8000));
+      await heard(text);
+      await relay.microphone(new Int16Array(0.2 * VOICE_RATE));
+    };
+    await say("Eight of us tomorrow at seven.");
+    const handle = await call.started;
+    try {
+      await waitFor(() => expect(requests).toHaveLength(1));
+      // The second sentence of the same thought arrives before a sound of the answer.
+      await say("It is a birthday.");
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(relay.voiceFrames).toBe(0);
+      expect(requests[1]!.messages.filter((message) => message.role === "assistant")).toEqual([
+        expect.objectContaining({
+          content: "",
+          interruption: expect.objectContaining({ spokenText: "", unspokenText: "Let us go through this step by step" }),
+        }),
+      ]);
+      // The answer to the second sentence plays, so the turn after it finds it said.
+      release();
+      call.voice.hold = null;
+      await waitFor(() => expect(relay.voiceFrames).toBeGreaterThan(0));
+      relay.say({ type: "playout_done", playedMs: 200 });
+      await waitFor(() => expect(relay.received.filter((message) => message.type === "agent_state").at(-1)).toMatchObject({ state: "listening" }));
+      await say("Yes please.");
+      await waitFor(() => expect(requests).toHaveLength(3));
+      expect(requests[2]!.messages.filter((message) => message.role === "assistant").at(-1)).toMatchObject({
+        content: "Let us go through this step by step",
+      });
+    } finally {
+      release();
+      await handle.close();
+      await relay.close();
+    }
+  });
+
   describe("what stops a reply, and what the call's record says", () => {
     /** Speech the loudness detector hears for `ms`, then 0.6 s of silence. */
     const loud = (ms: number) => {
