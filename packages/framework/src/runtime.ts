@@ -16,6 +16,7 @@ import { SessionProvider, type CallView } from "./session-context.js";
 import { skillInfoMessage, skillInfoProblems, type SkillInfoProblem } from "./skill-info.js";
 import { markThrown } from "./tool-run.js";
 import { adjustableFromTree, providerPropsFromTree, SessionSettings } from "./session-settings.js";
+import { waitingLineFromTree, type WaitingLineTimes } from "./waiting-line-settings.js";
 import {
   END_CALL_TOOL_NAME,
   SKIP_TURN_TOOL_NAME,
@@ -706,9 +707,16 @@ export class AgentSiteRuntime {
     );
   }
 
+  /** The times of `<Agent waitingLine>`, or null when it is off. */
+  waitingLine(): WaitingLineTimes | null {
+    return waitingLineFromTree(this.root.container.root);
+  }
+
   /** Feed the rendered props to the settings. Returns the slots whose effective value moved. */
   private readSettingsFromTree() {
     const root = this.root.container.root;
+    // A wrong `waitingLine` fails here, so that `curb check` says so and no call has to.
+    waitingLineFromTree(root);
     this.settings.setAdjustable(adjustableFromTree(root));
     return this.settings.setProps(providerPropsFromTree(root, this.path));
   }

@@ -54,10 +54,11 @@ declare module "react" {
 
 /** The agent's root: its children are the agent level, and after them it renders every skill
  * the conversation has opened. `llm`, `stt` and `tts` pick its providers (see `curb/providers`);
- * `adjustable` names the settings the client app and the host may change mid-call. */
-export function Agent({ children, llm, stt, tts, s2s, adjustable }: AgentProps) {
+ * `adjustable` names the settings the client app and the host may change mid-call, and `waitingLine`
+ * has a call say a short line while a reply takes long. */
+export function Agent({ children, llm, stt, tts, s2s, adjustable, waitingLine }: AgentProps) {
   return (
-    <agent-site llm={llm} stt={stt} tts={tts} s2s={s2s} adjustable={adjustable}>
+    <agent-site llm={llm} stt={stt} tts={tts} s2s={s2s} adjustable={adjustable} waitingLine={waitingLine}>
       <WithOpenedSkills>{children}</WithOpenedSkills>
     </agent-site>
   );

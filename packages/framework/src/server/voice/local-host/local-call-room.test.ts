@@ -94,6 +94,57 @@ describe("PageAudioOutput", () => {
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("the page left"));
   });
 
+  it("plays a waiting line as a segment of its own, and holds the reply until the page played it", async () => {
+    const sent: unknown[] = [];
+    const output = new PageAudioOutput((message) => sent.push(message));
+    const started = vi.fn();
+    output.on(voice.AudioOutput.EVENT_PLAYBACK_STARTED, started);
+
+    const aside = output.aside([outputFrame(), outputFrame()])!;
+    expect(sent.at(-1)).toEqual({ type: "audio_flush" });
+    const reply = output.captureFrame(outputFrame());
+    const before = sent.length;
+    expect(started).not.toHaveBeenCalled();
+
+    output.report({ type: "playout_done", playedMs: 40 });
+    await aside.done;
+    await reply;
+    expect(sent.length).toBe(before + 1);
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the page to drop a waiting line that is cut", async () => {
+    const sent: unknown[] = [];
+    const output = new PageAudioOutput((message) => sent.push(message));
+    const aside = output.aside([outputFrame()])!;
+    aside.cut();
+    expect(sent.at(-1)).toEqual({ type: "audio_clear" });
+    output.report({ type: "playout_cleared", playedMs: 0 });
+    await aside.done;
+  });
+
+  it("leaves a line inside a reply out of what the page says of the reply played", async () => {
+    const sent: unknown[] = [];
+    const output = new PageAudioOutput((message) => sent.push(message));
+    await output.captureFrame(outputFrame());
+    await output.aside([outputFrame(), outputFrame()])!.done;
+    await output.captureFrame(outputFrame());
+
+    const done = finished(output);
+    output.flush();
+    // 20 ms of reply, the 40 ms line, 20 ms of reply.
+    output.report({ type: "playout_done", playedMs: 80 });
+    const { playbackPosition } = await done;
+    expect(playbackPosition).toBeCloseTo(0.04, 3);
+  });
+
+  it("says when a waiting line cannot be played now", async () => {
+    const output = new PageAudioOutput(() => undefined);
+    await output.captureFrame(outputFrame());
+    output.hold();
+    expect(output.aside([outputFrame()])).toBeNull();
+  });
+
   it("refuses audio at a rate the page does not play", async () => {
     const output = new PageAudioOutput(() => undefined);
     const wrong = new AudioFrame(new Int16Array(480), 48_000, 1, 480);

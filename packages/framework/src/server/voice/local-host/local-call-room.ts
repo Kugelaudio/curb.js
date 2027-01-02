@@ -128,6 +128,8 @@ export class PageAudioOutput extends voice.AudioOutput {
   /** What `mark` was given last, and what it was for the segment playing now. */
   private nextMarker: (() => void) | null = null;
   private marker: (() => void) | null = null;
+  /** Audio played inside the segment that is not the reply's, at where the page counts it. */
+  private asides: { atMs: number; ms: number }[] = [];
 
   /** Whether the page itself said the last segment played to its end (not the clock's guess). */
   get lastSegmentConfirmed(): boolean {
@@ -165,6 +167,53 @@ export class PageAudioOutput extends voice.AudioOutput {
     // Copied: a frame's memory may be reused by whoever made it.
     this.sent.push(Buffer.from(bytes));
     if (!this.held) this.send(bytes);
+  }
+
+  /**
+   * Plays `frames` beside the reply (a waiting line). Between replies they are a segment of their
+   * own, which the session never hears of, and the next reply waits until the page played it.
+   * Inside a reply's segment they go in where it stands, and the page's count of what it played is
+   * corrected for them.
+   */
+  aside(frames: AudioFrame[]): { done: Promise<void>; cut(): void } | null {
+    if (this.settling || this.held || this.cleared || !this.listening()) return null;
+    const resampler = frames[0] && new AudioResampler(frames[0].sampleRate, LOCAL_VOICE_OUTPUT_SAMPLE_RATE, 1);
+    const resampled = resampler ? [...frames.flatMap((frame) => resampler.push(frame)), ...resampler.flush()] : [];
+    const ms = resampled.reduce((sum, frame) => sum + (frame.samplesPerChannel / LOCAL_VOICE_OUTPUT_SAMPLE_RATE) * 1000, 0);
+    if (ms === 0) return null;
+    const inReply = this.pushedMs > 0;
+    if (inReply) this.asides.push({ atMs: this.pushedMs + this.asides.reduce((sum, aside) => sum + aside.ms, 0), ms });
+    for (const { data } of resampled) this.send(Buffer.from(Buffer.from(data.buffer, data.byteOffset, data.byteLength)));
+    // Part of the reply's segment from here: nothing to wait for, and no way to cut it alone.
+    if (inReply) return { done: Promise.resolve(), cut: () => {} };
+
+    this.send({ type: "audio_flush" });
+    let open = true;
+    const done = new Promise<PlayoutReport | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), ms + PLAYOUT_REPORT_SLACK_MS);
+      timer.unref?.();
+      this.waiting = (report) => {
+        clearTimeout(timer);
+        resolve(report);
+      };
+    }).then(() => {
+      open = false;
+      this.waiting = null;
+      this.settling = null;
+    });
+    // The reply's first frame waits for this, as it waits for a reply before it.
+    this.settling = done;
+    return {
+      done,
+      cut: () => {
+        if (open) this.send({ type: "audio_clear" });
+      },
+    };
+  }
+
+  /** `playedMs` of the page's count without the asides that were part of it. */
+  private replyOnly(playedMs: number): number {
+    return this.asides.reduce((ms, aside) => ms - Math.min(Math.max(0, playedMs - aside.atMs), aside.ms), playedMs);
   }
 
   /** Sends what says whose audio follows, now and again whenever held audio is sent again. */
@@ -218,6 +267,7 @@ export class PageAudioOutput extends voice.AudioOutput {
     clearTimeout(this.unanswered);
     this.held = null;
     this.offsetMs = playedMs;
+    this.asides = [];
     this.resumePacing();
     const audio = Buffer.concat(this.sent);
     // 16-bit mono.
@@ -264,7 +314,7 @@ export class PageAudioOutput extends voice.AudioOutput {
       this.overtaken = false;
       return;
     }
-    const total = { ...message, playedMs: this.offsetMs + message.playedMs };
+    const total = { ...message, playedMs: this.replyOnly(this.offsetMs + message.playedMs) };
     if (this.held && this.held.playedMs === null) {
       if (total.type === "playout_cleared") {
         this.held.playedMs = total.playedMs;
@@ -329,6 +379,7 @@ export class PageAudioOutput extends voice.AudioOutput {
         interrupted = report.type === "playout_cleared";
       }
       this.pushedMs = 0;
+      this.asides = [];
       this.sent = [];
       this.offsetMs = 0;
       this.flushed = false;
@@ -434,6 +485,7 @@ export function createLocalVoiceCall(id = `local-${randomUUID().slice(0, 8)}`): 
     },
     holdReply: () => output?.hold() ?? false,
     releaseReply: () => output?.release(),
+    playAside: (frames) => output?.aside(frames) ?? null,
     participants: () => (socket ? [PAGE_PARTICIPANT] : []),
     onParticipantConnected: (listener) => void joined.add(listener),
     onParticipantDisconnected: (listener) => void left.add(listener),

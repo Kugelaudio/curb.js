@@ -515,14 +515,16 @@ describe("the echo guard over a held reply", () => {
    * is paused at `PAUSE_MS`. Returns when the microphone, carrying `microphone`, first counts as
    * somebody speaking.
    */
-  async function firstHeard(microphone: Float32Array) {
+  async function firstHeard(microphone: Float32Array, beside = false) {
     let clock = 0;
     const guard = createEchoGuard({ onPhone: () => false, now: () => clock });
     const detector = new ScriptedVAD();
     const stream = guard.vad(detector).stream();
     const output = guard.output(new Speaker());
     const queued = pcm16(reply);
-    await output.captureFrame(new AudioFrame(queued, VOICE_RATE, 1, queued.length));
+    const audio = new AudioFrame(queued, VOICE_RATE, 1, queued.length);
+    if (beside) guard.played(audio);
+    else await output.captureFrame(audio);
     let paused = false;
     for (let ms = 0; ms < 3200; ms += STEP_MS) {
       clock = ms + STEP_MS;
@@ -556,6 +558,10 @@ describe("the echo guard over a held reply", () => {
     const played = returned(reply, 0.25, () => DELAY_MS);
     played.fill(0, ((PAUSE_MS + 100 + DELAY_MS) * VOICE_RATE) / 1000);
     expect(await firstHeard(played)).toBeNull();
+  });
+
+  it("goes on taking the echo of audio played beside the paused reply for the agent", async () => {
+    expect(await firstHeard(returned(reply, 0.25, () => DELAY_MS), true)).toBeNull();
   });
 });
 

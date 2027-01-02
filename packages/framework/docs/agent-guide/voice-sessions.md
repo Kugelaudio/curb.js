@@ -39,7 +39,65 @@ it starts.
 | Skills open at once | `defineAgent({ maxLoadedSkills })` |
 | When a turn is over | `defineAgent({ turnTaking: { endOfTurn, pauseMs } })`; for KugelTurn's level, `endOfTurn: kugelaudio.turn({ level })` ([Turn-taking](./voice.md#turn-taking)) |
 | The silence check-in | `VOICE_SILENCE_FOLLOWUP_MS` in `.env` |
+| A short line while a reply takes long | `<Agent waitingLine>` (off by default, [Waiting lines](#waiting-lines)) |
 | Keeping background speech from interrupting | `VOICE_NOISE_GUARD=1` in `.env` (off by default; while it is on, a much quieter caller is heard only when they say a stop word such as "stop" or "Stopp") |
+
+## Waiting lines
+
+A slow model or a slow tool leaves the caller in silence. `<Agent waitingLine>` makes Curb say a
+short line of its own meanwhile, such as "One moment, please." It is off by default, and with it
+off a call runs as it did before.
+
+```tsx
+<Agent waitingLine>...</Agent>
+<Agent waitingLine={{ afterMs: 1500, againAfterMs: 4000 }}>...</Agent>
+```
+
+The setting is read once, when the call's voice session starts. What the call already brings by then,
+such as `useClient()` or `useVariant()` on a hosted call, can switch it for that call; a change
+later in the call does nothing.
+
+**When.** The first line starts `afterMs` after the caller's last word, if the reply has not begun
+to arrive by then. While the wait goes on, a further line starts `againAfterMs` after the one before
+ended, until the answer or the error reaches the caller. The same clock runs after part of a reply,
+such as the words a model says before it calls a slow tool. A quick reply gets no line: once the
+reply's text arrives, Curb waits up to three seconds for its audio, and no longer than five seconds
+of silence unless `afterMs` or `againAfterMs` asks for more.
+
+**What it says.** Fixed lines, made with the call's voice and without a model request, in the
+language of `tts` (else of `stt`, else English): English, German, French, Italian, Spanish,
+Portuguese, Dutch, Polish and Romanian. A call in another language gets no line. A turn opens with
+a line such as "One moment, please."; later ones say the work goes on, and the third says that it
+takes longer than it should and there is no answer yet. No line says that anything worked or
+failed, and the same one is never said twice in a row.
+
+**What it does not change.** A line is not a reply. It calls no tool, and it is in neither the
+transcript the model reads nor the recorded turns: the record has it as
+[`curb.voice_waiting_line`](./host-protocol.md#event-stream) and `curb.voice_waiting_ended`, so
+the first line and the first audio of the answer are timed apart. Latency figures, read-back
+confirmation, `skip_turn`, `end_call` and the silence check-in go on as without it.
+
+**A long wait.** The lines go on until the answer arrives or the model request times out, and then
+the caller hears the fallback line. The limit is `AGENT_LLM_TIMEOUT_MS`, 60 seconds by default
+([Configuration](./configuration.md)): consider a shorter one for an agent that uses `waitingLine`.
+It limits each model request, not a tool that is running, so give a tool that can hang a time limit
+of its own.
+
+**Interrupting.** The caller's voice stops a line once it has gone on long enough to stop a reply,
+or when speech-to-text has words for it. A cough or a short noise does not. A tool that is running
+keeps running. A line that is playing when the answer is ready is heard to its end, and the answer
+follows it after a short pause. In `curb dev` and on relay calls, a line said between two parts of one reply is stopped
+only together with that reply.
+
+**When there is none.**
+
+- The model calls `skip_turn` or `end_call`, for example for a caller who asked for a moment.
+- The turn was typed, or started by the framework, not by the caller speaking.
+- A transfer is being announced or ringing, or the target has the call.
+- A speech-to-speech call (`s2s`).
+
+A model that takes longer than `afterMs` to call `skip_turn` can let a line start first; the call
+to `skip_turn` then stops it. Raise `afterMs` for a slow model that skips often.
 
 ## How a call opens
 

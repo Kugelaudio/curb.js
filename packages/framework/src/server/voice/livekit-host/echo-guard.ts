@@ -108,6 +108,10 @@ export function createEchoGuard(options: {
   /** Takes the agent's voice out of a frame of the caller's microphone, mono at 16 kHz. Every
    * frame the session hears must come through here once this is used. */
   microphone(frame: AudioFrame): AudioFrame;
+  /** `frame` is being played to the caller beside `output`, and may come back as it does. */
+  played(frame: AudioFrame): void;
+  /** What `played` was given and has not played yet will not. */
+  cutPlayed(): void;
 } {
   const now = options.now ?? (() => performance.now());
   const matcher = new EchoMatcher(now);
@@ -134,6 +138,8 @@ export function createEchoGuard(options: {
   let undecidedSince = 0;
   /** The last final came while its speech was still going on, so that speech may get another. */
   let finalMidSpeech = false;
+  /** When what `played` was given ends: it plays on beside a paused reply. */
+  let besideUntil = 0;
   /** The next frame of agent audio begins a reply. */
   let replyEnded = true;
   let lastFinal: { at: number; verdict: EchoVerdict } | null = null;
@@ -338,7 +344,8 @@ export function createEchoGuard(options: {
       this.next.clearBuffer();
     }
     override pause(): void {
-      freeze();
+      // A pause holds the reply back, not what `played` was given: that goes on being heard.
+      if (now() >= besideUntil) freeze();
       super.pause();
     }
     override resume(): void {
@@ -374,6 +381,17 @@ export function createEchoGuard(options: {
     },
     vad: (vad) => new GuardedVad(vad),
     output: (output) => new GuardedOutput(output),
+    played(frame) {
+      if (options.onPhone()) return;
+      besideUntil = Math.max(besideUntil, now()) + (frame.samplesPerChannel / frame.sampleRate) * 1000;
+      matcher.played(frame.data, frame.sampleRate, frame.channels);
+      canceller?.played(frame.data, frame.sampleRate, frame.channels);
+    },
+    cutPlayed() {
+      besideUntil = 0;
+      matcher.cut();
+      canceller?.cut();
+    },
     transcript(event) {
       const final = event.type === stt.SpeechEventType.FINAL_TRANSCRIPT;
       const interim = event.type === stt.SpeechEventType.INTERIM_TRANSCRIPT || event.type === stt.SpeechEventType.PREFLIGHT_TRANSCRIPT;

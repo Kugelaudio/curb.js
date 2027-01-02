@@ -126,6 +126,8 @@ export type TransferAudioOptions = {
 export type CallTransferAudio = TransferAudio & {
   /** Publish the track ahead of need, so the caller's side has subscribed before it plays. */
   prepare(): Promise<void>;
+  /** Whether something plays on the track now. */
+  busy(): boolean;
   /** Play the hold tone until the returned function is called, or something else plays. */
   hold(): () => void;
   /** The track itself, with whatever played on it stopped: for the call's last words. */
@@ -218,6 +220,7 @@ export function createTransferAudio(options: TransferAudioOptions): CallTransfer
       if (closed) return;
       await ensureSink();
     },
+    busy: () => current !== null,
     announce: async (text) => {
       const playback = start();
       try {
