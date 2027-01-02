@@ -480,3 +480,14 @@ test("no check of a release is spread over machines", () => {
   for (const name of ["verify", "tag", "publish", "release"]) assert.doesNotMatch(job(name), /matrix|--shard/, name);
   for (const file of ["test.yml", "compat-nightly.yml"]) assert.doesNotMatch(readFileSync(join(workflows, file), "utf8"), /^\s*matrix:|--shard/m, file);
 });
+
+test("each night runs exactly one compat-nightly job, and the week gives every job its nights", () => {
+  const nightly = readFileSync(join(workflows, "compat-nightly.yml"), "utf8");
+  const crons = [...nightly.matchAll(/^ {4}- cron: '30 3 \* \* ([\d,]+)'$/gm)].map((match) => match[1]);
+  const jobs = [...nightly.matchAll(/github\.event_name != 'schedule' \|\| github\.event\.schedule == '30 3 \* \* ([\d,]+)'/g)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(jobs, crons);
+  assert.equal(new Set(jobs).size, 3);
+  assert.deepEqual(crons.flatMap((days) => days.split(",")).sort(), ["0", "1", "2", "3", "4", "5", "6"]);
+});

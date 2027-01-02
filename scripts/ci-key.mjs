@@ -18,7 +18,7 @@
 // and scaffolders, as Linux does: unit tests here, and the integration tests and the scaffolder's
 // in compat-nightly.yml. A pull request runs the Windows job only when it changes something that
 // touches paths, processes or the filesystem (windowsNeeded): other code behaves the same as on
-// Linux, and compat-nightly.yml runs Windows every night.
+// Linux, and compat-nightly.yml runs Windows twice a week.
 //
 // A check runs when its suite is affected and no green result exists for its key. A green result is
 // an artifact named `pass-<key>`, uploaded right after that check's own step passed, on a setup that

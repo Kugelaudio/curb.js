@@ -236,9 +236,9 @@ edit a frozen project to make it pass.
   and keep the CI rows covering it: pull requests, `main`, and `publish.yml` run the floor
   (Node 22.12), and `compat-nightly.yml` adds Node 24, every major the README promises. Windows runs
   the framework's unit tests at the merge gate (`test.yml`) and its integration tests in
-  `compat-nightly.yml`. A pull request runs that Windows job only when it changes paths, processes
+  `compat-nightly.yml`, which runs one platform a night. A pull request runs that Windows job only when it changes paths, processes
   or filesystem code, dependencies or CI itself (`windowsNeeded` in `scripts/ci-key.mjs`); other
-  pull requests leave Windows to the push to `main` and to the nightly run.
+  pull requests leave Windows to the push to `main` and to the nightly run on Windows nights.
   What does not depend on the system or the Node version runs in CI once, on Linux with the floor:
   `LINUX_TESTS` in `scripts/ci-graph.mjs`, on macOS and Windows every unit test that uses no system API
   (`usesSystem` there: a test that imports `node:path` or `node:fs` runs everywhere), and the scaffolder's tests of what its files say
@@ -254,7 +254,8 @@ edit a frozen project to make it pass.
   when it changes what they alone run on, so a lockfile or workflow change can break them after the
   merge: `publish.yml` runs `package` (pack, `release-install-test` and dry-run) and `browser` before
   it tags, and `compat-nightly.yml` runs `examples`, `smoke`, `browser`, Node 24 Linux, macOS and
-  Windows integration tests nightly and on dispatch.
+  Windows integration tests on a schedule that runs one platform a night (Linux three nights a week,
+  macOS and Windows two each), and all three on dispatch.
   The static browser build runs in `publish.yml` (Node 22.12, unless the same inputs already passed it), `compat-nightly.yml` (Node 24), and on
   a pull request that can affect it.
 - **Dependency advisories.** The root `overrides` lifts the `onnxruntime-node`
