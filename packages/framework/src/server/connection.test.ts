@@ -499,6 +499,56 @@ describe("ConnectionController", () => {
     expect(shown).not.toContain("Member content stays locked");
   });
 
+  it("opens a page nobody read yet the way the conversation stands, and keeps following it", async () => {
+    const runtime = createInsuranceDemoRuntime();
+    const session = new AgentSession(runtime, idleLlm);
+    const sent: ServerMessage[] = [];
+    const controller = new ConnectionController((message) => sent.push(message), {
+      runtime,
+      session,
+      agentHost: {
+        ids: ["insurance"],
+        initialId: "insurance",
+        create: async () => {
+          const fresh = createInsuranceDemoRuntime();
+          return { runtime: fresh, session: new AgentSession(fresh, idleLlm) };
+        },
+        createRuntime: async () => createInsuranceDemoRuntime(),
+        preview,
+      },
+    });
+    controller.start();
+    const claim = () => {
+      const frame = sent.filter((message) => message.type === "inspect_context").at(-1);
+      if (frame?.type !== "inspect_context") throw new Error("no inspect frame");
+      const offered = frame.context.tools.some((tool) => tool.name === "submit_property_damage_claim");
+      const saysLocked = frame.context.content.join("\n").includes("Claim intake is locked");
+      expect(offered).toBe(!saysLocked);
+      return offered ? "open" : "locked";
+    };
+
+    await controller.handle({ type: "inspect_skill", skill: "/property-damage" });
+    expect(claim()).toBe("locked");
+
+    // The page is open while the agent finishes the procedure.
+    runtime.loadSkill("/claim-procedure");
+    for (let step = 0; step < 3; step += 1) await runtime.callTool("complete_claim_procedure_stage");
+    expect(claim()).toBe("open");
+
+    // A try runs on the copy, and its undo goes back to where the conversation stood.
+    const input = { name: "Ada", email: "ada@example.com", description: "Wet floor." };
+    await controller.handle({ type: "call_tool", name: "submit_property_damage_claim", input });
+    const run = sent.filter((message) => message.type === "inspect_context").at(-1);
+    expect(run?.type === "inspect_context" && run.toolRun).toMatchObject({ name: "submit_property_damage_claim", result: { ok: true } });
+    await controller.handle({ type: "inspect_undo" });
+    expect(claim()).toBe("open");
+
+    // A new conversation has not done the procedure.
+    await controller.handle({ type: "reset" });
+    await controller.handle({ type: "inspect_skill", skill: "/property-damage" });
+    expect(claim()).toBe("locked");
+  });
+
   it("keeps inspector state across navigation — a login survives browsing away", async () => {
     const runtime = createInsuranceDemoRuntime();
     const session = new AgentSession(runtime, idleLlm);

@@ -127,17 +127,24 @@ export function snapshotAgentStores(runtime: { readonly info: AgentInfoStore }):
   const stores: Record<string, SavedAgentStore> = {};
   const skipped: string[] = [];
   for (const [key, api] of storesByRuntime.get(runtime.info) ?? []) {
-    const values: Record<string, unknown> = {};
-    const unset: string[] = [];
-    for (const [field, value] of Object.entries(api.getState() as Record<string, unknown>)) {
-      if (typeof value === "function") continue;
-      if (value === undefined) unset.push(field);
-      else if (isJsonData(value)) values[field] = value;
-      else skipped.push(`${key}.${field}`);
-    }
-    stores[key] = unset.length > 0 ? { values, unset } : { values };
+    const saved = savedStore(api.getState() as object);
+    stores[key] = saved.store;
+    skipped.push(...saved.skipped.map((field) => `${key}.${field}`));
   }
   return { stores, skipped };
+}
+
+function savedStore(state: object): { store: SavedAgentStore; skipped: string[] } {
+  const values: Record<string, unknown> = {};
+  const unset: string[] = [];
+  const skipped: string[] = [];
+  for (const [field, value] of Object.entries(state)) {
+    if (typeof value === "function") continue;
+    if (value === undefined) unset.push(field);
+    else if (isJsonData(value)) values[field] = value;
+    else skipped.push(field);
+  }
+  return { store: unset.length > 0 ? { values, unset } : { values }, skipped };
 }
 
 /** What a page may know of a store field: a boolean as it is, of anything else only whether
@@ -214,6 +221,31 @@ export function restoreAgentStores(
     api.setState({ ...values, ...Object.fromEntries(unset.map((field) => [field, undefined])) });
   }
   return unknown;
+}
+
+/**
+ * Give one runtime the store data another has now, so the preview's copy of an agent stands
+ * where the conversation does. A store the other runtime has not used goes back to its initial
+ * state. Returns false when the data was the same already; otherwise refresh the runtime.
+ */
+export function copyAgentStores(
+  from: { readonly info: AgentInfoStore },
+  to: { readonly info: AgentInfoStore },
+): boolean {
+  const now = snapshotAgentStores(from).stores;
+  const before = snapshotAgentStores(to).stores;
+  for (const key of Object.keys(before)) now[key] ??= initialStore(key);
+  const changed = Object.entries(now).filter(
+    ([key, store]) => JSON.stringify(store) !== JSON.stringify(before[key] ?? initialStore(key)),
+  );
+  restoreAgentStores(to, structuredClone(Object.fromEntries(changed)));
+  return changed.length > 0;
+}
+
+/** What a store holds before anything changed it. */
+function initialStore(key: string): SavedAgentStore {
+  const initializer = initializers.get(key);
+  return initializer ? savedStore(createStore<object>((set, get) => initializer(set, get)).getState()).store : { values: {} };
 }
 
 /** Plain data that survives a JSON round trip unchanged (an `undefined` property comes back
