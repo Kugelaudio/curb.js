@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Agent, AgentSiteRuntime, Procedure, Skill, Step, Text, Tool } from "../../index.js";
+import { Agent, AgentSiteRuntime, Procedure, Situation, Skill, Step, Text, Tool } from "../../index.js";
 
 const ok = () => ({ ok: true });
 
@@ -49,5 +49,22 @@ describe("what a <Step> holds besides words", () => {
 
     await runtime.callTool("complete_procedure_step");
     expect([has("find_policy"), has("open_claim")]).toEqual([scope, scope]);
+  });
+
+  it("says a step's text once, and another block in it as its own", () => {
+    const { content, agentBlocks } = new AgentSiteRuntime(
+      <Agent>
+        <Procedure title="Verify the caller">
+          <Step title="Ask for the number">Ask once. <Situation when="They have none" /></Step>
+          <Step title="Ask for the name"><Situation when="They refuse" /></Step>
+        </Procedure>
+      </Agent>,
+    ).snapshot().context;
+    expect(content).toEqual([
+      "Procedure: Verify the caller",
+      "Step 1 [current]: Ask for the number. Ask once.",
+      "Situation: They have none.",
+    ]);
+    expect(agentBlocks?.map((block) => block.name)).toEqual(["procedure", "situation"]);
   });
 });
