@@ -162,7 +162,7 @@ jobs:
             uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              key: release-npm-${{ runner.os }}-node22.12-cliff-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
               restore-keys: |
                 release-npm-${{ runner.os }}-node22.12-
       - env:
@@ -210,7 +210,9 @@ jobs:
               GOGC: 'off'
             run: |
               mkdir out
-              npx --yes git-cliff@2.14.2 --config cliff.toml --unreleased --tag "$GIT_TAG" --output out/release-notes.md
+              # git-cliff comes from the release npm cache, which saves its download on every release.
+              npm_config_cache="$HOME/.cache/curb-release-npm" npm_config_prefer_offline=true \
+                npx --yes git-cliff@2.14.2 --config cliff.toml --unreleased --tag "$GIT_TAG" --output out/release-notes.md
               cat out/release-notes.md >> "$GITHUB_STEP_SUMMARY"
               node scripts/npm-package.mjs "$VERSION" out --notes out/release-notes.md
               # The ./ matters: npm reads out/x.tgz as the GitHub repository out/x.tgz.
@@ -273,7 +275,7 @@ jobs:
             uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
             with:
               path: ~/.cache/curb-release-npm
-              key: release-npm-${{ runner.os }}-node22.12-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
+              key: release-npm-${{ runner.os }}-node22.12-cliff-${{ hashFiles('package-lock.json', 'packages/framework/package.json', 'packages/create-curb.js/package.json') }}
 
   tag:
     needs: [verify]
