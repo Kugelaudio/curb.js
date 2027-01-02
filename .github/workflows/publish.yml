@@ -177,6 +177,9 @@ jobs:
       - run: npm run check:independence
       - id: ready
         run: echo "${{ github.run_id }}" > "$RUNNER_TEMP/pass.txt"
+      # One group, on one machine's cores. Packing and then installing the tarballs is the longest chain,
+      # and the framework suite plays voice calls in real time: both run at normal priority, and the
+      # checks that only compute run at the lowest, so they take the cores those two leave free.
       - parallel:
           - id: framework
             if: ${{ contains(steps.decide.outputs.checks, ' framework ') }}
@@ -187,16 +190,16 @@ jobs:
           - id: types
             if: ${{ contains(steps.decide.outputs.checks, ' types ') }}
             # Not into dist/, which pack writes.
-            run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+            run: nice -n 19 npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
           - id: scaffolders
             if: ${{ contains(steps.decide.outputs.checks, ' scaffolders ') }}
-            run: npm test --workspace packages/create-curb.js
+            run: nice -n 19 npm test --workspace packages/create-curb.js
           - id: scripts
             if: ${{ contains(steps.decide.outputs.checks, ' scripts ') }}
-            run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+            run: nice -n 19 node --test --test-timeout=120000 "scripts/*.test.mjs"
           - id: browser
             if: ${{ contains(steps.decide.outputs.checks, ' browser ') }}
-            run: npm run check:browser
+            run: nice -n 19 npm run check:browser
           - id: pack
             name: Pack, install and dry-run the tarballs
             env:

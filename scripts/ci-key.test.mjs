@@ -443,10 +443,10 @@ test("the release runs what a push to main leaves out, and nothing is published 
   for (const command of ["check:examples", "smoke:self-host", "smoke:examples", "check:browser"]) {
     assert.match(nightlyYml, new RegExp(`npm run ${command}\\b`), command);
   }
-  assert.match(publishYml, /run: npm run check:browser\n/);
+  assert.match(publishYml, /run: nice -n 19 npm run check:browser\n/);
   // So are the starter templates and the framework's integration tests.
   for (const suite of ["scaffolders", "framework", "browser"]) assert.ok(verifies.includes(suite) && released.includes(suite), `verify runs ${suite}`);
-  assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: npm test --workspace packages\/create-curb\.js\n/);
+  assert.match(publishYml, /- id: scaffolders\n.*\n {12}run: nice -n 19 npm test --workspace packages\/create-curb\.js\n/);
   assert.match(publishYml, /FILES: \$\{\{ steps\.decide\.outputs\.files_framework \}\}\n {12}run: npm test --workspace packages\/framework -- \$FILES\n/);
   // package has no step condition in verify: it packs, installs and dry-runs on every release.
   assert.match(publishYml, /node scripts\/release-install-test\.mjs out\n/);
