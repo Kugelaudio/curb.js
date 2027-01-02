@@ -31,6 +31,7 @@ import { embeddedBrowserName, microphoneDenied, microphoneWarning } from "./voic
 import { ConversationHeader } from "./conversation-header.js";
 import { ConversationPlayer, type ConversationReplayState } from "./conversation-player.js";
 import { ConversationThread } from "./conversation-thread.js";
+import { useWorkspacePresentation } from "./workspace-presentation.js";
 import { lastCallOf } from "./conversation-turns.js";
 import { embeddedPreviewTransport } from "./embedded-transport.js";
 import { AgentUnavailable, PreviewLoading, reloadNotice } from "./dev-reload.js";
@@ -71,6 +72,7 @@ const hostTransport = embeddedPreviewTransport();
 const markdownBase = hostTransport ? pageBase() : "";
 
 function App() {
+  const { embeddedWorkspace, voiceAvailable } = useWorkspacePresentation();
   // The page's own info from its URL (`?client.event=…`), read once: what a page an agent is
   // embedded in would send. Refused entries are shown, never sent.
   const pageInfo = useMemo(() => pageInfoFromQuery(window.location.search), []);
@@ -95,21 +97,25 @@ function App() {
   const callState = useSyncExternalStore(voiceSubscribe, voiceSnapshot);
   useEffect(() => {
     // The client publishes an explicit call error if enumeration fails.
-    if (hostTransport) return;
+    if (hostTransport || !voiceAvailable) return;
     void voiceClient.refreshMicrophones().catch(() => undefined);
-  }, [voiceClient]);
+  }, [voiceClient, voiceAvailable]);
   // Said before Start call: an app's built-in browser or a blocked page has no microphone.
   const [micWarning, setMicWarning] = useState<string | null>(null);
   useEffect(() => {
-    if (hostTransport) return;
+    if (hostTransport || !voiceAvailable) return;
     void microphoneDenied().then((denied) =>
       setMicWarning(
         microphoneWarning({ embedded: embeddedBrowserName(navigator.userAgent), denied, pageUrl: window.location.origin }),
       ),
     );
-  }, []);
+  }, [voiceAvailable]);
   useEffect(() => {
     if (hostTransport) return;
+    if (!voiceAvailable) {
+      voiceClient.stop();
+      return;
+    }
     const ticket = state.voice;
     if (ticket.live && ticket.transport && ticket.url && ticket.token && ticket.room && state.activeConversation) {
       void voiceClient.start({
@@ -122,7 +128,7 @@ function App() {
     } else {
       voiceClient.stop();
     }
-  }, [voiceClient, state.voice]);
+  }, [voiceClient, state.voice, voiceAvailable]);
 
   const [view, setView] = useState<PreviewView>({ overlay: null });
   const viewRef = useRef(view);
@@ -300,7 +306,7 @@ function App() {
     const tool = context.tools.find((candidate) => candidate.name === name);
     return resolveIcon(tool?.icon) ?? (tool && isMcpTool(tool) ? PlugIcon : undefined);
   };
-  const callLive = state.voice.live && callState.connected;
+  const callLive = voiceAvailable && state.voice.live && callState.connected;
 
   const tryTool = (target: TryTarget) => {
     setTryTarget(target);
@@ -330,9 +336,9 @@ function App() {
   if (state.notice) notices.push({ key: "notice", tone: "neutral", text: state.notice });
   const refused = refusedPageInfoNotice(pageInfo.refused);
   if (refused) notices.push({ key: "page-info", tone: "error", text: refused });
-  if (callState.error) notices.push({ key: "call", tone: "error", text: callState.error });
+  if (voiceAvailable && callState.error) notices.push({ key: "call", tone: "error", text: callState.error });
   // Not while a key is missing: no call can start, so the microphone is not what is in the way.
-  else if (micWarning && !callLive && !blocked) notices.push({ key: "microphone", tone: "neutral", text: micWarning });
+  else if (voiceAvailable && micWarning && !callLive && !blocked) notices.push({ key: "microphone", tone: "neutral", text: micWarning });
   // A test run's failure belongs to the Try dialog while it is open.
   if (state.lastError && state.lastError !== dismissedError && !(tryOpen && state.lastError.scope === "tool")) {
     const error = state.lastError;
@@ -372,6 +378,7 @@ function App() {
           }}
           problems={problems.length}
           onOpenDiagnostics={() => navigate({ overlay: { kind: "diagnostics" } })}
+          embeddedWorkspace={embeddedWorkspace}
           contextOpen={contextColumn.open}
           onToggleContext={contextColumn.toggle}
         />
@@ -470,6 +477,7 @@ function App() {
               streamingText={state.streamingText}
               running={state.running}
               callLive={callLive}
+              voiceAvailable={voiceAvailable}
               playback={callLive ? callState.replyPlayback : REPLY_IDLE}
               callerSpeech={callState.callerSpeech}
               replay={replay}
@@ -505,7 +513,7 @@ function App() {
               placeholder={outline.chatPlaceholder}
               running={state.running}
               notices={notices}
-              call={call}
+              call={voiceAvailable ? call : undefined}
               blocked={blocked}
               onShowProblems={openProblems}
             />}

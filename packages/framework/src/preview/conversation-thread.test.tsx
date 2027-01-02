@@ -7,7 +7,7 @@ import { applyCallerSegment, type CallerSpeech } from "./voice/caller-transcript
 
 function thread(
   messages: AgentChatMessage[],
-  options: { callerSpeech?: CallerSpeech; running?: boolean; blocked?: boolean } = {},
+  options: { callerSpeech?: CallerSpeech; running?: boolean; blocked?: boolean; voiceAvailable?: boolean } = {},
 ) {
   return renderToStaticMarkup(
     <ConversationThread
@@ -15,6 +15,7 @@ function thread(
       streamingText={null}
       running={options.running ?? false}
       callLive
+      voiceAvailable={options.voiceAvailable}
       playback={REPLY_IDLE}
       callerSpeech={options.callerSpeech ?? []}
       replay={{ active: false, timeMs: 0, windows: [] }}
@@ -72,4 +73,10 @@ describe("ConversationThread before its first message", () => {
     expect(blocked).toContain("It needs a key before it can answer.");
     expect(blocked).not.toContain("Start a call");
   });
+});
+
+it("invites text alone in an embedded workspace without voice", () => {
+  const html = thread([], { voiceAvailable: false });
+  expect(html).toContain("Type a message to your agent.");
+  expect(html).not.toContain("Start a call");
 });

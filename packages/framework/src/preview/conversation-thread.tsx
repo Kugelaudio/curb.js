@@ -30,6 +30,7 @@ export function ConversationThread({
   streamingText,
   running,
   callLive,
+  voiceAvailable = true,
   playback,
   callerSpeech,
   replay,
@@ -49,6 +50,7 @@ export function ConversationThread({
   streamingText: string | null;
   running: boolean;
   callLive: boolean;
+  voiceAvailable?: boolean;
   /** Where the spoken reply is. Only the newest reply can still be speaking. */
   playback: ReplyPlayback;
   /** What the caller is saying right now, in a call, by recognised segment. */
@@ -94,7 +96,7 @@ export function ConversationThread({
     <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-6 pt-2 pb-[200px]">
       <div ref={contentRef}>
         {empty ? (
-          <EmptyConversation agentName={agentName} prompts={suggestedPrompts} onPrompt={onPrompt} blocked={blocked} />
+          <EmptyConversation agentName={agentName} prompts={suggestedPrompts} onPrompt={onPrompt} blocked={blocked} voiceAvailable={voiceAvailable} />
         ) : (
           <div className="mx-auto flex max-w-[720px] flex-col gap-3.5">
             {turns.map((turn) =>
@@ -309,18 +311,20 @@ function EmptyConversation({
   prompts,
   onPrompt,
   blocked,
+  voiceAvailable,
 }: {
   agentName: string;
   prompts: readonly string[];
   onPrompt: (text: string) => void;
   blocked: boolean;
+  voiceAvailable: boolean;
 }) {
   return (
     <div className="flex flex-col items-center pt-[72px] text-center">
       <AgentSphere size={88} className={blocked ? "opacity-45 saturate-0" : undefined} />
       <h2 className="mt-[22px] mb-1.5 text-[22px] font-semibold tracking-[-0.015em]">{agentName}</h2>
       <p className="m-0 max-w-[420px] text-[15px] text-muted-foreground [text-wrap:balance]">
-        {blocked ? "It needs a key before it can answer." : "Start a call or type a message."}
+        {blocked ? "It needs a key before it can answer." : voiceAvailable ? "Start a call or type a message." : "Type a message to your agent."}
       </p>
       {prompts.length > 0 ? (
         <div className="mt-7 flex max-w-[640px] flex-wrap justify-center gap-2">
