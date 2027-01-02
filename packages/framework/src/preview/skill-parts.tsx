@@ -176,11 +176,6 @@ export function SkillRow({ skill, onOpen, onTry }: RowProps & { skill: SkillNode
   );
 }
 
-/** What a locked tool says on hover. */
-export function lockedToolHint(sentence: string): string {
-  return `${sentence} The agent cannot use this tool until then.`;
-}
-
 /** Beyond this many, the rest of the tools wait behind "N more". */
 const TOOLS_SHOWN = 6;
 
@@ -236,7 +231,7 @@ function ToolButton({
 }) {
   const { lock, skillPath } = tool;
   const Icon = lock ? LockIcon : icon;
-  const description = lock ? lockedToolHint(lock.sentence) : tool.description;
+  const description = lock ? lock.sentence : tool.description;
   const opensSkill = lock && onOpen && skillPath ? () => onOpen(skillPath) : null;
   const props = {
     variant: "outline",

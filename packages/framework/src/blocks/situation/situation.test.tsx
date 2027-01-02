@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Agent, AgentSiteRuntime, Decide, Do, Procedure, Situation, Step, Tool } from "../../index.js";
+import { Agent, AgentSiteRuntime, Decide, Do, Procedure, Situation, Skill, Step, Text, Tool } from "../../index.js";
 import type { PatternBlock } from "../../types.js";
 import { getBlockPreview } from "../preview-registry.js";
 
@@ -46,6 +46,18 @@ describe("<Situation>", () => {
     const context = agentWith(false);
     expect(context.content).toEqual([]);
     expect(html(context.agentBlocks, ["read"])).toContain('aria-expanded="false"');
+  });
+
+  it("opens a skill that a step's text links to", () => {
+    const { content, links } = new AgentSiteRuntime(
+      <Agent>
+        <Situation when="An email arrives">
+          <Do title="File it"><Text>Read <Skill path="/filing">Filing</Skill> first.</Text></Do>
+        </Situation>
+      </Agent>,
+    ).snapshot().context;
+    expect(content[1]).toBe("Step 1: File it. Read Filing first.");
+    expect(links.map((link) => link.to)).toEqual(["/filing"]);
   });
 
   it("offers Try only for a tool the page has", () => {

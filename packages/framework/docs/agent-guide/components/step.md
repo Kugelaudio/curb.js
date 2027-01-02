@@ -31,4 +31,5 @@ function Step(props: StepProps): ReactNode;
 
 | Version | Changes |
 |---|---|
+| v1.50.2 | The tools, links and documents in a step reach the model |
 | v0.1.2 | `<Step>` introduced |

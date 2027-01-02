@@ -62,7 +62,7 @@ function sharedIndent(lines: readonly string[]): string {
  * were; a multi-line text is a block of its own, so it is set off from its
  * neighbours by a blank line rather than run into a heading or a list item.
  */
-function joinProse(parts: readonly string[]): string {
+export function joinProse(parts: readonly string[]): string {
   let joined = "";
   let previous = "";
   for (const part of parts) {
