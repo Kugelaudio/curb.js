@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge.js";
 import type { AgentChatMessage } from "../llm/types.js";
+import type { ReadPage } from "../server/protocol.js";
 import type { CompiledContext, LoadedSkill } from "../types.js";
 
 /**
@@ -101,39 +102,46 @@ export function useNewSinceLastMessage(
 /** The skill page the panel shows, and whether it is the conversation's own. */
 export type SkillPage = {
   context: CompiledContext;
-  /** The page IS what the model gets: the conversation's compile of its current skill. */
+  /** The page is the conversation's own, as the agent has it now. */
   showsLive: boolean;
-  /** Tools on the live page that test runs cannot reach: the conversation unlocked
-   * them, and test runs go to the preview's copy, where they are still locked. */
+  /** Tools on the live page that a test run cannot show: runs go to the preview's copy, where
+   * the tool is still locked or its block stands somewhere else. */
   untryable: ReadonlySet<string>;
 };
 
-/**
- * Which compile a skill page shows. The skill the agent is on comes from the
- * conversation itself (`live`), so a page that says "this is what the model gets" is
- * exactly that. Every other skill, and the agent's skill once the viewer tried a tool
- * on it, comes from the preview's copy (`copy`), the runtime that browsing and test
- * runs use so they never touch the conversation. Its store and component state can
- * differ from the conversation's: the conversation may have finished a procedure the
- * copy never started.
- */
-export function skillPage(
+/** The conversation's own page of a skill: the one the agent is on, or one it read earlier.
+ * Null when the agent does not have the skill. */
+export function livePage(
   live: CompiledContext,
-  copy: CompiledContext | null,
-  selectedPath: string,
-  testedPaths: ReadonlySet<string>,
-): SkillPage {
-  if (selectedPath !== live.path || testedPaths.has(live.path)) {
-    // Before the copy's first page arrives, the conversation's page is all there is.
-    return { context: copy ?? live, showsLive: copy === null, untryable: new Set() };
-  }
-  const copyTools = copy?.path === live.path ? new Set(copy.tools.map((tool) => tool.name)) : null;
+  readPages: Readonly<Record<string, ReadPage>>,
+  path: string,
+): CompiledContext | null {
+  if (path === live.path) return live;
+  const read = Object.hasOwn(readPages, path) ? readPages[path] : undefined;
+  return read ? { ...live, path, title: read.title, blocks: read.blocks } : null;
+}
+
+/**
+ * Which compile a skill page shows. A skill the agent has comes from the conversation
+ * itself (`live`), so a finished procedure shows as finished. Any other skill, and one the
+ * viewer tried a tool on, comes from the preview's copy (`copy`), the runtime that browsing
+ * and test runs use so they never touch the conversation. Null until that copy arrives.
+ */
+export function skillPage(live: CompiledContext | null, copy: CompiledContext | null, tested: boolean): SkillPage | null {
+  if (!live || tested) return copy && { context: copy, showsLive: false, untryable: new Set() };
+  const copied = copy?.path === live.path ? copy : null;
+  const copyTools = copied && new Set(copied.tools.map((tool) => tool.name));
+  const copyBlocks = new Set(copied?.blocks.map((block) => JSON.stringify(block)));
   return {
     context: live,
     showsLive: true,
-    untryable: new Set(
-      copyTools ? live.tools.filter((tool) => !copyTools.has(tool.name)).map((tool) => tool.name) : [],
-    ),
+    untryable: new Set([
+      ...live.tools.map((tool) => tool.name).filter((name) => copyTools && !copyTools.has(name)),
+      // A block's own button acts on the copy, so it only belongs on a block the copy has too.
+      ...live.blocks.flatMap((block) =>
+        block.type === "block" && !copyBlocks.has(JSON.stringify(block)) ? (block.claimedTools ?? []) : [],
+      ),
+    ]),
   };
 }
 

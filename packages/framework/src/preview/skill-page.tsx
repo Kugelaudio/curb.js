@@ -17,8 +17,8 @@ export type UnlockTool = { tool: TreeTool; from: SkillNode | null };
 /**
  * A skill's page, inside the Context panel in place of the overview: the way back, its name
  * and where it stands, its own text, then what it can do and the skills inside it. The page
- * is the conversation's own for the skill the agent is on; otherwise the preview's copy,
- * which browsing and test runs use.
+ * is the conversation's own for a skill the agent has; otherwise the preview's copy, which
+ * browsing and test runs use.
  */
 export function SkillPageView({
   trail,

@@ -3,6 +3,7 @@ import { EXPERIMENT_INFO_PREFIX, type ExperimentDeclaration } from "../experimen
 import { drawnVariant, forcedVariant } from "../experiments.node.js";
 import type { AgentChatMessage } from "../llm/types.js";
 import type { AgentSession } from "../agent-session.js";
+import { copyAgentStores, restoreAgentStores, snapshotAgentStores, type SavedAgentStore } from "../agent-state.js";
 import { getMcpManager, type McpManager } from "../mcp/manager.js";
 import type { AgentSiteRuntime } from "../runtime.js";
 import type { CallView } from "../session-context.js";
@@ -231,6 +232,10 @@ export class ConnectionController {
   private inspectActions: Array<
     { kind: "skill"; path: string } | { kind: "tool"; name: string; input: Record<string, unknown> }
   > = [];
+  /** The store data the inspector started from, which an undo starts from again. */
+  private inspectStart: Record<string, SavedAgentStore> = {};
+  /** Tries that are still running: the inspector keeps its own data until they are done. */
+  private inspectRuns = 0;
   private readonly mcp: McpManager;
   private readonly history?: ConversationHistory;
   private readonly voiceHost?: VoiceHostAdapter;
@@ -416,7 +421,10 @@ export class ConnectionController {
   /** Subscribe to the current runtime/session (re-run after an agent switch). */
   private bindSession(): void {
     this.sessionUnsubscribers.push(
-      this.runtime.subscribe(() => this.send(contextFrame(this.runtime))),
+      this.runtime.subscribe(() => {
+        this.send(contextFrame(this.runtime));
+        this.syncInspector();
+      }),
     );
     this.sessionUnsubscribers.push(
       this.session.subscribe(() => {
@@ -431,6 +439,8 @@ export class ConnectionController {
     this.sessionUnsubscribers.push(
       this.session.subscribeDeltas((text) => this.send({ type: "assistant_delta", text })),
     );
+    // Another conversation or a rewind brings another runtime, which says nothing until it changes.
+    this.syncInspector();
   }
 
   private sendSessionSnapshot(): void {
@@ -601,6 +611,7 @@ export class ConnectionController {
       this.inspectRuntime = null;
       this.inspectSkillPath = null;
       this.inspectActions = [];
+      this.inspectStart = {};
     }
 
     this.bindSession();
@@ -724,6 +735,20 @@ export class ConnectionController {
     const liveInfo = this.runtime.info.snapshot();
     if (Object.keys(liveInfo).length > 0) runtime.updateInfo({ ...liveInfo });
     return runtime;
+  }
+
+  /** Until the viewer tries a tool, the inspector has the conversation's store data, so a page
+   * nobody opened yet reads the way the agent would get it now. Returns whether that changed it. */
+  private inspectFollows(runtime: AgentSiteRuntime): boolean {
+    if (this.inspectRuns > 0 || this.inspectActions.some((action) => action.kind === "tool")) return false;
+    if (!copyAgentStores(this.runtime, runtime)) return false;
+    this.inspectStart = structuredClone(snapshotAgentStores(runtime).stores);
+    runtime.refreshExternal();
+    return true;
+  }
+
+  private syncInspector(): void {
+    if (this.inspectRuntime && this.inspectFollows(this.inspectRuntime)) this.sendInspectFrame(this.inspectRuntime);
   }
 
   private sendInspectFrame(runtime: AgentSiteRuntime, toolRun?: ToolRun): void {
@@ -1035,6 +1060,7 @@ export class ConnectionController {
   private async inspectSkill(skill: string): Promise<void> {
     try {
       const runtime = await this.ensureInspectRuntime();
+      this.inspectFollows(runtime);
       // "" is the agent level: agent.tsx alone, always there, nothing to load or replay.
       if (skill !== "") {
         runtime.loadSkill(skill);
@@ -1054,15 +1080,22 @@ export class ConnectionController {
   private async callTool(name: string, input: Record<string, unknown>): Promise<void> {
     try {
       const runtime = await this.ensureInspectRuntime();
+      // The first try starts from what the conversation holds now.
+      this.inspectFollows(runtime);
       const definition = runtime.snapshot().context.tools.find((tool) => tool.name === name);
       const started = performance.now();
-      const { result } = await runtime.callTool(name, input);
+      this.inspectRuns += 1;
+      const { result } = await runtime.callTool(name, input).finally(() => {
+        this.inspectRuns -= 1;
+      });
       const toolRun = toolRunOf(name, result, performance.now() - started);
       // MCP tools can't mutate runtime state and must not be re-fired on an
       // undo replay — only authored/runtime tools enter the undo log.
       if (!definition?.id.startsWith("mcp:")) {
         this.inspectActions.push({ kind: "tool", name, input });
       }
+      // An MCP tool leaves no entry: catch up with what changed while it ran.
+      this.inspectFollows(runtime);
       this.sendInspectFrame(runtime, toolRun);
     } catch (error) {
       this.send(errorFrame("tool", error instanceof Error ? error.message : String(error)));
@@ -1088,6 +1121,8 @@ export class ConnectionController {
       }
       const replay = this.inspectActions.filter((_, index) => index !== lastTool);
       const runtime = await this.buildInspectRuntime();
+      restoreAgentStores(runtime, structuredClone(this.inspectStart));
+      runtime.refreshExternal();
       for (const action of replay) {
         if (action.kind === "skill") {
           runtime.loadSkill(action.path);
@@ -1097,6 +1132,8 @@ export class ConnectionController {
       }
       this.inspectActions = replay;
       this.inspectRuntime = runtime;
+      // With no try left, it follows again: the conversation may have moved on meanwhile.
+      this.inspectFollows(runtime);
       this.sendInspectFrame(runtime);
     } catch (error) {
       this.send(errorFrame("protocol", error instanceof Error ? error.message : String(error)));

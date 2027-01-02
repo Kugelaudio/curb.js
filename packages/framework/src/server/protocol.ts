@@ -111,6 +111,9 @@ export type ClientMessage =
 /** How a browser call carries its audio: a LiveKit room, or the page's own socket. */
 export type VoiceTransport = "livekit" | "local";
 
+/** A skill's page as the conversation has it; its tools are in the frame's `context`. */
+export type ReadPage = Pick<CompiledContext, "title" | "blocks">;
+
 /** Messages the server pushes to the browser client (JSON text frames). */
 export type ServerMessage =
   | {
@@ -123,6 +126,8 @@ export type ServerMessage =
       events: ContextEvent[];
       /** The shared stores' fields, without their contents: which conditions are met now. */
       storeFlags?: Record<string, StoreFlag>;
+      /** What each skill the agent read earlier shows now, by path. Absent from an older server. */
+      readPages?: Record<string, ReadPage>;
     }
   | { type: "messages"; messages: AgentChatMessage[] }
   /** Cumulative assistant text of the in-flight turn, updated per token batch.

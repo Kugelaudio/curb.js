@@ -3,7 +3,8 @@ import type { AgentSession } from "../agent-session.js";
 import type { DiscoveredAgent } from "../agent.node.js";
 import { experimentDeclarations } from "../experiments.js";
 import type { AgentSiteRuntime } from "../runtime.js";
-import type { PreviewAgent, ServerMessage } from "./protocol.js";
+import type { CompiledContext } from "../types.js";
+import type { PreviewAgent, ReadPage, ServerMessage } from "./protocol.js";
 
 /**
  * Pure mappers from runtime/session state to the server→client frames. Kept
@@ -20,7 +21,21 @@ export function contextFrame(runtime: AgentSiteRuntime): Extract<ServerMessage, 
     agentContext: snapshot.agentContext,
     events: snapshot.events,
     storeFlags: agentStoreFlags(runtime),
+    readPages: readPages(runtime, snapshot.context),
   };
+}
+
+/** The skills the agent read before the one it is on, as they stand now. The context draws only
+ * the current skill, so the preview gets what the others show from here. A skill dropped by a
+ * tool that still runs is left out. */
+function readPages(runtime: AgentSiteRuntime, { path: current, loadedSkills }: CompiledContext): Record<string, ReadPage> {
+  const read = loadedSkills.filter(({ path }) => path !== current && runtime.isLoaded(path));
+  return Object.fromEntries(
+    read.map(({ path }) => {
+      const { title, blocks } = runtime.isolatedContext(path);
+      return [path, { title, blocks }];
+    }),
+  );
 }
 
 /** A discovered agent as the preview shows it: its text and plain data, never a module. */

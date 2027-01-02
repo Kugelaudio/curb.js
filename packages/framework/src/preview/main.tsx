@@ -9,7 +9,7 @@ import type { ToolDefinition } from "../types.js";
 import { AgentGraphDialog } from "./agent-graph.js";
 import { agentOutline, outlineNow } from "./agent-outline.js";
 import { agentName } from "./agent-sphere.js";
-import { skillPage, useNewSinceLastMessage } from "./agent-view.js";
+import { livePage, skillPage, useNewSinceLastMessage } from "./agent-view.js";
 import { ContextColumn, ContextColumnLayout } from "./context-column.js";
 import { revealsColumn, useContextColumn } from "./context-column-state.js";
 import {
@@ -311,14 +311,16 @@ function App() {
   const tryDefinition = (tool: ToolDefinition) =>
     tryTool({ name: tool.name, skillPath: tool.scope === "page" ? tool.skillPath : undefined, definition: tool });
 
-  // The skill page: the conversation's own page for the skill the agent is on, the
-  // preview's copy for any other (and for that one once a tool was tried on it).
+  // The skill page: the conversation's own for a skill the agent has, the preview's copy
+  // for any other (and for that one once a tool was tried on it).
   const sheetPath = view.overlay?.kind === "skill" ? view.overlay.path : null;
-  const sheetLive = sheetPath === context.path && !testedSkillPaths.has(context.path);
-  const sheetPage =
-    sheetPath && (sheetLive || state.inspectedContext?.path === sheetPath)
-      ? skillPage(context, state.inspectedContext, sheetPath, testedSkillPaths)
-      : null;
+  const sheetPage = sheetPath
+    ? skillPage(
+        livePage(context, state.readPages, sheetPath),
+        state.inspectedContext?.path === sheetPath ? state.inspectedContext : null,
+        testedSkillPaths.has(sheetPath),
+      )
+    : null;
   const sheetTrail = sheetPath ? skillTrail(skills, sheetPath) : null;
 
   const notices: ComposerNotice[] = [];

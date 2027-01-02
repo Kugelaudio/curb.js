@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentLlmClient } from "../agent-session.js";
-import { Agent, AgentSiteRuntime, Tool, defineTool, z } from "../index.js";
+import { Agent, AgentSiteRuntime, Text, Tool, createAgentStore, defineTool, z } from "../index.js";
 import { unexpectedToolFailureMessage } from "../runtime.js";
 import { createInsuranceDemoRuntime } from "../test-fixtures/insurance-runtime.js";
 import { ConnectionController } from "./connection.js";
@@ -47,6 +47,52 @@ function lastToolRun(sent: readonly ServerMessage[]): ToolRun | undefined {
 }
 
 describe("a tool's test run", () => {
+  it("keeps what a running try wrote when the conversation changes meanwhile", async () => {
+    const useDraft = createAgentStore<{ saved: boolean; save(): void }>("try-run-draft", (set) => ({
+      saved: false,
+      save: () => set({ saved: true }),
+    }));
+    let finish = () => {};
+    const running = new Promise<void>((resolve) => (finish = resolve));
+    function Draft() {
+      const saved = useDraft((state) => state.saved);
+      const save = useDraft((state) => state.save);
+      return (
+        <>
+          <Text>{saved ? "Draft saved." : "No draft."}</Text>
+          <Tool
+            name="save_draft"
+            description="Save the draft."
+            onSubmit={async () => {
+              save();
+              await running;
+              return { ok: true, message: "Saved." };
+            }}
+          />
+        </>
+      );
+    }
+    const runtimes: AgentSiteRuntime[] = [];
+    const { controller, sent } = controllerFor(() => {
+      const runtime = new AgentSiteRuntime(
+        <Agent>
+          <Draft />
+        </Agent>,
+      );
+      runtimes.push(runtime);
+      return runtime;
+    });
+
+    await controller.handle({ type: "inspect_skill", skill: "" });
+    const run = controller.handle({ type: "call_tool", name: "save_draft", input: {} });
+    await new Promise((resolve) => setTimeout(resolve));
+    runtimes[0].updateInfo({ "user.id": "u1" });
+    finish();
+    await run;
+
+    expect(inspectFrames(sent).at(-1)?.context.content.join("\n")).toContain("Draft saved.");
+  });
+
   it("answers with the result the tool returned and how long it took", async () => {
     const { controller, session, sent } = controllerFor(createInsuranceDemoRuntime);
 
