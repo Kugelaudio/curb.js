@@ -234,6 +234,8 @@ export class ConnectionController {
   > = [];
   /** The store data the inspector started from, which an undo starts from again. */
   private inspectStart: Record<string, SavedAgentStore> = {};
+  /** Tries that are still running: the inspector keeps its own data until they are done. */
+  private inspectRuns = 0;
   private readonly mcp: McpManager;
   private readonly history?: ConversationHistory;
   private readonly voiceHost?: VoiceHostAdapter;
@@ -421,7 +423,7 @@ export class ConnectionController {
     this.sessionUnsubscribers.push(
       this.runtime.subscribe(() => {
         this.send(contextFrame(this.runtime));
-        if (this.inspectRuntime && this.inspectFollows(this.inspectRuntime)) this.sendInspectFrame(this.inspectRuntime);
+        this.syncInspector();
       }),
     );
     this.sessionUnsubscribers.push(
@@ -437,6 +439,8 @@ export class ConnectionController {
     this.sessionUnsubscribers.push(
       this.session.subscribeDeltas((text) => this.send({ type: "assistant_delta", text })),
     );
+    // Another conversation or a rewind brings another runtime, which says nothing until it changes.
+    this.syncInspector();
   }
 
   private sendSessionSnapshot(): void {
@@ -736,11 +740,15 @@ export class ConnectionController {
   /** Until the viewer tries a tool, the inspector has the conversation's store data, so a page
    * nobody opened yet reads the way the agent would get it now. Returns whether that changed it. */
   private inspectFollows(runtime: AgentSiteRuntime): boolean {
-    if (this.inspectActions.some((action) => action.kind === "tool")) return false;
+    if (this.inspectRuns > 0 || this.inspectActions.some((action) => action.kind === "tool")) return false;
     if (!copyAgentStores(this.runtime, runtime)) return false;
     this.inspectStart = structuredClone(snapshotAgentStores(runtime).stores);
     runtime.refreshExternal();
     return true;
+  }
+
+  private syncInspector(): void {
+    if (this.inspectRuntime && this.inspectFollows(this.inspectRuntime)) this.sendInspectFrame(this.inspectRuntime);
   }
 
   private sendInspectFrame(runtime: AgentSiteRuntime, toolRun?: ToolRun): void {
@@ -1072,15 +1080,22 @@ export class ConnectionController {
   private async callTool(name: string, input: Record<string, unknown>): Promise<void> {
     try {
       const runtime = await this.ensureInspectRuntime();
+      // The first try starts from what the conversation holds now.
+      this.inspectFollows(runtime);
       const definition = runtime.snapshot().context.tools.find((tool) => tool.name === name);
       const started = performance.now();
-      const { result } = await runtime.callTool(name, input);
+      this.inspectRuns += 1;
+      const { result } = await runtime.callTool(name, input).finally(() => {
+        this.inspectRuns -= 1;
+      });
       const toolRun = toolRunOf(name, result, performance.now() - started);
       // MCP tools can't mutate runtime state and must not be re-fired on an
       // undo replay — only authored/runtime tools enter the undo log.
       if (!definition?.id.startsWith("mcp:")) {
         this.inspectActions.push({ kind: "tool", name, input });
       }
+      // An MCP tool leaves no entry: catch up with what changed while it ran.
+      this.inspectFollows(runtime);
       this.sendInspectFrame(runtime, toolRun);
     } catch (error) {
       this.send(errorFrame("tool", error instanceof Error ? error.message : String(error)));
@@ -1117,6 +1132,8 @@ export class ConnectionController {
       }
       this.inspectActions = replay;
       this.inspectRuntime = runtime;
+      // With no try left, it follows again: the conversation may have moved on meanwhile.
+      this.inspectFollows(runtime);
       this.sendInspectFrame(runtime);
     } catch (error) {
       this.send(errorFrame("protocol", error instanceof Error ? error.message : String(error)));

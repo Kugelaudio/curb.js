@@ -549,6 +549,80 @@ describe("ConnectionController", () => {
     expect(claim()).toBe("locked");
   });
 
+  /** A preview connection, and what the page its inspector shows says about the claim form. */
+  function claimInspector() {
+    const runtime = createInsuranceDemoRuntime();
+    const session = new AgentSession(runtime, idleLlm);
+    const sent: ServerMessage[] = [];
+    const controller = new ConnectionController((message) => sent.push(message), {
+      runtime,
+      session,
+      agentHost: {
+        ids: ["insurance"],
+        initialId: "insurance",
+        create: async () => {
+          const fresh = createInsuranceDemoRuntime();
+          return { runtime: fresh, session: new AgentSession(fresh, idleLlm) };
+        },
+        createRuntime: async () => createInsuranceDemoRuntime(),
+        preview,
+      },
+    });
+    controller.start();
+    const claim = () => {
+      const frame = sent.filter((message) => message.type === "inspect_context").at(-1);
+      if (frame?.type !== "inspect_context") throw new Error("no inspect frame");
+      return frame.context.tools.some((tool) => tool.name === "submit_property_damage_claim") ? "open" : "locked";
+    };
+    const finishProcedure = async () => {
+      runtime.loadSkill("/claim-procedure");
+      for (let step = 0; step < 3; step += 1) await runtime.callTool("complete_claim_procedure_stage");
+    };
+    const conversationId = () => {
+      const frame = sent.filter((message) => message.type === "conversations").at(-1);
+      if (frame?.type !== "conversations") throw new Error("no conversations frame");
+      return frame.active;
+    };
+    const tryCallback = () =>
+      controller.handle({ type: "call_tool", name: "request_callback", input: { name: "A", phone: "1", topic: "t" } });
+    return { controller, claim, finishProcedure, conversationId, tryCallback };
+  }
+
+  it("keeps an open page on the conversation it is on, through a reset and a switch back", async () => {
+    const { controller, claim, finishProcedure, conversationId } = claimInspector();
+    await controller.handle({ type: "inspect_skill", skill: "/property-damage" });
+    await finishProcedure();
+    const first = conversationId();
+    expect(claim()).toBe("open");
+
+    await controller.handle({ type: "reset" });
+    expect(claim()).toBe("locked");
+    await controller.handle({ type: "select_conversation", id: first });
+    expect(claim()).toBe("open");
+  });
+
+  it("starts a first try from the conversation's data, before any page was opened", async () => {
+    const { controller, claim, finishProcedure, tryCallback } = claimInspector();
+    await finishProcedure();
+
+    await tryCallback();
+    await controller.handle({ type: "inspect_skill", skill: "/property-damage" });
+    expect(claim()).toBe("open");
+    await controller.handle({ type: "inspect_undo" });
+    expect(claim()).toBe("open");
+  });
+
+  it("catches up with the conversation once the last try is undone", async () => {
+    const { controller, claim, finishProcedure, tryCallback } = claimInspector();
+    await controller.handle({ type: "inspect_skill", skill: "/property-damage" });
+    await tryCallback();
+    await finishProcedure();
+    expect(claim()).toBe("locked");
+
+    await controller.handle({ type: "inspect_undo" });
+    expect(claim()).toBe("open");
+  });
+
   it("keeps inspector state across navigation — a login survives browsing away", async () => {
     const runtime = createInsuranceDemoRuntime();
     const session = new AgentSession(runtime, idleLlm);
