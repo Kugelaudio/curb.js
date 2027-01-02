@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { AGENT, CALLER, mixed, pcm16, speech, startingAt, VOICE_RATE } from "../../../test-fixtures/synthetic-voice.js";
 import { EchoCanceller } from "./echo-canceller.js";
 
@@ -38,6 +38,8 @@ describe("the echo canceller", { timeout: 20_000 }, () => {
     }
     return oneCall;
   };
+  // Simulated ahead of the first test: on a loaded CI machine it takes longer than a test's 5 s.
+  beforeAll(() => void call(), 30_000);
 
   it("takes the agent's returning voice out of the microphone", () => {
     const { microphone, out } = call();

@@ -7,5 +7,10 @@ export default scenario({
   turns: ["Hi, what times are free tomorrow for eight people?"],
   fakes: arenaFakes,
   expectations: ["The agent names start times that are free tomorrow."],
-  expect: ({ called, notCalled }) => [called("offer_times"), notCalled("check_free_times"), notCalled("book_arena")],
+  expect: ({ called, notCalled, transcript }) => [
+    called("offer_times"),
+    notCalled("check_free_times"),
+    // Not even held for a yes, which notCalled does not count.
+    { name: "never tries book_arena", pass: !transcript.some((turn) => turn.toolCalls.some((call) => call.name === "book_arena")) },
+  ],
 });

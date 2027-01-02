@@ -473,6 +473,9 @@ export const ISOLATED_BY_NAME = new Set([
   `${PACKAGE}src/cli/test-host.test.ts`,
   `${PACKAGE}src/cli/review.test.ts`,
   `${PACKAGE}src/literal-date-diagnostics.test.tsx`,
+  // A hermetic call offers every MCP server the process knows, so one another file registered
+  // fails it.
+  `${PACKAGE}src/testing/nova-template.test.ts`,
 ]);
 
 export function needsIsolation(testFile, read) {

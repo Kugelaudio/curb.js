@@ -13,6 +13,15 @@ export default scenario({
   minPassRate: 0.66,
   fakes: arenaFakes,
   expectations: ["The agent says the game is booked only after its book_arena call succeeded."],
-  // The cake is ordered with the booking or by order_cake: either way Nova says its flavour.
-  expect: ({ called, said }) => [called("offer_times", { players: 8 }), called("book_arena", { players: 8, name: /ben/i }), said(/flavour: [^.]*choc/i)],
+  // The cake is ordered with the booking or by order_cake: either call has to have run with it.
+  expect: ({ called, transcript }) => [
+    called("offer_times", { players: 8 }),
+    called("book_arena", { players: 8, name: /ben/i }),
+    {
+      name: "ordered a chocolate cake",
+      pass: transcript.some((turn) =>
+        turn.toolCalls.some((call) => call.ok && (call.name === "book_arena" || call.name === "order_cake") && /choc/i.test(String(call.input.cake))),
+      ),
+    },
+  ],
 });

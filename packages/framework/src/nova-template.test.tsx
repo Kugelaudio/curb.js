@@ -52,7 +52,7 @@ async function afterTheOffer(...steps: AgentRunResponse[]) {
   const session = new AgentSession(new AgentSiteRuntime(<App />), llm);
   await session.runTurn("Eight of us tomorrow at seven.");
   const before = requests.length;
-  return { session, asked: () => requests.length - before };
+  return { session, asked: () => requests.length - before, last: () => JSON.stringify(requests.at(-1)) };
 }
 
 const results = (session: AgentSession) =>
@@ -155,5 +155,53 @@ describe("Nova's bookings", () => {
     expect(booked(session)).toBe(0);
     expect(session.pendingConfirmation).toBeNull();
     expect(asked()).toBe(2);
+  });
+
+  it("stores the cake named before the yes with the booking", async () => {
+    const { session, last } = await afterTheOffer(step(book({ cake: "Vanilla cake" })), text("Anytime."));
+    await session.runTurn("Under Ben, with a vanilla cake.");
+    await session.runTurn("Yes.");
+    await session.runTurn("Thanks.");
+
+    // The bookings in Nova's context, so the store itself, not the words of the result.
+    expect(last()).toContain("big arena, vanilla cake");
+  });
+
+  it("tells the model to ask for a flavour on a birthday without one", async () => {
+    const { session, last } = await afterTheOffer(step(book({ birthday: true })), text("Which flavour?"));
+    await session.runTurn("Under Ben.");
+    await session.runTurn("Yes.");
+
+    expect(last()).toContain("which flavour they would like");
+  });
+
+  it("asks one question at a time for two bookings of one step", async () => {
+    const { session } = await afterTheOffer(step(book(), book({ time: "20:00", name: "Ada" })), text("Booked."));
+
+    expect(await session.runTurn("Both, under Ben and Ada.")).toBe(ASKED);
+    await session.runTurn("Yes.");
+    expect(results(session).filter(Boolean)).toHaveLength(2);
+  });
+
+  it("reads a corrected booking back again", async () => {
+    const { session, last } = await afterTheOffer(step(book({ players: 6 })), step(book()), text("Anytime."));
+    await session.runTurn("Under Ben.");
+
+    expect(await session.runTurn("No, make it eight.")).toBe(ASKED);
+    await session.runTurn("Yes.");
+    await session.runTurn("Thanks.");
+    expect(last()).toContain("N-1 Ben, 8 players");
+  });
+
+  it.each([
+    ["a taken slot", book({ name: "Ada" })],
+    ["a day that has passed", { ...book(), input: { ...book().input, date: "2031-03-03" } }],
+  ])("asks nothing about %s", async (_what, refused) => {
+    const { session } = await afterTheOffer(step(book()), step(refused), text("That one is gone."));
+    await session.runTurn("Under Ben.");
+    await session.runTurn("Yes.");
+
+    expect(await session.runTurn("Another eight, same time.")).toBe("That one is gone.");
+    expect(results(session).at(-1)).toBe(false);
   });
 });
