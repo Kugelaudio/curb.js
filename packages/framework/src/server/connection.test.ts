@@ -474,6 +474,31 @@ describe("ConnectionController", () => {
     expect(lastSnapshot()).not.toContain("active_skill:");
   });
 
+  it("sends the skills read earlier as the conversation left them", async () => {
+    const { runtime, controller, sent } = makeController(idleLlm);
+    controller.start();
+    const last = () => {
+      const frame = sent.filter((message) => message.type === "context").at(-1);
+      if (frame?.type !== "context") throw new Error("no context frame");
+      return frame;
+    };
+    expect(last().readPages).toEqual({});
+
+    runtime.loadSkill("/member-portal");
+    // The skill in use is the context itself.
+    expect(last().readPages).toEqual({});
+    await runtime.callTool("verify_member_email", { email: "max@example.com" });
+    runtime.loadSkill("/policy-questions");
+
+    const { context, readPages } = last();
+    expect(context.path).toBe("/policy-questions");
+    expect(Object.keys(readPages ?? {})).toEqual(["/member-portal"]);
+    expect(readPages?.["/member-portal"]?.title).toBe("Member portal");
+    const shown = JSON.stringify(readPages?.["/member-portal"]?.blocks);
+    expect(shown).toContain("Signed in as max@example.com.");
+    expect(shown).not.toContain("Member content stays locked");
+  });
+
   it("keeps inspector state across navigation — a login survives browsing away", async () => {
     const runtime = createInsuranceDemoRuntime();
     const session = new AgentSession(runtime, idleLlm);

@@ -6,6 +6,7 @@ import {
   agentViewSnapshot,
   beforePicture,
   callerMessageCount,
+  livePage,
   newSince,
   skillPage,
 } from "./agent-view.js";
@@ -112,20 +113,49 @@ describe("which compile a skill page shows", () => {
   lockedCopy.blocks = [{ type: "text", text: "Claim intake is locked." }];
 
   it("shows the conversation's own page for the skill the agent is on, even when the copy differs", () => {
-    const page = skillPage(unlockedLive, lockedCopy, "/property-damage", new Set());
+    const page = skillPage(livePage(unlockedLive, {}, "/property-damage"), lockedCopy, false);
 
-    expect(page.context).toBe(unlockedLive);
-    expect(page.showsLive).toBe(true);
+    expect(page).toMatchObject({ context: unlockedLive, showsLive: true });
     // Test runs go to the copy, where the unlocked tool does not exist.
-    expect([...page.untryable]).toEqual(["submit_property_damage_claim"]);
+    expect([...page!.untryable]).toEqual(["submit_property_damage_claim"]);
   });
 
-  it("shows the copy for other skills and once the viewer tried a tool on the agent's skill", () => {
+  const steps = (status: "current" | "completed"): CompiledContext["blocks"] => [
+    {
+      type: "block",
+      name: "procedure",
+      payload: { title: "Claim", steps: [{ order: 1, title: "Identify", text: "", status }], advanceToolName: "next" },
+      claimedTools: ["next"],
+    },
+  ];
+
+  it("shows a skill read earlier as the conversation left it, not as the copy starts it", () => {
+    const fresh = { ...lockedCopy, path: "/claim-procedure", blocks: steps("current") };
+    const readPages = { "/claim-procedure": { title: "Claim procedure", blocks: steps("completed") } };
+    const page = skillPage(livePage(unlockedLive, readPages, "/claim-procedure"), fresh, false);
+
+    expect(page).toMatchObject({
+      showsLive: true,
+      context: { path: "/claim-procedure", title: "Claim procedure", blocks: steps("completed") },
+    });
+  });
+
+  it("lets a block's own button run only while the copy's block stands where the conversation's does", () => {
+    const live = { ...unlockedLive, tools: [tool("next")], blocks: steps("current") };
+    const same = { ...lockedCopy, tools: [tool("next")], blocks: steps("current") };
+
+    expect([...skillPage(live, same, false)!.untryable]).toEqual([]);
+    expect([...skillPage(live, { ...same, blocks: steps("completed") }, false)!.untryable]).toEqual(["next"]);
+    // Not before the copy is there to answer.
+    expect([...skillPage(live, null, false)!.untryable]).toEqual(["next"]);
+  });
+
+  it("shows the copy for a skill the agent does not have and once the viewer tried a tool", () => {
     const otherSkill = { ...lockedCopy, path: "/member-portal", title: "Member portal" };
 
-    expect(skillPage(unlockedLive, otherSkill, "/member-portal", new Set()).context).toBe(otherSkill);
-    const tested = skillPage(unlockedLive, lockedCopy, "/property-damage", new Set(["/property-damage"]));
-    expect(tested.context).toBe(lockedCopy);
-    expect(tested.showsLive).toBe(false);
+    expect(livePage(unlockedLive, {}, "/member-portal")).toBeNull();
+    expect(skillPage(null, otherSkill, false)).toMatchObject({ context: otherSkill, showsLive: false });
+    expect(skillPage(null, null, false)).toBeNull();
+    expect(skillPage(unlockedLive, lockedCopy, true)).toMatchObject({ context: lockedCopy, showsLive: false });
   });
 });

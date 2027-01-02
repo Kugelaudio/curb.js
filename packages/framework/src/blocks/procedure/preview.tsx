@@ -28,7 +28,7 @@ export function ProcedureBlockPreview({ payload, api }: BlockPreviewProps<Proced
               {step.status === "current" && step.text ? (
                 <p className="ctx-procedure-step-text">{step.text}</p>
               ) : null}
-              {step.status === "current" && payload.advanceToolName && onToolSubmit ? (
+              {step.status === "current" && payload.advanceToolName && onToolSubmit && api.canTry(payload.advanceToolName) ? (
                 <>
                   <button
                     type="button"

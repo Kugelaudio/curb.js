@@ -8,6 +8,7 @@ import type {
   ConversationSummary,
   ErrorScope,
   PreviewAgent,
+  ReadPage,
   ServerMessage,
   ToolRun,
   VoiceTransport,
@@ -31,6 +32,8 @@ export type DemoClientState = {
   context: CompiledContext | null;
   /** What the shared stores hold now, without their contents (`storeFlags` of the frame). */
   storeFlags: Readonly<Record<string, StoreFlag>>;
+  /** The skills the agent read earlier, as the conversation has them (`readPages` of the frame). */
+  readPages: Readonly<Record<string, ReadPage>>;
   stateSnapshot: string[];
   agentContext: AgentContextEntry[];
   events: ContextEvent[];
@@ -83,6 +86,7 @@ const INITIAL_STATE: DemoClientState = {
   connected: false,
   context: null,
   storeFlags: {},
+  readPages: {},
   stateSnapshot: [],
   agentContext: [],
   events: [],
@@ -347,6 +351,7 @@ export class DemoWsClient {
         this.patch({
           context: message.context,
           storeFlags: message.storeFlags ?? {},
+          readPages: message.readPages ?? {},
           stateSnapshot: message.stateSnapshot,
           agentContext: message.agentContext,
           events: message.events,
