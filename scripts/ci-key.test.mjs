@@ -197,7 +197,7 @@ test("Windows asks for what Linux does of its two suites: unit tests on a push, 
   assert.deepEqual(checksOf({ checks: all, named: ["types"] }).map(({ suite }) => suite), ["types", "website"]);
 });
 
-test("the Windows tests a pull request leaves out run every night in compat-nightly.yml", () => {
+test("the Windows tests a pull request leaves out run on a schedule in compat-nightly.yml", () => {
   const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const job = (text, name) => text.slice(text.indexOf(`\n  ${name}:\n`)).split(/\n {2}(?=[\w-]+:\n)/)[1];
   const nightly = job(read("compat-nightly.yml"), "windows-node22");
