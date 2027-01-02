@@ -1,5 +1,6 @@
-import { optionalStringProp, stringProp, textContent } from "../../semantic-node.js";
+import { optionalStringProp, stringProp } from "../../semantic-node.js";
 import type { SemanticNode } from "../../types.js";
+import { splitProse } from "../prose.js";
 import {
   defineBlock,
   type BlockBlueprintApi,
@@ -30,8 +31,6 @@ export type SituationPayload = {
   steps: SituationStep[];
   also: string[];
 };
-
-const PROSE = new Set(["agent-text-node", "agent-instruction", "agent-text"]);
 
 /** A sentence's end where the author left it out. */
 function sentence(text: string): string {
@@ -75,9 +74,7 @@ function compileSituation(node: SemanticNode, api: BlockCompileApi): BlockCompil
       tool: optionalStringProp(region.node, "tool"),
       condition: optionalStringProp(region.node, "if"),
     };
-    const inner = api.regions(region.node).rest;
-    const details = textContent({ ...region.node, children: inner.filter((child) => PROSE.has(child.type)) });
-    const other = inner.filter((child) => !PROSE.has(child.type));
+    const { text: details, other } = splitProse(api.regions(region.node).rest);
     const title = step.tool ? `${step.title} (${step.tool}).` : sentence(step.title);
     return { step, line: details ? `${title} ${details}` : title, other };
   };

@@ -11,7 +11,7 @@ import type { CompiledContext, ToolDefinition } from "../types.js";
 import { NewBadge } from "./agent-view.js";
 import { resolveIcon } from "./icon.js";
 import { Prose } from "./prose.js";
-import { LockedStatus, lockedToolHint } from "./skill-parts.js";
+import { LockedStatus } from "./skill-parts.js";
 import { resolveSegmentValues, type BlueprintNode } from "./skill-blueprint.js";
 
 type PageBlock = CompiledContext["blocks"][number];
@@ -117,7 +117,7 @@ export function ToolLine({
         ) : null}
       </span>
       {locked ? (
-        <LockedStatus hint={lockedToolHint(locked)} />
+        <LockedStatus hint={locked} />
       ) : blocked ? null : (
         <Button variant="outline" size="xs" className="h-7 px-2.5" onClick={onTry}>
           Try

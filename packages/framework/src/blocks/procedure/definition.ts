@@ -1,5 +1,6 @@
-import { numberProp, optionalStringProp, stringProp, textContent } from "../../semantic-node.js";
+import { numberProp, optionalStringProp, stringProp } from "../../semantic-node.js";
 import type { SemanticNode } from "../../types.js";
+import { splitProse } from "../prose.js";
 import { defineBlock } from "../types.js";
 import type { BlockCompileApi, BlockCompileResult, BlueprintSection } from "../types.js";
 
@@ -24,8 +25,9 @@ export type ProcedurePayload = {
 /**
  * Serialize a procedure. The MODEL sees flat content lines
  * (`Procedure: <title>`, then one `Step N [status]: <title>. <body>` line per
- * non-locked step — locked steps stay invisible) plus the advance tool its
- * embedded `<Tool>` child registers. The PREVIEW gets the structured payload
+ * non-locked step — locked steps stay invisible), what those steps hold besides
+ * words (tools, links, documents), and the advance tool its embedded `<Tool>`
+ * child registers. The PREVIEW gets the structured payload
  * and renders a stepper.
  */
 function compileProcedureBlock(
@@ -48,12 +50,14 @@ function compileProcedureBlock(
     const status = stringProp(region.node, "status") as ProcedureStepPayload["status"];
     const order = numberProp(region.node, "order");
     const stepTitle = stringProp(region.node, "title");
-    const text = textContent(region.node);
+    const { text, other } = splitProse(region.children, { loose: true });
     steps.push({ order, title: stepTitle, text, status });
 
     if (status !== "locked") {
       const head = `Step ${order} [${status}]: ${stepTitle}.`;
       api.addContent(text ? `${head} ${text}` : head);
+      // A step's tools, links and documents exist from that step on, finished steps included.
+      api.compileChildren(other);
     }
   }
 
