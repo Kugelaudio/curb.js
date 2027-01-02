@@ -211,8 +211,9 @@ jobs:
       # and layout.ts run from src/ whenever src/cli/main.ts exists).
       # A wait step fails with the check it waits for, and the later ones still run (!cancelled()).
       #
-      # smoke, examples, package and website do nothing but compute, so they run at the lowest priority:
-      # the framework suite plays voice calls in real time and gets a core whenever it asks for one.
+      # types, scaffolders, scripts, browser, smoke, examples and packing do nothing but compute, so they
+      # run at the lowest priority: the framework suite plays voice calls in real time and gets a core
+      # whenever it asks for one.
       # GOGC=off keeps esbuild, a Go program that lives for one build here, from collecting garbage: a
       # third less CPU per bundle for about 200 MB more memory. Not for the framework suite, whose
       # esbuild lives as long as the suite.
@@ -233,20 +234,20 @@ jobs:
         name: npm run build
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' types ') }}
-        run: npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
+        run: nice -n 19 npm run build --workspace packages/framework -- --incremental --tsBuildInfoFile "$HOME/.cache/curb-tsc/info" --outDir "$HOME/.cache/curb-tsc/dist"
       - id: scaffolders
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scaffolders ') }}
-        run: npm test --workspace packages/create-curb.js
+        run: nice -n 19 npm test --workspace packages/create-curb.js
       # A test that hangs fails with its name after two minutes instead of using up the job.
       - id: scripts
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' scripts ') }}
-        run: node --test --test-timeout=120000 "scripts/*.test.mjs"
+        run: nice -n 19 node --test --test-timeout=120000 "scripts/*.test.mjs"
       - id: browser
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' browser ') }}
-        run: npm run check:browser
+        run: nice -n 19 npm run check:browser
       - id: smoke
         background: true
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(steps.decide.outputs.checks, ' smoke ') }}
