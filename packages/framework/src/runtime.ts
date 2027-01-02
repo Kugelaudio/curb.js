@@ -395,6 +395,12 @@ export class AgentSiteRuntime {
     }
   }
 
+  /** Whether the agent has this skill now. A tool that opens a skill changes this at once,
+   * while `snapshot()` follows when the call ends. */
+  isLoaded(path: string): boolean {
+    return this.loadedPaths.includes(path);
+  }
+
   /**
    * Compile a VIEW of one loaded skill against the CURRENT tree state,
    * without touching the loaded window or the tool registry. The preview
@@ -404,7 +410,7 @@ export class AgentSiteRuntime {
    * level: `agent.tsx` alone, with no skill.
    */
   isolatedContext(path: string): CompiledContext {
-    if (path !== "" && !this.loadedPaths.includes(path)) {
+    if (path !== "" && !this.isLoaded(path)) {
       throw new Error(`Skill "${path}" is not loaded — call loadSkill first.`);
     }
     const { context } = compileSite(this.root.container.root, path === "" ? [] : [path]);

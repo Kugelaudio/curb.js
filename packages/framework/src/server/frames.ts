@@ -26,9 +26,10 @@ export function contextFrame(runtime: AgentSiteRuntime): Extract<ServerMessage, 
 }
 
 /** The skills the agent read before the one it is on, as they stand now. The context draws only
- * the current skill, so the preview gets what the others show from here. */
+ * the current skill, so the preview gets what the others show from here. A skill dropped by a
+ * tool that still runs is left out. */
 function readPages(runtime: AgentSiteRuntime, { path: current, loadedSkills }: CompiledContext): Record<string, ReadPage> {
-  const read = loadedSkills.filter(({ path }) => path !== current);
+  const read = loadedSkills.filter(({ path }) => path !== current && runtime.isLoaded(path));
   return Object.fromEntries(
     read.map(({ path }) => {
       const { title, blocks } = runtime.isolatedContext(path);
